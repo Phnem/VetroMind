@@ -1,23 +1,36 @@
 package ai.vetro
 
+import ai.vetro.update.AppUpdateManager
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
-import androidx.activity.enableEdgeToEdge
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.lang.ref.WeakReference
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
-        )
+        // Keep the system status bar visible (no ActionBar header via Theme.Material.NoActionBar).
+        WindowCompat.setDecorFitsSystemWindows(window, true)
+        @Suppress("DEPRECATION")
+        window.statusBarColor = Color.parseColor("#0B0C0E")
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = Color.parseColor("#0B0C0E")
+        WindowCompat.getInsetsController(window, window.decorView).apply {
+            show(WindowInsetsCompat.Type.statusBars())
+            isAppearanceLightStatusBars = false
+            isAppearanceLightNavigationBars = false
+        }
         AndroidPlatformHolder.appContext = WeakReference(applicationContext)
         setContent {
             VetroApp()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        AppUpdateManager.onAppResumed()
     }
 }

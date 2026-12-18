@@ -1,6 +1,8 @@
 package ai.vetro
 
+import ai.vetro.update.AppUpdateManager
 import androidx.compose.runtime.*
+import kotlinx.coroutines.runBlocking
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -34,6 +36,11 @@ private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit): Tray
 
 fun main() = application {
     val host = remember { DesktopHost() }
+    LaunchedEffect(host) {
+        AppUpdateManager.onBeforeDesktopExit = {
+            runBlocking { runCatching { host.stopOwned() } }
+        }
+    }
     val scope = rememberCoroutineScope()
     var visible by remember { mutableStateOf(true) }
     var trayAvailable by remember { mutableStateOf(false) }

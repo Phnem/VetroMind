@@ -409,29 +409,15 @@ fun SettingsScreen(
                 }
             }
 
-            // 5. Updates & About Vetro Mind
+            // 5. GitHub Auto-Update & Engine Updates
             item {
-                VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        VetroSectionLabel(strings.sectionAbout)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                Text(AppMeta.NAME, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
-                                Text(AppMeta.REPO_URL, color = colors.textMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
-                            }
-                            VetroStatusPill(
-                                label = AppMeta.VERSION,
-                                color = colors.accentText,
-                                backgroundColor = colors.accentSoft,
-                            )
-                        }
-
-                        if (updates.isNotEmpty()) {
-                            HorizontalDivider(color = colors.separator)
+                AppUpdateSettingsCard()
+            }
+            if (updates.isNotEmpty()) {
+                item {
+                    VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            VetroSectionLabel(strings.sectionUpdates)
                             updates.forEach { u ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),

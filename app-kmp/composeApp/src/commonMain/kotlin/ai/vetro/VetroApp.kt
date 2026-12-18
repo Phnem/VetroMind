@@ -20,6 +20,7 @@ import ai.vetro.ui.theme.VetroAtmosphericCanvas
 import ai.vetro.ui.theme.VetroRadii
 import ai.vetro.ui.theme.VetroStack
 import ai.vetro.ui.theme.VetroTheme
+import ai.vetro.update.AppUpdateManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -74,6 +75,9 @@ internal fun NavSection.localizedTitle(s: VetroStrings): String = when (this) {
 internal fun VetroApp(host: LocalHost? = null) {
     var profile by remember {
         mutableStateOf(readDeviceConnection().takeIf { it.validForDevice(host != null) } ?: DeviceConnection())
+    }
+    LaunchedEffect(Unit) {
+        AppUpdateManager.checkOnStartup()
     }
     var startNow by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
@@ -983,6 +987,14 @@ private fun HostSession(
                 }
 
                 // 3) Floating Frosted Toast Plate (top-center)
+                AppUpdateFloatingBanner(
+                    backdrop = backdrop,
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .padding(top = if (isWideDesktop) 16.dp else 64.dp, start = 20.dp, end = 20.dp)
+                        .zIndex(VetroStack.Toast + 1f),
+                )
+
                 AnimatedVisibility(
                     visible = statusToast != null,
                     enter = slideInVertically(MotionTokens.notificationArrive()) { -it } + fadeIn(MotionTokens.easeEnter()),
