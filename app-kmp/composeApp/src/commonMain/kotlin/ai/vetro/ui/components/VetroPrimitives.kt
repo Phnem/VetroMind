@@ -11,6 +11,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -85,10 +87,10 @@ fun VetroPrimaryButton(
     modifier: Modifier = Modifier,
     icon: ImageVector? = null,
     enabled: Boolean = true,
-    height: Dp = 40.dp,
+    height: Dp = 44.dp,
 ) {
     val colors = LocalVetroColors.current
-    val shape = RoundedCornerShape(VetroRadii.Row)
+    val shape = CircleShape
     val bg by animateColorAsState(
         targetValue = if (enabled) colors.accent else colors.accent.copy(alpha = 0.35f),
         animationSpec = MotionTokens.tweenFast(),
@@ -140,7 +142,7 @@ fun VetroSecondaryButton(
     val colors = LocalVetroColors.current
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
-    val shape = RoundedCornerShape(VetroRadii.Row)
+    val shape = CircleShape
     Box(
         modifier = modifier
             .height(height)
@@ -203,12 +205,15 @@ fun VetroIconAction(
             ),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = (tint ?: colors.textSecondary).copy(alpha = if (enabled) 1f else 0.4f),
-            modifier = Modifier.size(iconSize),
-        )
+        androidx.compose.animation.Crossfade(icon, Modifier.size(iconSize),
+            animationSpec = MotionTokens.tweenFast(), label = "actionIcon") { current ->
+            Icon(
+                imageVector = current,
+                contentDescription = contentDescription,
+                tint = (tint ?: colors.textSecondary).copy(alpha = if (enabled) 1f else 0.4f),
+                modifier = Modifier.size(iconSize),
+            )
+        }
     }
 }
 
@@ -276,7 +281,7 @@ fun <T> VetroSegmentedControl(
                 animationSpec = MotionTokens.tweenFast(),
             )
             val textColor by animateColorAsState(
-                targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+                targetValue = if (isSelected) colors.accentText else colors.textSecondary,
                 animationSpec = MotionTokens.tweenFast(),
             )
             Box(
@@ -331,7 +336,9 @@ fun VetroSwitchRow(
 ) {
     val colors = LocalVetroColors.current
     Row(
-        modifier = modifier.fillMaxWidth().padding(vertical = 6.dp),
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(VetroRadii.Row))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+            .padding(vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -343,7 +350,7 @@ fun VetroSwitchRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
+            onCheckedChange = null,
             colors = SwitchDefaults.colors(
                 checkedThumbColor = Color.White,
                 checkedTrackColor = colors.switchTrackOn,
@@ -416,14 +423,15 @@ fun <T> VetroFloatingCapsuleDock(
     actionIcon: ImageVector? = null,
     actionDescription: String = "",
     onActionClick: (() -> Unit)? = null,
+    description: (T) -> String = { it.toString() },
 ) {
     val colors = LocalVetroColors.current
     val capsuleShape = RoundedCornerShape(VetroRadii.DockCapsule)
     val pillShape = RoundedCornerShape(VetroRadii.DockActivePill)
-    val selectedIndex = items.indexOfFirst { it.first == selected }.coerceAtLeast(0)
+    val selectedIndex = items.indexOfFirst { it.first == selected }
     val itemSlotWidth = 52.dp
     val pillOffset by animateDpAsState(
-        targetValue = itemSlotWidth * selectedIndex,
+        targetValue = itemSlotWidth * selectedIndex.coerceAtLeast(0),
         animationSpec = MotionTokens.springSurface(),
         label = "dockPillOffset",
     )
@@ -437,13 +445,13 @@ fun <T> VetroFloatingCapsuleDock(
             modifier = Modifier
                 .height(58.dp)
                 .vetroFrostedGlass(backdrop, capsuleShape, GlassSurfaceKind.Dock, colors.isDark)
-                .padding(horizontal = 7.dp, vertical = 7.dp),
+                .padding(horizontal = 6.dp, vertical = 7.dp),
         ) {
             // Sliding concentric active pill
-            Box(
+            if (selectedIndex >= 0) Box(
                 modifier = Modifier
-                    .offset(x = pillOffset)
-                    .size(width = itemSlotWidth, height = 44.dp)
+                    .offset(x = pillOffset + 4.dp)
+                    .size(44.dp)
                     .clip(pillShape)
                     .background(
                         if (colors.isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.08f),
@@ -454,7 +462,7 @@ fun <T> VetroFloatingCapsuleDock(
                 items.forEach { (id, icon) ->
                     val isSelected = id == selected
                     val tint by animateColorAsState(
-                        targetValue = if (isSelected) colors.textPrimary else colors.textSecondary,
+                        targetValue = if (isSelected) colors.accentText else colors.textSecondary,
                         animationSpec = MotionTokens.tweenFast(),
                     )
                     Box(
@@ -467,7 +475,7 @@ fun <T> VetroFloatingCapsuleDock(
                             ),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(icon, contentDescription = id.toString(), tint = tint, modifier = Modifier.size(22.dp))
+                        Icon(icon, contentDescription = description(id), tint = tint, modifier = Modifier.size(22.dp))
                     }
                 }
             }
@@ -490,7 +498,7 @@ fun <T> VetroFloatingCapsuleDock(
                 Icon(
                     imageVector = actionIcon,
                     contentDescription = actionDescription,
-                    tint = colors.accentText,
+                    tint = colors.textSecondary,
                     modifier = Modifier.size(23.dp),
                 )
             }

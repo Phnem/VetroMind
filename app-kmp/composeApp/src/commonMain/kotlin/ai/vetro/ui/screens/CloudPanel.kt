@@ -1,5 +1,9 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.ui.components.*
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
@@ -32,9 +36,9 @@ internal fun ProviderGroup(title: String, caption: String, status: String, conte
             .heightIn(min=64.dp).padding(horizontal=18.dp,vertical=14.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
             val ok = status in listOf("Готово","Ключ добавлен","Подключено","Установлен")
-            Box(Modifier.size(32.dp).background(if(ok)c.successSurface else c.control,RoundedCornerShape(9.dp)),
+            Box(Modifier.size(32.dp).background(if(ok)c.successSurface else c.control,RoundedCornerShape(22.dp)),
                 contentAlignment=Alignment.Center) {
-                Icon(if(ok) Icons.Outlined.Check else Icons.Outlined.Key,null,Modifier.size(18.dp),tint=if(ok)c.onSuccess else c.textSecondary)
+                Icon(if(ok) MindIcons.Check else Icons.Outlined.Key,null,Modifier.size(18.dp),tint=if(ok)c.onSuccess else c.textSecondary)
             }
             Column(Modifier.weight(1f)) {
                 Text(title,style=MaterialTheme.typography.titleMedium,color=c.textPrimary)
@@ -52,7 +56,7 @@ internal fun ProviderStatusLine(message: String) {
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Icon(Icons.Outlined.Info, null, Modifier.size(16.dp), tint = c.textSecondary)
+        Icon(MindIcons.Info, null, Modifier.size(16.dp), tint = c.textSecondary)
         Text(message, color = c.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
     }
 }
@@ -216,11 +220,11 @@ internal fun CloudPanel(
                 })
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (ready) {
-                        Button(enabled = !busy && canChat && remaining > 0, onClick = { onChat(session) }) { Text("Новый чат") }
-                        OutlinedButton(enabled = !busy && remaining > 0 && session.timeLimitMinutes <= 1380,
+                        MotionButton(enabled = !busy && canChat && remaining > 0, onClick = { onChat(session) }) { Text("Новый чат") }
+                        MotionOutlinedButton(enabled = !busy && remaining > 0 && session.timeLimitMinutes <= 1380,
                             onClick = { extension = session }) { Text("+1 ч · ${usd(session.hourlyRateUsd)}") }
                     }
-                    TextButton(enabled = !busy, onClick = { stopping = session }) {
+                    MotionTextButton(enabled = !busy, onClick = { stopping = session }) {
                         Text(if (ready || session.status == "provisioning") "Завершить" else "Проверить удаление", color = c.onDanger)
                     }
                 }
@@ -228,11 +232,11 @@ internal fun CloudPanel(
             !local -> ProviderStatusLine("Для запуска аренды откройте Vetro AI на локальном хосте.")
             !configured -> {
                 ProviderStatusLine("В разделе расширенных настроек добавьте API-ключ своего аккаунта $name.")
-                OutlinedButton(onClick = onSettings) { Text("Перейти к настройкам") }
+                MotionOutlinedButton(onClick = onSettings) { Text("Перейти к настройкам") }
             }
             target == null -> {
                 ProviderStatusLine("Откройте файлы модели в каталоге и выберите Cloud GPU рядом с нужным GGUF.")
-                OutlinedButton(onClick = onModels) { Text("Выбрать модель") }
+                MotionOutlinedButton(onClick = onModels) { Text("Выбрать модель") }
             }
             else -> {
                 Text("Лимит с начала аренды", color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
@@ -242,11 +246,11 @@ internal fun CloudPanel(
                         minutes=durations[it]
                     }
                 }
-                Button(modifier=Modifier.heightIn(min=46.dp),enabled = !busy, onClick = {
+                MotionButton(modifier=Modifier.heightIn(min=46.dp),enabled = !busy, onClick = {
                     offers = null
                     perform(false) { offers = client.cloudOffers(target.first, target.second, minutes, provider) }
                 }) {
-                    Icon(Icons.Outlined.Search,null,Modifier.size(20.dp))
+                    Icon(MindIcons.Search,null,Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(if (offers == null) "Найти GPU" else "Обновить предложения")
                 }
@@ -262,7 +266,7 @@ internal fun CloudPanel(
                             BenchmarkLine(o)
                             Text("${usd(o.hourlyRateUsd)}/ч · за сеанс ≈ ${usd(o.estimatedSessionUsd)}", color = c.textSecondary, fontSize = 13.sp)
                         }
-                        OutlinedButton(enabled = !busy && o.quoteId != null && now < o.expires, onClick = { pending = o }) {
+                        MotionOutlinedButton(enabled = !busy && o.quoteId != null && now < o.expires, onClick = { pending = o }) {
                             Text(if (now < o.expires) "Выбрать" else "Истекло")
                         }
                     }
@@ -275,7 +279,7 @@ internal fun CloudPanel(
         }
     }
     pending?.let { o ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text("Подтвердить платную аренду?") },
+        VetroAlertDialog(onDismissRequest = { pending = null }, title = { Text("Подтвердить платную аренду?") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(selected.orEmpty())
@@ -291,29 +295,29 @@ internal fun CloudPanel(
                     Text("Модель и запросы обрабатываются на стороннем сервере. При сбое проверьте удаление в консоли $name. После трёх минут простоя хост запросит удаление.")
                 }
             },
-            confirmButton = { Button(enabled = !busy && o.expires > now && session == null, onClick = {
+            confirmButton = { MotionButton(enabled = !busy && o.expires > now && session == null, onClick = {
                 pending = null
                 offers = null
                 perform { client.startCloudSession(checkNotNull(o.quoteId)) }
             }) { Text("Арендовать") } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("Отмена") } })
+            dismissButton = { MotionTextButton(onClick = { pending = null }) { Text("Отмена") } })
     }
     extension?.let { s ->
-        AlertDialog(onDismissRequest = { extension = null }, title = { Text("Продлить аренду на час?") },
+        VetroAlertDialog(onDismissRequest = { extension = null }, title = { Text("Продлить аренду на час?") },
             text = { Text("Дополнительно до ${usd(s.hourlyRateUsd)} за вычисления. Диск и трафик оплачиваются по тарифу $name. Правило трёх минут простоя сохраняется.") },
-            confirmButton = { Button(enabled = !busy && session?.expiresAtMs == s.expiresAtMs, onClick = {
+            confirmButton = { MotionButton(enabled = !busy && session?.expiresAtMs == s.expiresAtMs, onClick = {
                 extension = null
                 perform { client.extendCloudSession(s) }
             }) { Text("Продлить") } },
-            dismissButton = { TextButton(onClick = { extension = null }) { Text("Отмена") } })
+            dismissButton = { MotionTextButton(onClick = { extension = null }) { Text("Отмена") } })
     }
     stopping?.let { s ->
-        AlertDialog(onDismissRequest = { stopping = null }, title = { Text("Завершить аренду?") },
+        VetroAlertDialog(onDismissRequest = { stopping = null }, title = { Text("Завершить аренду?") },
             text = { Text("Облачная генерация остановится. Хост запросит удаление инстанса и его временных файлов.") },
-            confirmButton = { Button(enabled = !busy, onClick = {
+            confirmButton = { MotionButton(enabled = !busy, onClick = {
                 stopping = null
                 perform { client.stopCloudSession(s.id) }
             }) { Text("Завершить") } },
-            dismissButton = { TextButton(onClick = { stopping = null }) { Text("Отмена") } })
+            dismissButton = { MotionTextButton(onClick = { stopping = null }) { Text("Отмена") } })
     }
 }

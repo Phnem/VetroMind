@@ -1,5 +1,7 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
 import ai.vetro.copyToClipboard
 import ai.vetro.saveTextFile
 import ai.vetro.ui.theme.LocalVetroColors
@@ -425,7 +427,7 @@ fun VetroCodeBlockCard(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Box {
-                TextButton(
+                MotionTextButton(
                     onClick = { langMenuOpen = true },
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                 ) {
@@ -436,7 +438,7 @@ fun VetroCodeBlockCard(
                         fontWeight = FontWeight.Medium,
                     )
                     Icon(
-                        Icons.Outlined.ArrowDropDown,
+                        MindIcons.Down,
                         contentDescription = "Выбрать язык",
                         tint = colors.textMuted,
                         modifier = Modifier.size(16.dp),
@@ -456,25 +458,25 @@ fun VetroCodeBlockCard(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                TextButton(
+                MotionTextButton(
                     onClick = {
                         copyToClipboard(code)
                         copiedNotice = true
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Icon(Icons.Outlined.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
+                    Icon(MindIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
                     Spacer(Modifier.width(4.dp))
                     Text(if (copiedNotice) "Скопировано" else "Копировать", fontSize = 12.sp, color = colors.textSecondary)
                 }
-                TextButton(
+                MotionTextButton(
                     onClick = {
                         val ext = CodeLanguageDetector.fileExtension(selectedLang)
                         savedNotice = saveTextFile("snippet.$ext", code)
                     },
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 ) {
-                    Icon(Icons.Outlined.SaveAlt, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
+                    Icon(MindIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
                     Spacer(Modifier.width(4.dp))
                     Text(if (savedNotice) "Сохранено" else "Сохранить", fontSize = 12.sp, color = colors.textSecondary)
                 }
@@ -513,18 +515,18 @@ fun VetroFileArtifactCard(artifact: RenderedBlock.FileArtifact) {
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(Icons.Outlined.Description, contentDescription = null, tint = colors.accentText)
+            Icon(MindIcons.File, contentDescription = null, tint = colors.accentText)
             Column(modifier = Modifier.weight(1f)) {
                 Text(artifact.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 Text("${artifact.mime} · ${artifact.sizeLabel}", color = colors.textMuted, fontSize = 12.sp)
             }
-            TextButton(onClick = { showPreview = !showPreview }) {
+            MotionTextButton(onClick = { showPreview = !showPreview }) {
                 Text(if (showPreview) "Скрыть" else "Предпросмотр", color = colors.accentText, fontSize = 12.sp)
             }
-            TextButton(onClick = { copyToClipboard(artifact.content) }) {
+            MotionTextButton(onClick = { copyToClipboard(artifact.content) }) {
                 Text("Копировать", color = colors.textSecondary, fontSize = 12.sp)
             }
-            Button(
+            MotionButton(
                 onClick = { saveTextFile(artifact.name, artifact.content) },
                 colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),

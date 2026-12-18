@@ -1,5 +1,11 @@
 package ai.vetro.ui.screens
 
+import androidx.compose.animation.animateContentSize
+
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.theme.LocalVetroColors
@@ -75,6 +81,7 @@ internal fun NativeModulesSettingsSection(
             .fillMaxWidth()
             .clip(RoundedCornerShape(20.dp))
             .background(colors.card)
+            .animateContentSize(ai.vetro.ui.motion.MotionTokens.springSurface())
             .padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
@@ -107,18 +114,18 @@ internal fun NativeModulesSettingsSection(
         )
         if (settings.moduleRagEnabled && local) {
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.control).padding(12.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
+                    ai.vetro.ui.components.SpringyOutlinedField(
                         value = ragFolderInput,
                         onValueChange = { ragFolderInput = it },
                         modifier = Modifier.weight(1f),
                         singleLine = true,
                         label = { Text("Путь к папке или файлу (MD, код, PDF)") },
                     )
-                    Button(
+                    MotionButton(
                         enabled = ragFolderInput.isNotBlank(),
                         onClick = {
                             val target = ragFolderInput.trim()
@@ -140,7 +147,7 @@ internal fun NativeModulesSettingsSection(
                             Text(src.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                             Text("${src.fileCount} файлов · ${src.chunkCount} чанков · ${src.path}", color = colors.textMuted, fontSize = 11.sp, maxLines = 1)
                         }
-                        TextButton(onClick = {
+                        MotionTextButton(onClick = {
                             scope.launch {
                                 runCatching { client.deleteRagSource(src.id) }
                                 ragSources = runCatching { client.listRagSources() }.getOrDefault(ragSources)
@@ -150,14 +157,14 @@ internal fun NativeModulesSettingsSection(
                 }
                 if (ragSources.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
+                        ai.vetro.ui.components.SpringyOutlinedField(
                             value = ragQueryInput,
                             onValueChange = { ragQueryInput = it },
                             modifier = Modifier.weight(1f),
                             singleLine = true,
                             label = { Text("Проверка гибридного поиска + реранкера") },
                         )
-                        OutlinedButton(
+                        MotionOutlinedButton(
                             enabled = ragQueryInput.isNotBlank(),
                             onClick = {
                                 scope.launch {
@@ -189,7 +196,7 @@ internal fun NativeModulesSettingsSection(
         if (settings.moduleWebSearchEnabled) {
             var searxDraft by remember(settings.searxngUrl) { mutableStateOf(settings.searxngUrl) }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                ai.vetro.ui.components.SpringyOutlinedField(
                     value = searxDraft,
                     onValueChange = { searxDraft = it },
                     modifier = Modifier.weight(1f),
@@ -197,7 +204,7 @@ internal fun NativeModulesSettingsSection(
                     label = { Text("URL локального SearXNG (опционально)") },
                     placeholder = { Text("http://127.0.0.1:8080") },
                 )
-                OutlinedButton(onClick = { onUpdateSettings(settings.copy(searxngUrl = searxDraft.trim())) }) {
+                MotionOutlinedButton(onClick = { onUpdateSettings(settings.copy(searxngUrl = searxDraft.trim())) }) {
                     Text("Сохранить")
                 }
             }
@@ -214,13 +221,13 @@ internal fun NativeModulesSettingsSection(
         )
         if (settings.moduleMcpEnabled && local) {
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.control).padding(12.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("Быстрое добавление (ленивый запуск)", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     mcpPresets.forEach { p ->
-                        OutlinedButton(onClick = {
+                        MotionOutlinedButton(onClick = {
                             scope.launch {
                                 runCatching {
                                     client.saveMcpServer(
@@ -244,7 +251,7 @@ internal fun NativeModulesSettingsSection(
                 }
                 mcpServers.forEach { srv ->
                     Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(colors.card).padding(10.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.card).padding(10.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -253,7 +260,7 @@ internal fun NativeModulesSettingsSection(
                                 Text("${srv.transport}: ${srv.command} ${srv.args.joinToString(" ")}", color = colors.textMuted, fontSize = 11.sp)
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedButton(onClick = {
+                                MotionOutlinedButton(onClick = {
                                     scope.launch {
                                         runCatching { client.discoverMcpTools(srv.id) }
                                             .onSuccess { tools ->
@@ -263,7 +270,7 @@ internal fun NativeModulesSettingsSection(
                                             .onFailure { onToast("Ошибка опроса MCP: ${it.message}") }
                                     }
                                 }) { Text("Инструменты", fontSize = 11.sp) }
-                                TextButton(onClick = {
+                                MotionTextButton(onClick = {
                                     scope.launch {
                                         runCatching { client.deleteMcpServer(srv.id) }
                                         mcpServers = runCatching { client.listMcpServers() }.getOrDefault(mcpServers)
@@ -279,7 +286,7 @@ internal fun NativeModulesSettingsSection(
                                     fontSize = 11.sp,
                                     modifier = Modifier.weight(1f),
                                 )
-                                TextButton(onClick = {
+                                MotionTextButton(onClick = {
                                     if (t.dangerous) {
                                         pendingDangerCall = srv to t
                                     } else {
@@ -310,7 +317,7 @@ internal fun NativeModulesSettingsSection(
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 kvSnapshots.forEach { snap ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(colors.control).padding(10.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
@@ -319,14 +326,14 @@ internal fun NativeModulesSettingsSection(
                             Text("${snap.tokenCount} токенов · ${formatBytes(snap.sizeBytes)}", color = colors.textMuted, fontSize = 11.sp)
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            OutlinedButton(onClick = {
+                            MotionOutlinedButton(onClick = {
                                 scope.launch {
                                     runCatching { client.restoreKvSnapshot(snap.id) }
                                         .onSuccess { onToast("KV-снимок «${snap.name}» восстановлен в слот модели") }
                                         .onFailure { onToast("Ошибка восстановления KV: ${it.message}") }
                                 }
                             }) { Text("Восстановить", fontSize = 11.sp) }
-                            TextButton(onClick = {
+                            MotionTextButton(onClick = {
                                 scope.launch {
                                     runCatching { client.deleteKvSnapshot(snap.id) }
                                     kvSnapshots = runCatching { client.listKvSnapshots() }.getOrDefault(kvSnapshots)
@@ -351,14 +358,14 @@ internal fun NativeModulesSettingsSection(
         )
         if (settings.moduleVoiceEnabled && local) {
             Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(colors.control).padding(12.dp),
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 voiceStatus?.let { vs ->
                     Text(vs.colabT4Hint, color = colors.textSecondary, fontSize = 11.sp)
                 }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
+                    MotionOutlinedButton(
                         enabled = !busyVoiceInstall,
                         onClick = {
                             busyVoiceInstall = true
@@ -373,7 +380,7 @@ internal fun NativeModulesSettingsSection(
                             }
                         },
                     ) { Text(if (busyVoiceInstall) "Установка…" else "Установить Whisper ASR (uv)", fontSize = 12.sp) }
-                    OutlinedButton(
+                    MotionOutlinedButton(
                         enabled = !busyVoiceInstall,
                         onClick = {
                             busyVoiceInstall = true
@@ -388,7 +395,7 @@ internal fun NativeModulesSettingsSection(
                             }
                         },
                     ) { Text("Установить Piper TTS (uv)", fontSize = 12.sp) }
-                    TextButton(onClick = {
+                    MotionTextButton(onClick = {
                         scope.launch {
                             runCatching { client.speakText("Голосовой контур Vetro AI готов к работе.", playLocally = true) }
                                 .onSuccess { onToast("Тест TTS выполнен (${it.engine})") }
@@ -402,7 +409,7 @@ internal fun NativeModulesSettingsSection(
 
     // Явное подтверждение опасной MCP-операции
     pendingDangerCall?.let { (srv, tool) ->
-        AlertDialog(
+        VetroAlertDialog(
             onDismissRequest = { pendingDangerCall = null },
             containerColor = colors.surfaceRaised,
             title = { Text("Подтвердить опасный вызов MCP?", color = colors.textPrimary) },
@@ -414,7 +421,7 @@ internal fun NativeModulesSettingsSection(
                 )
             },
             confirmButton = {
-                Button(
+                MotionButton(
                     onClick = {
                         pendingDangerCall = null
                         scope.launch {
@@ -427,7 +434,7 @@ internal fun NativeModulesSettingsSection(
                 ) { Text("Подтвердить выполнение") }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDangerCall = null }) { Text("Отмена") }
+                MotionTextButton(onClick = { pendingDangerCall = null }) { Text("Отмена") }
             },
         )
     }
@@ -440,18 +447,7 @@ private fun ModuleSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    val colors = LocalVetroColors.current
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-            Text(title, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-            Text(subtitle, color = colors.textMuted, fontSize = 11.sp, lineHeight = 15.sp)
-        }
-        Switch(checked = checked, onCheckedChange = onCheckedChange)
-    }
+    ai.vetro.ui.components.VetroSwitchRow(title, subtitle, checked, onCheckedChange)
 }
 
 /**
@@ -463,6 +459,7 @@ internal fun NativeModulesChatSheet(
     settings: AppSettings,
     activeModelId: String?,
     activeChatId: String?,
+    only: String? = null,
     onClose: () -> Unit,
     onInsertToDraft: (String) -> Unit,
     onToast: (String) -> Unit,
@@ -474,7 +471,7 @@ internal fun NativeModulesChatSheet(
     var busy by remember { mutableStateOf(false) }
 
     CollectionSheet("Нативные модули", onClose) {
-        OutlinedTextField(
+        ai.vetro.ui.components.SpringyOutlinedField(
             value = query,
             onValueChange = { query = it },
             modifier = Modifier.fillMaxWidth(),
@@ -482,8 +479,8 @@ internal fun NativeModulesChatSheet(
             label = { Text("Запрос (RAG / Graft / Web) или URL / имя KV-снимка") },
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (settings.moduleRagEnabled) {
-                Button(enabled = !busy && query.isNotBlank(), onClick = {
+            if (settings.moduleRagEnabled && (only == null || only == "rag")) {
+                MotionButton(enabled = !busy && query.isNotBlank(), onClick = {
                     busy = true
                     scope.launch {
                         output = runCatching {
@@ -497,8 +494,8 @@ internal fun NativeModulesChatSheet(
                     }
                 }) { Text("Поиск RAG") }
             }
-            if (settings.moduleGraftEnabled) {
-                OutlinedButton(enabled = !busy && query.isNotBlank(), onClick = {
+            if (settings.moduleGraftEnabled && (only == null || only == "graft")) {
+                MotionOutlinedButton(enabled = !busy && query.isNotBlank(), onClick = {
                     busy = true
                     scope.launch {
                         output = runCatching {
@@ -510,8 +507,8 @@ internal fun NativeModulesChatSheet(
                     }
                 }) { Text("Код-граф Graft") }
             }
-            if (settings.moduleWebSearchEnabled) {
-                OutlinedButton(enabled = !busy && query.isNotBlank(), onClick = {
+            if (settings.moduleWebSearchEnabled && (only == null || only == "web")) {
+                MotionOutlinedButton(enabled = !busy && query.isNotBlank(), onClick = {
                     busy = true
                     scope.launch {
                         output = runCatching {
@@ -527,8 +524,8 @@ internal fun NativeModulesChatSheet(
                     }
                 }) { Text("Web Search / Fetch") }
             }
-            if (settings.moduleKvCacheEnabled && activeModelId != null) {
-                OutlinedButton(enabled = !busy, onClick = {
+            if (settings.moduleKvCacheEnabled && activeModelId != null && (only == null || only == "kv")) {
+                MotionOutlinedButton(enabled = !busy, onClick = {
                     busy = true
                     scope.launch {
                         runCatching {
@@ -547,11 +544,11 @@ internal fun NativeModulesChatSheet(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = colors.accentDecorative)
         if (output.isNotBlank()) {
             Text(output.take(3000), color = colors.textPrimary, fontSize = 12.sp)
-            Button(onClick = {
+            MotionButton(onClick = {
                 onInsertToDraft(output.take(10_000))
                 onClose()
             }) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(MindIcons.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Вставить в черновик чата")
             }

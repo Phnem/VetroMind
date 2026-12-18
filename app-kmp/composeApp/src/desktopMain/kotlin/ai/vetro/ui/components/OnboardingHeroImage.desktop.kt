@@ -14,3 +14,8 @@ actual fun rememberOnboardingHeroBitmap(): ImageBitmap? = remember {
         stream?.use { ImageIO.read(it)?.toComposeImageBitmap() }
     }.getOrNull()
 }
+
+@Composable
+internal actual fun heroFont() = remember {
+    androidx.compose.ui.text.font.FontFamily(androidx.compose.ui.text.platform.Font("bebas_neue.ttf"))
+}

@@ -18,9 +18,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.ContentCopy
-import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.CircularProgressIndicator
@@ -192,11 +189,11 @@ fun PairingQrDialog(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(androidx.compose.foundation.shape.CircleShape)
                             .background(colors.accentSoft),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.QrCode2, null, tint = colors.accentText, modifier = Modifier.size(20.dp))
+                        Icon(MindIcons.Scan, null, tint = colors.accentText, modifier = Modifier.size(20.dp))
                     }
                     Text(
                         strings.qrDialogTitle,
@@ -206,7 +203,7 @@ fun PairingQrDialog(
                     )
                 }
                 VetroIconAction(
-                    icon = Icons.Rounded.Close,
+                    icon = MindIcons.Close,
                     contentDescription = strings.close,
                     onClick = onDismiss,
                 )
@@ -299,7 +296,7 @@ fun PairingQrDialog(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
+                        .clip(RoundedCornerShape(20.dp))
                         .background(colors.warningSurface)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -335,7 +332,7 @@ fun PairingQrDialog(
                 )
                 VetroPrimaryButton(
                     text = if (copied) strings.copied else strings.qrCopyUri,
-                    icon = Icons.Rounded.ContentCopy,
+                    icon = MindIcons.Copy,
                     enabled = payload != null,
                     onClick = {
                         payload?.let {

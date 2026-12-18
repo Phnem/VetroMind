@@ -1,5 +1,6 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.ui.components.VetroPrimaryButton
 import ai.vetro.ui.components.VetroStatusPill
@@ -24,8 +25,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -101,7 +100,7 @@ fun LanguageOnboardingScreen(
                         contentAlignment = Alignment.Center,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.AutoAwesome,
+                            imageVector = MindIcons.Spark,
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(22.dp),
@@ -235,7 +234,7 @@ private fun LanguageOptionCard(
         Box(
             modifier = Modifier
                 .size(38.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(androidx.compose.foundation.shape.CircleShape)
                 .background(if (selected) colors.accent else colors.fillHover),
             contentAlignment = Alignment.Center,
         ) {
@@ -263,7 +262,7 @@ private fun LanguageOptionCard(
             contentAlignment = Alignment.Center,
         ) {
             if (selected) {
-                Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                Icon(MindIcons.Check, null, tint = Color.White, modifier = Modifier.size(14.dp))
             }
         }
     }

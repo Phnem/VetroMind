@@ -1,5 +1,8 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.theme.LocalVetroColors
@@ -23,8 +26,8 @@ internal fun TpuPanel(
         Text("${session.gpuName} · ${usd(session.hourlyRateUsd)}/ч · ${seconds/60} мин ${seconds%60} с", color = colors.textPrimary)
         Text(session.externalId.orEmpty(), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) { Text("Новый чат") }
-            TextButton(enabled = !busy, onClick = { change { client.stopCloudSession(session.id) } }) { Text("Отключить TPU") }
+            MotionButton(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) { Text("Новый чат") }
+            MotionTextButton(enabled = !busy, onClick = { change { client.stopCloudSession(session.id) } }) { Text("Отключить TPU") }
         }
         return
     }
@@ -34,7 +37,7 @@ internal fun TpuPanel(
     }
     if (!configured) {
         ProviderStatusLine("Добавьте временный токен Google Cloud в расширенных настройках. Нужен доступ к чтению узла.")
-        OutlinedButton(onClick = onSettings) { Text("Открыть настройки") }
+        MotionOutlinedButton(onClick = onSettings) { Text("Открыть настройки") }
         return
     }
     var code by remember { mutableStateOf("") }
@@ -53,15 +56,15 @@ internal fun TpuPanel(
         }
     }
     Text("Запустите serve_tpu.py на своей VM и откройте SSH-туннель на порт 18443.", color = colors.textSecondary)
-    TextButton(onClick = { showDiscovery = !showDiscovery }) {
+    MotionTextButton(onClick = { showDiscovery = !showDiscovery }) {
         Text(if (showDiscovery) "Скрыть поиск TPU VM" else "Найти готовые TPU VM в проекте GCP", color = colors.accentText)
     }
     if (showDiscovery) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(gcpProject, { gcpProject = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("GCP Project ID") })
-            OutlinedTextField(gcpZone, { gcpZone = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("Зона (напр. us-central1-a)") })
+            ai.vetro.ui.components.SpringyOutlinedField(gcpProject, { gcpProject = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("GCP Project ID") })
+            ai.vetro.ui.components.SpringyOutlinedField(gcpZone, { gcpZone = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("Зона (напр. us-central1-a)") })
         }
-        OutlinedButton(
+        MotionOutlinedButton(
             enabled = !busy && gcpProject.isNotEmpty() && gcpZone.isNotEmpty(),
             onClick = { probe { discoveredNodes = client.listTpuNodes(gcpProject, gcpZone).nodes } },
         ) { Text("Найти TPU VM") }
@@ -73,16 +76,16 @@ internal fun TpuPanel(
             )
         }
     }
-    OutlinedTextField(code, { code = it.trim() }, Modifier.fillMaxWidth(), enabled = !busy,
+    ai.vetro.ui.components.SpringyOutlinedField(code, { code = it.trim() }, Modifier.fillMaxWidth(), enabled = !busy,
         singleLine = true, label = { Text("Код подключения из serve_tpu.py") })
-    OutlinedTextField(price, { price = it }, Modifier.fillMaxWidth(), enabled = !busy,
+    ai.vetro.ui.components.SpringyOutlinedField(price, { price = it }, Modifier.fillMaxWidth(), enabled = !busy,
         singleLine = true, label = { Text("Весь узел TPU · $/час") })
-    OutlinedTextField(reference, { reference = it }, Modifier.fillMaxWidth(), enabled = !busy,
+    ai.vetro.ui.components.SpringyOutlinedField(reference, { reference = it }, Modifier.fillMaxWidth(), enabled = !busy,
         singleLine = true, label = { Text("GPU · $/млн выходных токенов") })
     ProviderStatusLine("Введите цену GPU для той же модели и нагрузки. Тест отправит четыре коротких запроса без истории чата. Во время теста действует тариф VM.")
     val rate = price.replace(',', '.').toDoubleOrNull() ?: 0.0
     val gpu = reference.replace(',', '.').toDoubleOrNull() ?: 0.0
-    OutlinedButton(enabled = !busy && code.isNotEmpty() && rate.isFinite() && rate > 0 && gpu.isFinite() && gpu > 0,
+    MotionOutlinedButton(enabled = !busy && code.isNotEmpty() && rate.isFinite() && rate > 0 && gpu.isFinite() && gpu > 0,
         onClick = { result = null; probe { result = client.probeTpu(code, rate, gpu) } }) {
         Text(if (busy) "Проверка…" else "Проверить и сравнить")
     }
@@ -94,7 +97,7 @@ internal fun TpuPanel(
             expired -> ProviderStatusLine("Прошло две минуты. Повторите замер.")
             else -> {
                 ProviderStatusLine("Оценка при непрерывной генерации после прогрева. Запросы уйдут на выбранную VM. Сеанс отключится через час или после трёх минут простоя.")
-                Button(enabled = !busy, onClick = { change { client.connectTpu(r.id) } }) { Text("Подключить на час") }
+                MotionButton(enabled = !busy, onClick = { change { client.connectTpu(r.id) } }) { Text("Подключить на час") }
             }
         }
     }

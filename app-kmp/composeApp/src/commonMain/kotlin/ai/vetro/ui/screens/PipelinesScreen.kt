@@ -1,5 +1,18 @@
 package ai.vetro.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
+
+import ai.vetro.ui.motion.MotionTokens
+import androidx.compose.animation.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+
+import ai.vetro.ui.motion.vetroClickable
+import ai.vetro.ui.motion.MotionIconButton
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.model.*
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.Canvas
@@ -112,7 +125,10 @@ fun PipelinesScreen(
 
     // Панорамирование и зум холста
     var panOffset by remember { mutableStateOf(Offset.Zero) }
-    var zoom by remember { mutableStateOf(1f) }
+    var targetZoom by remember { mutableStateOf(1f) }
+    val zoom by androidx.compose.animation.core.animateFloatAsState(
+        targetZoom, MotionTokens.springSurface(), label = "canvasZoom")
+    var panelOpen by remember { mutableStateOf(false) }
 
     // Активное перетаскивание связи от выходного порта
     var draggingFrom by remember { mutableStateOf<Triple<String, String, String>?>(null) } // (nodeId, portId, dataType)
@@ -163,29 +179,83 @@ fun PipelinesScreen(
         )
         commitGraph(graph.copy(nodes = graph.nodes + node))
         selectedNodeId = id
+        panelOpen = false
         forceShowCatalog = false
     }
 
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+    val compact = maxWidth < 760.dp
     Column(modifier = Modifier.fillMaxSize()) {
+        ai.vetro.PageBack(compact && panelOpen) { panelOpen = false }
+        if (compact) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Pipelines", color = colors.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
+                MotionButton(onClick = { panelOpen = !panelOpen }) {
+                    Text(if (panelOpen) "К холсту" else if (selectedNodeId == null || forceShowCatalog) "Библиотека" else "Инспектор")
+                }
+            }
+        }
         // Верхняя панель инструментов пайплайна
+        var showActions by remember { mutableStateOf(false) }
+        if (showActions && compact) {
+            CollectionSheet(graph.name, { showActions = false }) {
+                ai.vetro.ui.components.SpringyOutlinedField(
+                    value = graph.name, onValueChange = { graph = graph.copy(name = it) },
+                    singleLine = true, label = { Text("Название") }, modifier = Modifier.fillMaxWidth(),
+                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    MotionTextButton(onClick = { targetZoom = (targetZoom - .1f).coerceAtLeast(.6f) }) { Text("−") }
+                    Text((zoom * 100).roundToInt().toString() + "%", color = colors.textPrimary)
+                    MotionTextButton(onClick = { targetZoom = (targetZoom + .1f).coerceAtMost(1.6f) }) { Text("+") }
+                    MotionTextButton(onClick = { panOffset = Offset.Zero; targetZoom = 1f }) { Text("Сбросить") }
+                }
+                if (selectedNodeId != null) ai.vetro.MenuAction(MindIcons.Models, "Открыть библиотеку") {
+                    forceShowCatalog = true; panelOpen = true; showActions = false
+                }
+                ai.vetro.MenuAction(MindIcons.Check, "Проверить граф") { onValidatePipeline(graph); showActions = false }
+                ai.vetro.MenuAction(Icons.Outlined.Save, "Сохранить") { onSavePipeline(graph); showActions = false }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = compact && !panelOpen) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
+                .clip(RoundedCornerShape(50)).background(colors.card).padding(horizontal = 6.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                MotionTextButton(onClick = { showActions = true }, modifier = Modifier.weight(1f)) {
+                    Text(graph.name.ifBlank { "Пайплайн" }, Modifier.weight(1f), color = colors.textPrimary, maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, fontSize = 14.sp)
+                    Icon(MindIcons.Down, "Параметры", Modifier.size(17.dp))
+                }
+                MotionIconButton(enabled = undoStack.isNotEmpty(), onClick = {
+                    redoStack.add(graph); graph = undoStack.removeAt(undoStack.lastIndex)
+                }) { Icon(Icons.AutoMirrored.Outlined.Undo, "Отменить") }
+                MotionIconButton(enabled = redoStack.isNotEmpty(), onClick = {
+                    undoStack.add(graph); graph = redoStack.removeAt(redoStack.lastIndex)
+                }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Повторить") }
+                MotionIconButton(enabled = graph.nodes.isNotEmpty() && !isRunning,
+                    onClick = { onRunPipeline(graph, emptyMap()) }) { Icon(Icons.Outlined.PlayArrow, "Запустить") }
+            }
+        }
+        androidx.compose.animation.AnimatedVisibility(visible = !compact) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.card)
-                .border(1.dp, colors.divider)
-                .padding(horizontal = 16.dp, vertical = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
+                .clip(RoundedCornerShape(32.dp)).background(colors.card)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
+                ai.vetro.ui.components.SpringyOutlinedField(
                     value = graph.name,
                     onValueChange = { graph = graph.copy(name = it) },
-                    modifier = Modifier.width(220.dp),
+                    modifier = Modifier.width(if (compact) 152.dp else 220.dp),
+                    shape = RoundedCornerShape(22.dp),
                     singleLine = true,
                     textStyle = LocalTextStyle.current.copy(fontSize = 14.sp, fontWeight = FontWeight.Medium),
                 )
-                IconButton(
+                MotionIconButton(
                     enabled = undoStack.isNotEmpty(),
                     onClick = {
                         val prev = undoStack.removeAt(undoStack.lastIndex)
@@ -195,7 +265,7 @@ fun PipelinesScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.Undo, contentDescription = "Отменить")
                 }
-                IconButton(
+                MotionIconButton(
                     enabled = redoStack.isNotEmpty(),
                     onClick = {
                         val next = redoStack.removeAt(redoStack.lastIndex)
@@ -205,36 +275,36 @@ fun PipelinesScreen(
                 ) {
                     Icon(Icons.AutoMirrored.Outlined.Redo, contentDescription = "Повторить")
                 }
-                TextButton(onClick = {
-                    zoom = (zoom - 0.1f).coerceIn(0.6f, 1.6f)
+                MotionTextButton(onClick = {
+                    targetZoom = (targetZoom - 0.1f).coerceIn(0.6f, 1.6f)
                 }) { Text("−", color = colors.textSecondary) }
                 Text("${(zoom * 100).roundToInt()}%", color = colors.textSecondary, fontSize = 12.sp)
-                TextButton(onClick = {
-                    zoom = (zoom + 0.1f).coerceIn(0.6f, 1.6f)
+                MotionTextButton(onClick = {
+                    targetZoom = (targetZoom + 0.1f).coerceIn(0.6f, 1.6f)
                 }) { Text("+", color = colors.textSecondary) }
-                TextButton(onClick = {
+                MotionTextButton(onClick = {
                     panOffset = Offset.Zero
-                    zoom = 1f
+                    targetZoom = 1f
                 }) { Text("Сброс вида", color = colors.textMuted, fontSize = 12.sp) }
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selectedNodeId != null) {
-                    OutlinedButton(onClick = { forceShowCatalog = !forceShowCatalog }) {
+                    MotionOutlinedButton(onClick = { forceShowCatalog = !forceShowCatalog; panelOpen = true }) {
                         Text(if (forceShowCatalog) "К инспектору" else "Каталог моделей", fontSize = 12.sp)
                     }
                 }
-                OutlinedButton(onClick = { onValidatePipeline(graph) }) {
+                MotionOutlinedButton(onClick = { onValidatePipeline(graph) }) {
                     Icon(Icons.Outlined.CheckCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Проверить DAG", fontSize = 12.sp)
                 }
-                OutlinedButton(onClick = { onSavePipeline(graph) }) {
+                MotionOutlinedButton(onClick = { onSavePipeline(graph) }) {
                     Icon(Icons.Outlined.Save, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
                     Text("Сохранить", fontSize = 12.sp)
                 }
-                Button(
+                MotionButton(
                     enabled = graph.nodes.isNotEmpty() && !isRunning,
                     onClick = { onRunPipeline(graph, emptyMap()) },
                     colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
@@ -244,6 +314,7 @@ fun PipelinesScreen(
                     Text(if (isRunning) "Выполняется..." else "Запустить", fontSize = 12.sp)
                 }
             }
+        }
         }
 
         // Информационная строка валидации или соединения
@@ -272,13 +343,13 @@ fun PipelinesScreen(
                 )
             }
             Row(
-                modifier = Modifier.fillMaxWidth().background(bg).padding(horizontal = 16.dp, vertical = 7.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp).clip(RoundedCornerShape(28.dp)).background(bg).padding(horizontal = 16.dp, vertical = 7.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(msg, color = fg, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 if (connectionFeedback != null) {
-                    TextButton(onClick = { connectionFeedback = null }, contentPadding = PaddingValues(0.dp)) {
+                    MotionTextButton(onClick = { connectionFeedback = null }, contentPadding = PaddingValues(0.dp)) {
                         Text("OK", color = fg, fontSize = 11.sp)
                     }
                 }
@@ -286,13 +357,13 @@ fun PipelinesScreen(
         }
 
         // Рабочая область: тёмный миллиметровый холст слева + динамическая правая панель (Библиотека / Инспектор)
-        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Холст Vetro Pipelines (док. 05, §5.2: пустой тёмный холст с точечной сеткой наподобие миллиметровки)
             Box(
                 modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .background(Color(0xFF0A0A0B))
+                    .fillMaxSize()
+                    .padding(end = if (compact) 0.dp else 330.dp)
+                    .graphicsLayer { alpha = if (compact && panelOpen) 0f else 1f }
                     .clipToBounds()
                     .pointerInput(Unit) {
                         detectTapGestures(onTap = {
@@ -363,14 +434,14 @@ fun PipelinesScreen(
                 // Подсказка на пустом холсте (без навязывания предсозданных блоков)
                 if (graph.nodes.isEmpty()) {
                     Column(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Icon(Icons.Outlined.AccountTree, contentDescription = null, tint = Color(0xFF444448), modifier = Modifier.size(40.dp))
+                        Icon(MindIcons.Pipeline, contentDescription = null, tint = Color(0xFF444448), modifier = Modifier.size(40.dp))
                         Text("Пустой холст Vetro Pipelines", color = Color(0xFF8C8C90), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text(
-                            "Выберите нейросеть или блок из правой панели, чтобы добавить экземпляр ноды на холст.",
+                            if (compact) "Добавьте первый блок из библиотеки." else "Выберите модель или блок в библиотеке справа.",
                             color = Color(0xFF66666A),
                             fontSize = 12.sp,
                         )
@@ -473,12 +544,20 @@ fun PipelinesScreen(
 
             // Правая панель: Библиотека моделей ИЛИ Инспектор выбранной ноды (док. 05, §5.2)
             val selectedNode = graph.nodes.find { it.id == selectedNodeId }
+            androidx.compose.animation.AnimatedVisibility(
+                visible = !compact || panelOpen,
+                modifier = Modifier.align(Alignment.CenterEnd),
+                enter = slideInHorizontally(MotionTokens.sheetPresent()) { it },
+                exit = slideOutHorizontally(MotionTokens.sheetDismissForced()) { it },
+            ) {
             Column(
                 modifier = Modifier
-                    .width(330.dp)
+                    .then(if (compact) Modifier.fillMaxWidth() else Modifier.width(330.dp))
                     .fillMaxHeight()
+                    .padding(horizontal = 12.dp)
+                    .clip(RoundedCornerShape(28.dp))
                     .background(colors.card)
-                    .border(1.dp, colors.divider)
+                    .pointerInput(Unit) { detectTapGestures { } }
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
@@ -534,6 +613,7 @@ fun PipelinesScreen(
                                     .decodeFromString<PipelineGraph>(rec.graphJson)
                             }.onSuccess { loaded ->
                                 commitGraph(loaded)
+                                panelOpen = false
                                 selectedNodeId = null
                             }
                         },
@@ -543,9 +623,12 @@ fun PipelinesScreen(
         }
     }
 
+    }
+    }
+
     // Предупреждение при удалении связанного порта (док. 05, §5.2)
     pendingPortRemoval?.let { (nodeId, port) ->
-        AlertDialog(
+        VetroAlertDialog(
             onDismissRequest = { pendingPortRemoval = null },
             containerColor = colors.surfaceRaised,
             title = { Text("Удалить связанный порт «${port.name}»?", color = colors.textPrimary) },
@@ -557,7 +640,7 @@ fun PipelinesScreen(
                 )
             },
             confirmButton = {
-                Button(
+                MotionButton(
                     onClick = {
                         val nextNodes = graph.nodes.map { n ->
                             if (n.id == nodeId) {
@@ -580,7 +663,7 @@ fun PipelinesScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingPortRemoval = null }) {
+                MotionTextButton(onClick = { pendingPortRemoval = null }) {
                     Text("Отмена", color = colors.textSecondary)
                 }
             },
@@ -693,7 +776,7 @@ private fun PipelineNodeBlock(
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.clickable { onTapInputPort(inp) },
+                            modifier = Modifier.vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onTapInputPort(inp) },
                         ) {
                             Box(
                                 modifier = Modifier
@@ -722,7 +805,7 @@ private fun PipelineNodeBlock(
                                     onDragEnd = { onFinishConnectDrag() },
                                     onDragCancel = { onFinishConnectDrag() },
                                 )
-                            }.clickable { onStartConnectFromOutput(out) },
+                            }.vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onStartConnectFromOutput(out) },
                         ) {
                             Text("${out.name} (${out.dataType})", color = Color(0xFFCCCCCC), fontSize = 11.sp)
                             Box(
@@ -751,14 +834,14 @@ private fun ColumnScope.ModelLibraryPanel(
     val colors = LocalVetroColors.current
     Text("Библиотека моделей", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
     Text(
-        "Нажмите на карточку, чтобы добавить независимый экземпляр ноды на холст. Одну модель можно использовать многократно.",
+        "Коснитесь модели или узла, чтобы добавить их на холст.",
         color = colors.textSecondary,
         fontSize = 12.sp,
         lineHeight = 17.sp,
     )
 
     LazyColumn(
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 102.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
@@ -782,7 +865,7 @@ private fun ColumnScope.ModelLibraryPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(colors.surfaceRaised)
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -793,7 +876,7 @@ private fun ColumnScope.ModelLibraryPanel(
                         color = colors.textSecondary,
                         fontSize = 12.sp,
                     )
-                    OutlinedButton(
+                    MotionOutlinedButton(
                         onClick = { onAddUtilityNode("model", "LLM (Планировщик)") },
                         modifier = Modifier.fillMaxWidth(),
                     ) {
@@ -806,10 +889,10 @@ private fun ColumnScope.ModelLibraryPanel(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(colors.surfaceRaised)
-                        .border(1.dp, colors.divider, RoundedCornerShape(10.dp))
-                        .clickable { onAddModelNode(m) }
+                        .border(1.dp, colors.divider, RoundedCornerShape(24.dp))
+                        .vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onAddModelNode(m) }
                         .padding(12.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
                 ) {
@@ -828,9 +911,9 @@ private fun ColumnScope.ModelLibraryPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(colors.surfaceRaised)
-                        .clickable { onLoadSavedPipeline(p) }
+                        .vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onLoadSavedPipeline(p) }
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -848,11 +931,11 @@ private fun UtilityBlockChip(label: String, modifier: Modifier, onClick: () -> U
     val colors = LocalVetroColors.current
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(8.dp))
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.divider, RoundedCornerShape(8.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 8.dp),
+            .clip(RoundedCornerShape(50))
+            .background(colors.card)
+            .border(1.dp, colors.rim, RoundedCornerShape(50))
+            .vetroClickable(RoundedCornerShape(50), onClick = onClick)
+            .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
         Text("+ $label", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
@@ -880,17 +963,17 @@ private fun ColumnScope.NodeInspectorPanel(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text("Инспектор ноды", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-        IconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Outlined.Close, contentDescription = "Закрыть инспектор", tint = colors.textSecondary)
+        MotionIconButton(onClick = onClose, modifier = Modifier.size(28.dp)) {
+            Icon(MindIcons.Close, contentDescription = "Закрыть инспектор", tint = colors.textSecondary)
         }
     }
 
     LazyColumn(
-        modifier = Modifier.weight(1f),
+        modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 102.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item {
-            OutlinedTextField(
+            ai.vetro.ui.components.SpringyOutlinedField(
                 value = node.title,
                 onValueChange = { onUpdateNode(node.copy(title = it)) },
                 label = { Text("Название ноды") },
@@ -900,7 +983,7 @@ private fun ColumnScope.NodeInspectorPanel(
         }
 
         item {
-            OutlinedTextField(
+            ai.vetro.ui.components.SpringyOutlinedField(
                 value = node.taskPrompt,
                 onValueChange = { onUpdateNode(node.copy(taskPrompt = it)) },
                 label = { Text("Задача / шаблон промпта ({{port}})") },
@@ -928,13 +1011,13 @@ private fun ColumnScope.NodeInspectorPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(RoundedCornerShape(24.dp))
                     .background(colors.surfaceRaised)
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text("Добавить именованный порт", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                OutlinedTextField(
+                ai.vetro.ui.components.SpringyOutlinedField(
                     value = newPortName,
                     onValueChange = { newPortName = it },
                     placeholder = { Text("напр. character_prompts") },
@@ -942,27 +1025,27 @@ private fun ColumnScope.NodeInspectorPanel(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilterChip(
+                    ai.vetro.ui.components.SelectionPill(
                         selected = !newPortIsOutput,
                         onClick = { newPortIsOutput = false },
                         label = { Text("Вход", fontSize = 11.sp) },
                     )
-                    FilterChip(
+                    ai.vetro.ui.components.SelectionPill(
                         selected = newPortIsOutput,
                         onClick = { newPortIsOutput = true },
                         label = { Text("Выход", fontSize = 11.sp) },
                     )
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     PORT_TYPES.take(5).forEach { t ->
-                        FilterChip(
+                        ai.vetro.ui.components.SelectionPill(
                             selected = newPortType == t,
                             onClick = { newPortType = t },
                             label = { Text(t, fontSize = 10.sp) },
                         )
                     }
                 }
-                Button(
+                MotionButton(
                     enabled = newPortName.isNotBlank(),
                     onClick = {
                         val spec = PortSpec(
@@ -995,14 +1078,14 @@ private fun ColumnScope.NodeInspectorPanel(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(colors.surfaceRaised)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text("${e.fromNode} → ${e.toNode} (${e.selector})", color = colors.textSecondary, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    IconButton(onClick = { onDeleteEdge(e.id) }, modifier = Modifier.size(22.dp)) {
+                    MotionIconButton(onClick = { onDeleteEdge(e.id) }, modifier = Modifier.size(22.dp)) {
                         Icon(Icons.Outlined.LinkOff, contentDescription = "Разорвать", tint = colors.textMuted, modifier = Modifier.size(14.dp))
                     }
                 }
@@ -1010,11 +1093,11 @@ private fun ColumnScope.NodeInspectorPanel(
         }
 
         item {
-            OutlinedButton(
+            MotionOutlinedButton(
                 onClick = onDeleteNode,
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = colors.onDanger, modifier = Modifier.size(16.dp))
+                Icon(MindIcons.Trash, contentDescription = null, tint = colors.onDanger, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
                 Text("Удалить ноду", color = colors.onDanger, fontSize = 12.sp)
             }
@@ -1028,7 +1111,7 @@ private fun PortRowEditor(port: PortSpec, onRemove: () -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(colors.surfaceRaised)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1039,8 +1122,8 @@ private fun PortRowEditor(port: PortSpec, onRemove: () -> Unit) {
             Text(port.name, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(port.dataType, color = colors.textMuted, fontSize = 11.sp)
         }
-        IconButton(onClick = onRemove, modifier = Modifier.size(22.dp)) {
-            Icon(Icons.Outlined.Close, contentDescription = "Удалить порт", tint = colors.textMuted, modifier = Modifier.size(14.dp))
+        MotionIconButton(onClick = onRemove, modifier = Modifier.size(22.dp)) {
+            Icon(MindIcons.Close, contentDescription = "Удалить порт", tint = colors.textMuted, modifier = Modifier.size(14.dp))
         }
     }
 }

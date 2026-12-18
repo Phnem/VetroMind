@@ -1,5 +1,8 @@
 package ai.vetro
 
+import androidx.compose.material.icons.outlined.Cloud
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.model.*
 import ai.vetro.net.GenerationCancelled
 import ai.vetro.net.VetroHostClient
@@ -22,6 +25,10 @@ import ai.vetro.ui.theme.VetroStack
 import ai.vetro.ui.theme.VetroTheme
 import ai.vetro.update.AppUpdateManager
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.SizeTransform
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -56,18 +63,20 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal enum class NavSection(val title: String, val icon: ImageVector) {
-    Chat("Chats", Icons.Outlined.ChatBubbleOutline),
-    Models("Models", Icons.Outlined.Hub),
-    Pipelines("Pipelines", Icons.Outlined.AccountTree),
-    System("Compute", Icons.Outlined.Speed),
-    Settings("Settings", Icons.Outlined.Tune),
+    Chat("Chats", MindIcons.Chat),
+    Models("Models", MindIcons.Models),
+    Pipelines("Pipelines", MindIcons.Pipeline),
+    System("System", MindIcons.System),
+    Cloud("Cloud GPU", androidx.compose.material.icons.Icons.Outlined.Cloud),
+    Settings("Settings", MindIcons.Tune),
 }
 
 internal fun NavSection.localizedTitle(s: VetroStrings): String = when (this) {
     NavSection.Chat -> s.navChat
     NavSection.Models -> s.navModels
     NavSection.Pipelines -> s.navPipelines
-    NavSection.System -> s.navCompute
+    NavSection.System -> if (s.langCode == "en") "System" else "Система"
+    NavSection.Cloud -> "Cloud GPU"
     NavSection.Settings -> s.navSettings
 }
 
@@ -181,6 +190,9 @@ private fun HostSession(
     var selectedChatId by remember { mutableStateOf<String?>(null) }
     var messages by remember { mutableStateOf<List<ChatMessageRecord>>(emptyList()) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
+    val efforts = remember { mutableStateMapOf<String, Int>() }
+    var speed by remember { mutableStateOf<Double?>(null) }
+    var speedChat by remember { mutableStateOf<String?>(null) }
     var streamingReply by remember { mutableStateOf("") }
     var generation by remember { mutableStateOf<Job?>(null) }
     var queue by remember { mutableStateOf<InferenceQueue?>(null) }
@@ -202,6 +214,8 @@ private fun HostSession(
     var updates by remember { mutableStateOf<List<ComponentUpdateStatus>>(emptyList()) }
 
     var activeSection by remember { mutableStateOf(NavSection.Chat) }
+    var showSearch by remember { mutableStateOf(false) }
+    var settingsPage by remember { mutableIntStateOf(0) }
 
     // Auto-dismiss toasts smoothly after 4 seconds
     LaunchedEffect(statusToast) {
@@ -220,42 +234,53 @@ private fun HostSession(
         }
     }
 
+    // A slow model catalogue or an unavailable provider must not take the chat offline.
+    suspend fun optional(load: suspend () -> Unit) {
+        try {
+            withTimeoutOrNull(7_000) { load() }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (_: Exception) {
+            // Retain the last good value and retry on the next refresh.
+        }
+    }
+
+    suspend fun pollLiveData() = kotlinx.coroutines.supervisorScope {
+        launch { optional { hardware = client.hardware() } }
+        launch { optional { downloads = client.listDownloads() } }
+        launch { optional { runningModels = client.listRunningModels() } }
+        launch { optional { cloudSessions = client.cloudSessions() } }
+    }
+
     suspend fun refreshCoreData() {
-        runCatching {
-            client.health()
-            hostConnected = true
-            hostError = null
-            remoteSettings = client.getSettings()
-            settings = remoteSettings.copy(
-                deviceRole = profile.role,
-                autoStartHost = currentAutoStart,
-                darkTheme = profile.darkTheme,
-            )
-            connecting = false
-            hardware = client.hardware()
-            backends = client.backends()
-            myModels = client.listModels()
-            runningModels = client.listRunningModels()
-            downloads = client.listDownloads()
-            storage = client.storageSummary()
-            chats = client.listChats()
-            savedPipelines = client.listPipelines()
-            secretStatuses = client.secretsStatus()
-            pairedClients = client.listPairedClients()
-            netDiagnostics = client.networkDiagnostics()
-            updates = client.updatesStatus()
-            cloudSessions = client.cloudSessions()
-            if (hfResults.isEmpty() && !hfLoading) {
-                hfLoading = true
-                hfResults = runCatching { client.searchHf("GGUF", "all") }.getOrDefault(emptyList())
-                hfLoading = false
-            }
-            if (selectedModelId == null && runningModels.isNotEmpty()) {
-                selectedModelId = runningModels.firstOrNull { !it.isRemoteGpu }?.modelId
-            }
-        }.onFailure { err ->
-            hostConnected = false
-            hostError = err.message ?: "${strings.hostUnavailable} (${client.baseUrl})"
+        client.health()
+        remoteSettings = client.getSettings()
+        settings = remoteSettings.copy(
+            deviceRole = profile.role, autoStartHost = currentAutoStart, darkTheme = profile.darkTheme,
+        )
+        connecting = false
+        hostConnected = true
+        hostError = null
+        scope.launch { optional { backends = client.backends() } }
+        scope.launch { optional { myModels = client.listModels() } }
+        scope.launch { optional { storage = client.storageSummary() } }
+        scope.launch { optional { chats = client.listChats() } }
+        scope.launch { optional { savedPipelines = client.listPipelines() } }
+        scope.launch { optional { secretStatuses = client.secretsStatus() } }
+        scope.launch { optional { pairedClients = client.listPairedClients() } }
+        scope.launch { optional { netDiagnostics = client.networkDiagnostics() } }
+        scope.launch { optional { updates = client.updatesStatus() } }
+        pollLiveData()
+        if (selectedModelId == null) {
+            selectedModelId = runningModels.firstOrNull { !it.isRemoteGpu }?.modelId
+        }
+    }
+
+    LaunchedEffect(activeSection, hostConnected) {
+        if (activeSection == NavSection.Models && hostConnected && hfResults.isEmpty() && !hfLoading) {
+            hfLoading = true
+            try { optional { hfResults = client.searchHf("GGUF", "all") } }
+            finally { hfLoading = false }
         }
     }
 
@@ -265,9 +290,11 @@ private fun HostSession(
         try {
             if (start) host?.start()
             refreshCoreData()
+        } catch (cancel: CancellationException) {
+            throw cancel
         } catch (e: Exception) {
             hostConnected = false
-            hostError = e.message
+            hostError = hostFailureHint(profile.endpoint, strings.langCode, e)
         } finally {
             connecting = false
         }
@@ -284,17 +311,17 @@ private fun HostSession(
                     recoveries++
                     connect(true)
                 } else if (runCatching { client.health() }.isSuccess) {
-                    refreshCoreData()
+                    connect(false)
                 }
                 continue
             }
-            runCatching {
-                client.health()
-                hardware = client.hardware()
-                downloads = client.listDownloads()
-                runningModels = client.listRunningModels()
-                cloudSessions = client.cloudSessions()
-            }.onFailure {
+            // A stale HTTP keep-alive can fail once when Android wakes up.
+            // Do not discard the working session on that single failure.
+            val reachable = runCatching { client.health() }.isSuccess || run {
+                delay(600)
+                runCatching { client.health() }.isSuccess
+            }
+            if (reachable) pollLiveData() else {
                 hostConnected = false
                 hostError = strings.hostUnavailable
             }
@@ -308,6 +335,19 @@ private fun HostSession(
                 queue = runCatching { client.jobs() }.getOrNull()
                 delay(1_000)
             }
+        }
+    }
+
+    val openChat: (String) -> Unit = { id ->
+        if (!isStreaming) scope.launch {
+            runCatching { client.listMessages(id) }.onSuccess { rows ->
+                if (!isStreaming) {
+                    selectedChatId = id
+                    messages = rows
+                    val model = rows.lastOrNull()?.modelId ?: chats.find { it.id == id }?.modelId
+                    if (runningModels.any { it.modelId == model }) selectedModelId = model
+                }
+            }.onFailure { statusToast = it.message }
         }
     }
 
@@ -334,10 +374,10 @@ private fun HostSession(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(colors.accent),
+                                modifier = Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.accent),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
+                                Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
                             }
                             Column {
                                 Text(
@@ -391,27 +431,25 @@ private fun HostSession(
                     .safeDrawingPadding()
                     .imePadding(),
             ) {
-                val isWideDesktop = maxWidth >= 840.dp
+                val isWideDesktop = isInferenceHostSupported()
 
-                // 1) Content plane recorded into the live backdrop (for real Android 12+ glass diffusion)
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .vetroBackdropSource(backdrop),
-                ) {
+                // The backdrop must include the opaque background, otherwise sharp text
+                // shows through the translucent parts of the recorded layer.
+                VetroAtmosphericCanvas(Modifier.vetroBackdropSource(backdrop)) {
+                Row(Modifier.fillMaxSize()) {
                     if (isWideDesktop) {
-                        Spacer(Modifier.width(280.dp))
+                            Spacer(Modifier.width(78.dp))
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         Column(modifier = Modifier.fillMaxSize()) {
                             // Subtle connection warning strip when offline
                             val warning = cloudSessions?.alerts?.firstOrNull { it.warning3mActive }
-                            if (warning != null && activeSection != NavSection.System) {
+                            if (warning != null && activeSection != NavSection.Cloud) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(colors.warningSurface)
+                                        .padding(8.dp).clip(CircleShape).background(colors.warningSurface)
                                         .padding(horizontal = 16.dp, vertical = 6.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -422,16 +460,18 @@ private fun HostSession(
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Medium,
                                     )
-                                    TextButton(onClick = { activeSection = NavSection.System }) {
+                                    MotionTextButton(onClick = { activeSection = NavSection.Cloud }) {
                                         Text(strings.navCompute, color = colors.onWarning, fontSize = 12.sp)
                                     }
                                 }
                             }
-                            if (!hostConnected && hostError != null) {
+                            AnimatedVisibility(!hostConnected && hostError != null,
+                                enter = slideInVertically(MotionTokens.barReveal()) { -it },
+                                exit = slideOutVertically(MotionTokens.springExit()) { -it }) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .background(colors.dangerSurface)
+                                        .padding(8.dp).clip(CircleShape).background(colors.dangerSurface)
                                         .padding(horizontal = 16.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically,
@@ -444,7 +484,7 @@ private fun HostSession(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
-                                    TextButton(onClick = { scope.launch { connect(true) } }) {
+                                    MotionTextButton(onClick = { scope.launch { connect(true) } }) {
                                         Text(strings.refresh, color = colors.onDanger, fontSize = 12.sp)
                                     }
                                 }
@@ -463,12 +503,32 @@ private fun HostSession(
                                 AnimatedContent(
                                     targetState = activeSection,
                                     transitionSpec = {
-                                        fadeIn(MotionTokens.easeEnter()) togetherWith fadeOut(MotionTokens.easeExit())
+                                        collectionTransition(targetState.ordinal > initialState.ordinal)
                                     },
                                     label = "sectionSwitch",
                                 ) { section ->
+                                    VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
+                                            client = client,
+                                            voiceEnabled = settings.moduleVoiceEnabled,
+                                            enableVoice = {
+                                                val next = client.saveSettings(client.getSettings().copy(moduleVoiceEnabled = true))
+                                                remoteSettings = next
+                                                settings = settings.copy(moduleVoiceEnabled = next.moduleVoiceEnabled)
+                                            },
+                                            notify = { statusToast = it },
+                                            speed = speed.takeIf { speedChat == selectedChatId },
+                                            effort = efforts[selectedModelId] ?: 0,
+                                            onEffort = { level -> selectedModelId?.let { efforts[it] = level } },
+                                            onEditChat = { id, title, pin ->
+                                                scope.launch {
+                                                    runCatching {
+                                                        client.editChat(id, title, pin)
+                                                        chats = client.listChats()
+                                                    }.onFailure { statusToast = it.message }
+                                                }
+                                            },
                                             toolsEnabled = profile.local && hostConnected,
                                             onPlanTool = selectedModelId?.takeIf { id ->
                                                 runningModels.any { it.modelId == id && !it.isRemoteGpu }
@@ -520,15 +580,13 @@ private fun HostSession(
                                                     }
                                                 }
                                             },
-                                            onSelectChat = { id ->
-                                                selectedChatId = id
-                                                scope.launch {
-                                                    messages = runCatching { client.listMessages(id) }.getOrDefault(emptyList())
-                                                }
-                                            },
+                                            onSelectChat = openChat,
                                             onDeleteChat = { id ->
                                                 scope.launch {
-                                                    runCatching { client.deleteChat(id) }
+                                                    runCatching { client.deleteChat(id) }.onFailure {
+                                                        statusToast = it.message
+                                                        return@launch
+                                                    }
                                                     chats = chats.filterNot { it.id == id }
                                                     if (selectedChatId == id) {
                                                         selectedChatId = null
@@ -538,6 +596,8 @@ private fun HostSession(
                                             },
                                             onSendMessage = { text, temp, topP, maxTok ->
                                                 val model = selectedModelId
+                                                val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
+                                                speed = null
                                                 isStreaming = true
                                                 streamingReply = ""
                                                 scope.launch {
@@ -554,14 +614,28 @@ private fun HostSession(
                                                                 .map { VetroHostClient.OpenAiMsg(it.role, it.content) },
                                                             temperature = temp,
                                                             topP = topP,
-                                                            maxTokens = maxTok,
+                                                            maxTokens = maxTok, effort = reasoning, chatId = chatId,
                                                         )
                                                         val acc = StringBuilder()
+                                                        speedChat = chatId
+                                                        var firstToken = 0L
+                                                        var nextSample = 0L
+                                                        fun updateSpeed(final: Boolean) {
+                                                            val now = System.nanoTime()
+                                                            if (firstToken == 0L) firstToken = now
+                                                            if (!final && now < nextSample) return
+                                                            nextSample = now + 12_000_000_000L
+                                                            val seconds = (now - firstToken) / 1e9
+                                                            if (seconds > 0.01 && acc.isNotEmpty()) {
+                                                                speed = estimateTokens(acc.toString()) / seconds
+                                                            }
+                                                        }
                                                         val stream = launch {
                                                             try {
                                                                 client.streamChatCompletion(req).collect { chunk ->
                                                                     acc.append(chunk)
                                                                     streamingReply = acc.toString()
+                                                                    updateSpeed(false)
                                                                 }
                                                             } catch (_: GenerationCancelled) {
                                                                 statusToast = strings.interruptedLabel
@@ -573,6 +647,7 @@ private fun HostSession(
                                                         }
                                                         generation = stream
                                                         stream.join()
+                                                        updateSpeed(true)
                                                         generation = null
                                                         if (stream.isCancelled) statusToast = strings.interruptedLabel
                                                         if (acc.isNotEmpty()) {
@@ -602,12 +677,21 @@ private fun HostSession(
                                                 }
                                             },
                                             onInsertRendererDemo = {},
-                                            modulesSheet = if (hostConnected) { close, insert ->
+                                            localHost = profile.local,
+                                            moduleItems = buildList {
+                                                val ru = strings.langCode != "en"
+                                                if (settings.moduleRagEnabled) add("rag" to if (ru) "Поиск по файлам (RAG)" else "File search (RAG)")
+                                                if (settings.moduleGraftEnabled) add("graft" to if (ru) "Граф кода Graft" else "Graft code graph")
+                                                if (settings.moduleWebSearchEnabled) add("web" to if (ru) "Веб-поиск и страницы" else "Web search and fetch")
+                                                if (settings.moduleKvCacheEnabled && selectedModelId != null) add("kv" to if (ru) "KV-снимок контекста" else "KV snapshot")
+                                            },
+                                            modulesSheet = if (hostConnected) { only, close, insert ->
                                                 NativeModulesChatSheet(
                                                     client = client,
                                                     settings = settings,
                                                     activeModelId = selectedModelId,
                                                     activeChatId = selectedChatId,
+                                                    only = only,
                                                     onClose = close,
                                                     onInsertToDraft = insert,
                                                     onToast = { statusToast = it },
@@ -619,7 +703,6 @@ private fun HostSession(
                                                         .onFailure { statusToast = it.message }
                                                 }
                                             } else null,
-                                            backdrop = backdrop,
                                             compactMode = !isWideDesktop,
                                             onOpenModels = { activeSection = NavSection.Models },
                                         )
@@ -709,7 +792,7 @@ private fun HostSession(
                                             },
                                             onOpenCloudForModel = { repo, file ->
                                                 cloudTarget = repo to file
-                                                activeSection = NavSection.System
+                                                activeSection = NavSection.Cloud
                                             },
                                             onOpenChatWithModel = { id ->
                                                 selectedModelId = id
@@ -747,7 +830,8 @@ private fun HostSession(
                                             },
                                         )
 
-                                        NavSection.System -> SystemAndCloudScreen(
+                                        NavSection.Cloud, NavSection.System -> SystemAndCloudScreen(
+                                            cloudOnly = section == NavSection.Cloud,
                                             queue = queue,
                                             onCancelJob = { id ->
                                                 scope.launch {
@@ -791,6 +875,8 @@ private fun HostSession(
                                         )
 
                                         NavSection.Settings -> SettingsScreen(
+                                            page = settingsPage,
+                                            onPage = { settingsPage = it },
                                             settings = settings,
                                             secretStatuses = secretStatuses,
                                             pairingQr = pairingQr,
@@ -802,7 +888,9 @@ private fun HostSession(
                                                 val changedTheme = settings.darkTheme != next.darkTheme
                                                 settings = next
                                                 if (changedTheme) onThemeCached(next.darkTheme)
-                                                if (changedAutoStart) {
+                                                if (changedTheme && !profile.local) {
+                                                    // A phone's theme is local to this device.
+                                                } else if (changedAutoStart) {
                                                     onAutoStart(next.autoStartHost)
                                                 } else {
                                                     val payload = next.copy(
@@ -811,7 +899,11 @@ private fun HostSession(
                                                     )
                                                     scope.launch {
                                                         runCatching { client.saveSettings(payload) }
-                                                            .onFailure { statusToast = it.message }
+                                                            .onSuccess { remoteSettings = it }
+                                                            .onFailure {
+                                                                settings = settings.copy(lanRemoteEnabled = remoteSettings.lanRemoteEnabled)
+                                                                statusToast = it.message
+                                                            }
                                                     }
                                                 }
                                             },
@@ -864,10 +956,12 @@ private fun HostSession(
                                                     onToast = { statusToast = it },
                                                 )
                                             },
+                                            usbConnection = !profile.local && profile.endpoint == LOCAL_HOST,
                                             currentLanguage = profile.language,
                                             onChangeLanguage = onLanguageChange,
                                             onOpenQrModal = { openPairingQr() },
                                         )
+                                    }
                                     }
                                 }
                             }
@@ -875,114 +969,26 @@ private fun HostSession(
                     }
                 }
 
-                // 2) SIBLING frosted glass chrome (drawn AFTER backdrop source for true Android 12+ blur!)
+                }
+
+                val newChat = {
+                    if (!isStreaming) {
+                        selectedChatId = null
+                        messages = emptyList()
+                        activeSection = NavSection.Chat
+                    } else statusToast = "Сначала остановите генерацию"
+                }
                 if (isWideDesktop) {
-                    VetroDesktopSidebarDock(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .padding(12.dp)
-                            .width(256.dp)
-                            .fillMaxHeight()
-                            .zIndex(VetroStack.Dock),
-                        backdrop = backdrop,
-                        activeSection = activeSection,
-                        hostConnected = hostConnected,
-                        isLocalHost = profile.local,
-                        chats = chats,
-                        selectedChatId = selectedChatId,
-                        onSelectSection = { activeSection = it },
-                        onNewChat = {
-                            activeSection = NavSection.Chat
-                            selectedChatId = null
-                            messages = emptyList()
-                        },
-                        onSelectChat = { id ->
-                            activeSection = NavSection.Chat
-                            selectedChatId = id
-                            scope.launch {
-                                messages = runCatching { client.listMessages(id) }.getOrDefault(emptyList())
-                            }
-                        },
-                        onDeleteChat = { id ->
-                            scope.launch {
-                                runCatching { client.deleteChat(id) }
-                                chats = chats.filterNot { it.id == id }
-                                if (selectedChatId == id) {
-                                    selectedChatId = null
-                                    messages = emptyList()
-                                }
-                            }
-                        },
-                        onOpenQr = { openPairingQr() },
+                    DesktopBubbles(
+                        modifier = Modifier.align(Alignment.CenterStart).padding(14.dp).zIndex(VetroStack.Dock),
+                        active = activeSection, select = { activeSection = it }, newChat = newChat,
+                        search = { showSearch = true },
+                        pair = if (profile.local) ({ openPairingQr() }) else null,
                     )
                 } else {
-                    // Compact / Mobile floating frosted top bar
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                            .zIndex(VetroStack.Dock),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        val pillShape = RoundedCornerShape(VetroRadii.Pill)
-                        Row(
-                            modifier = Modifier
-                                .vetroFrostedGlass(backdrop, pillShape, GlassSurfaceKind.Dock, colors.isDark)
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(7.dp)
-                                    .clip(CircleShape)
-                                    .background(if (hostConnected) colors.onSuccess else colors.danger)
-                            )
-                            Text(
-                                text = AppMeta.NAME,
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                            Text(
-                                text = activeSection.localizedTitle(strings),
-                                color = colors.textMuted,
-                                fontSize = 12.sp,
-                            )
-                        }
-
-                        if (profile.local) {
-                            Box(
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
-                                    .vetroClickable(shape = CircleShape, onClick = { openPairingQr() }),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Icon(Icons.Rounded.QrCode2, strings.pairDevice, tint = colors.accentText, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                    }
-
-                    // Compact / Mobile Floating 8-Layer Frosted Glass Capsule Dock + Detached Action CTA
-                    VetroFloatingCapsuleDock(
-                        items = NavSection.entries.map { it to it.icon },
-                        selected = activeSection,
-                        onSelect = { activeSection = it },
-                        backdrop = backdrop,
-                        actionIcon = Icons.Rounded.EditNote,
-                        actionDescription = strings.newChat,
-                        onActionClick = {
-                            activeSection = NavSection.Chat
-                            selectedChatId = null
-                            messages = emptyList()
-                        },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(bottom = 14.dp)
-                            .zIndex(VetroStack.Dock),
+                    MobileNavigation(
+                        activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
+                        Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).zIndex(VetroStack.Dock),
                     )
                 }
 
@@ -1022,7 +1028,7 @@ private fun HostSession(
                             modifier = Modifier.weight(1f, fill = false),
                         )
                         VetroIconAction(
-                            icon = Icons.Rounded.Close,
+                            icon = MindIcons.Close,
                             contentDescription = strings.close,
                             size = 26.dp,
                             iconSize = 15.dp,
@@ -1030,6 +1036,19 @@ private fun HostSession(
                         )
                     }
                 }
+
+                if (showSearch) GlobalSearchSheet(
+                    chats = chats,
+                    search = { client.search(it) },
+                    onClose = { showSearch = false },
+                    onOpen = { target ->
+                        when (target) {
+                            is SearchTarget.Chat -> { openChat(target.id); activeSection = NavSection.Chat }
+                            is SearchTarget.Setting -> { settingsPage = target.page; activeSection = NavSection.Settings }
+                            is SearchTarget.Section -> activeSection = target.section
+                        }
+                    },
+                )
 
                 // 4) Pairing QR Code Modal
                 if (showQrModal) {
@@ -1045,7 +1064,11 @@ private fun HostSession(
                                 settings = next
                                 scope.launch {
                                     runCatching { client.saveSettings(next) }
-                                    openPairingQr()
+                                        .onSuccess { remoteSettings = it; openPairingQr() }
+                                        .onFailure {
+                                            settings = settings.copy(lanRemoteEnabled = false)
+                                            statusToast = it.message
+                                        }
                                 }
                             }
                         } else null,
@@ -1053,248 +1076,6 @@ private fun HostSession(
                     )
                 }
             }
-        }
-    }
-}
-
-/**
- * Vetro Fixik Floating Frosted Sidebar Dock (256dp wide, 20dp corners, leading selection bar).
- */
-@Composable
-private fun VetroDesktopSidebarDock(
-    modifier: Modifier,
-    backdrop: VetroBackdropState,
-    activeSection: NavSection,
-    hostConnected: Boolean,
-    isLocalHost: Boolean,
-    chats: List<ChatSession>,
-    selectedChatId: String?,
-    onSelectSection: (NavSection) -> Unit,
-    onNewChat: () -> Unit,
-    onSelectChat: (String) -> Unit,
-    onDeleteChat: (String) -> Unit,
-    onOpenQr: () -> Unit,
-) {
-    val colors = LocalVetroColors.current
-    val strings = LocalStrings.current
-    val shape = RoundedCornerShape(VetroRadii.Sidebar)
-
-    Column(
-        modifier = modifier
-            .vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Sidebar, colors.isDark)
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        // Brand Header + New Chat button (Vetro Fixik §9.1)
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(colors.accent),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(16.dp))
-                    }
-                Column {
-                    Text(
-                        text = AppMeta.NAME,
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (hostConnected) colors.onSuccess else colors.danger)
-                        )
-                        Text(
-                            text = AppMeta.VERSION,
-                            color = colors.textMuted,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Medium,
-                        )
-                    }
-                }
-            }
-            VetroIconAction(
-                icon = Icons.Outlined.EditNote,
-                contentDescription = strings.newChat,
-                tint = colors.textPrimary,
-                size = 34.dp,
-                iconSize = 19.dp,
-                onClick = onNewChat,
-            )
-        }
-
-        // Primary workspace navigation
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            listOf(NavSection.Chat, NavSection.Models, NavSection.Pipelines, NavSection.System).forEach { sec ->
-                SidebarNavRow(
-                    icon = sec.icon,
-                    label = sec.localizedTitle(strings),
-                    selected = activeSection == sec,
-                    onClick = { onSelectSection(sec) },
-                )
-            }
-        }
-
-        HorizontalDivider(color = colors.separator, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-
-        // Conversation history list (Vetro Fixik sidebar timeline)
-        VetroSectionLabel(
-            text = strings.chatsHistory,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp),
-        )
-
-        LazyColumn(
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            if (chats.isEmpty()) {
-                item {
-                    Text(
-                        text = strings.noChatsYet,
-                        color = colors.textMuted,
-                        fontSize = 12.sp,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    )
-                }
-            } else {
-                items(chats, key = { it.id }) { session ->
-                    val isPicked = activeSection == NavSection.Chat && session.id == selectedChatId
-                    val rowShape = RoundedCornerShape(VetroRadii.Row)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(36.dp)
-                            .clip(rowShape)
-                            .background(if (isPicked) colors.fillSelected else Color.Transparent, rowShape)
-                            .vetroClickable(
-                                shape = rowShape,
-                                hoverColor = colors.fillHover,
-                                pressColor = colors.fillPressed,
-                                pressedScale = 0.985f,
-                                onClick = { onSelectChat(session.id) },
-                            )
-                            .padding(start = 10.dp, end = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = session.title.ifBlank { strings.newChat },
-                            color = if (isPicked) colors.textPrimary else colors.textSecondary,
-                            fontSize = 13.sp,
-                            fontWeight = if (isPicked) FontWeight.Medium else FontWeight.Normal,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        VetroIconAction(
-                            icon = Icons.Outlined.Close,
-                            contentDescription = strings.deleteChat,
-                            tint = colors.textMuted,
-                            size = 26.dp,
-                            iconSize = 14.dp,
-                            onClick = { onDeleteChat(session.id) },
-                        )
-                    }
-                }
-            }
-        }
-
-        // Footer actions (Pair Phone QR + Settings)
-        HorizontalDivider(color = colors.separator, modifier = Modifier.padding(horizontal = 6.dp, vertical = 4.dp))
-        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (isLocalHost) {
-                SidebarNavRow(
-                    icon = Icons.Rounded.QrCode2,
-                    label = strings.pairDevice,
-                    selected = false,
-                    accentIcon = true,
-                    onClick = onOpenQr,
-                )
-            }
-            SidebarNavRow(
-                icon = NavSection.Settings.icon,
-                label = strings.navSettings,
-                selected = activeSection == NavSection.Settings,
-                onClick = { onSelectSection(NavSection.Settings) },
-            )
-        }
-    }
-}
-
-@Composable
-private fun SidebarNavRow(
-    icon: ImageVector,
-    label: String,
-    selected: Boolean,
-    accentIcon: Boolean = false,
-    onClick: () -> Unit,
-) {
-    val colors = LocalVetroColors.current
-    val rowShape = RoundedCornerShape(VetroRadii.Row)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(38.dp)
-            .clip(rowShape)
-            .background(if (selected) colors.fillSelected else Color.Transparent, rowShape)
-            .vetroClickable(
-                shape = rowShape,
-                hoverColor = colors.fillHover,
-                pressColor = colors.fillPressed,
-                pressedScale = 0.98f,
-                onClick = onClick,
-            ),
-    ) {
-        // Leading selection indicator bar (Vetro Fixik pattern)
-        if (selected) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .padding(start = 3.dp)
-                    .width(3.dp)
-                    .height(18.dp)
-                    .clip(CircleShape)
-                    .background(colors.accentText)
-            )
-        }
-        Row(
-            modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(11.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = when {
-                    selected || accentIcon -> colors.accentText
-                    else -> colors.textSecondary
-                },
-                modifier = Modifier.size(19.dp),
-            )
-            Text(
-                text = label,
-                color = if (selected) colors.textPrimary else colors.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }

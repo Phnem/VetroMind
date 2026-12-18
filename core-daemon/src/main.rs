@@ -12,6 +12,7 @@ mod hardware;
 mod hf;
 mod kv_cache;
 mod mcp;
+mod media;
 mod pairing;
 mod pipelines;
 mod rag;
@@ -77,6 +78,7 @@ async fn main() -> Result<()> {
     }
 
     let paths = HostPaths::from_data_dir(data_dir.unwrap_or_else(default_data_dir))?;
+    media::init(paths.data_dir.join("media"));
     let db = Database::open(&paths.db_path)?;
     let settings = db.load_settings().unwrap_or_default();
 
@@ -85,7 +87,7 @@ async fn main() -> Result<()> {
     let primary_is_wildcard = bind_host == "0.0.0.0" || bind_host == "::";
 
     let http = Client::builder()
-        .user_agent("VetroMind-Host/0.2-Alpha")
+        .user_agent("VetroMind-Host/0.3-Alpha")
         .build()?;
 
     let initial_hw = probe_hardware(&paths.data_dir);
@@ -177,7 +179,7 @@ async fn main() -> Result<()> {
 
     let app = build_router(state.clone());
     let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
-    tracing::info!("Vetro Mind 0.2-Alpha Inference Host daemon listening on http://{addr}");
+    tracing::info!("Vetro Mind 0.3-Alpha Inference Host daemon listening on http://{addr}");
     tracing::info!("Data directory: {}", state.paths.data_dir.display());
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

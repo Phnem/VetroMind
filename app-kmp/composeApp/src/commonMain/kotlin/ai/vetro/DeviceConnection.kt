@@ -41,3 +41,28 @@ internal interface LocalHost {
     suspend fun start()
     val crashed: Boolean
 }
+
+/** An explicit URL keeps its port semantics. Bare host names use Vetro's native port. */
+internal fun hostOrigin(raw: String): String? {
+    val text = raw.trim().trimEnd('/')
+    if (text.equals("usb", ignoreCase = true)) return LOCAL_HOST
+    if (text.isEmpty() || text.any { it.isWhitespace() }) return null
+    val origin = if ("://" in text) text else {
+        val hasPort = if (text.startsWith("[")) "]:" in text else ':' in text
+        "http://" + text + if (hasPort) "" else ":11435"
+    }
+    return origin.takeIf(::validHostAddress)
+}
+
+internal fun hostFailureHint(origin: String, lang: String, cause: Throwable): String {
+    if (cause is IllegalStateException && cause.message?.contains("Vetro") == true)
+        return cause.message.orEmpty()
+    val usb = origin == LOCAL_HOST && !isInferenceHostSupported()
+    return if (lang == "en") {
+        if (usb) "No USB link. Start Vetro Mind on the computer and run connect_phone.ps1 with the phone plugged in."
+        else "Cannot reach $origin. Start the host, enable LAN access, and check Wi-Fi and the PC firewall."
+    } else {
+        if (usb) "Нет связи по USB. Запустите Vetro Mind на ПК и выполните connect_phone.ps1 с подключённым телефоном."
+        else "Нет ответа от $origin. Проверьте запуск хоста, доступ по LAN на ПК, общую сеть и брандмауэр."
+    }
+}

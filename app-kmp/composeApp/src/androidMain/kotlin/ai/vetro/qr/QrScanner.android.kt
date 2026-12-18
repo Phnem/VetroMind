@@ -237,19 +237,19 @@ actual fun QrScannerOverlay(
                 )
                 Button(
                     onClick = { launcher.launch(Manifest.permission.CAMERA) },
-                    shape = RoundedCornerShape(14.dp),
+                    shape = androidx.compose.foundation.shape.CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),
                 ) {
                     Text(strings.qrGrantPermission, color = colors.textOnAccent)
                 }
                 HorizontalDivider(color = colors.separator)
-                OutlinedTextField(
+                ai.vetro.ui.components.SpringyOutlinedField(
                     value = manualUri,
                     onValueChange = { manualUri = it; invalidHint = null },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     placeholder = { Text(strings.qrPasteUriFallback, fontSize = 13.sp) },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = androidx.compose.foundation.shape.CircleShape,
                 )
                 if (invalidHint != null) {
                     Text(invalidHint!!, color = colors.danger, fontSize = 12.sp)
@@ -261,7 +261,7 @@ actual fun QrScannerOverlay(
                     },
                     enabled = manualUri.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = androidx.compose.foundation.shape.CircleShape,
                 ) {
                     Text(strings.connect)
                 }

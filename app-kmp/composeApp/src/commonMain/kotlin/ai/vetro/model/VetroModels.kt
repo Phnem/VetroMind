@@ -272,6 +272,7 @@ data class DownloadRecord(
 
 @Serializable
 data class ChatSession(
+    val pinned: Boolean = false,
     val id: String,
     val title: String,
     @SerialName("model_id") val modelId: String? = null,
@@ -708,4 +709,31 @@ data class SpeakResponse(
     @SerialName("audio_wav_b64") val audioWavB64: String? = null,
     @SerialName("spoken_locally") val spokenLocally: Boolean = false,
     @SerialName("duration_ms") val durationMs: Long = 0,
+)
+
+@Serializable
+data class HostSearchHit(
+    /** "chat" | "message" | "file" */
+    val kind: String,
+    @SerialName("chat_id") val chatId: String,
+    @SerialName("chat_title") val chatTitle: String,
+    @SerialName("message_id") val messageId: String? = null,
+    val title: String,
+    val snippet: String = "",
+)
+
+@Serializable
+data class HostMediaMeta(
+    val id: String,
+    val name: String,
+    val mime: String = "",
+    val size: Long = 0,
+    val source: String = "",
+)
+
+@Serializable
+data class RelayTicket(
+    @SerialName("upload_url") val uploadUrl: String,
+    val token: String,
+    @SerialName("max_bytes") val maxBytes: Long = 100L * 1024 * 1024,
 )

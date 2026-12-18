@@ -58,6 +58,8 @@ pub struct ChatCompletionRequest {
     pub top_p: Option<f32>,
     #[serde(default)]
     pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<String>,
     #[serde(default)]
     pub seed: Option<i64>,
     #[serde(default)]
@@ -378,15 +380,16 @@ impl BackendManager {
                 bail!("Аренда завершилась во время ожидания");
             }
         }
+        let mut body = serde_json::to_value(req)?;
+        crate::media::inline_images(&mut body);
         let request = if let Some(model) = served_model {
-            let mut body = serde_json::to_value(req)?;
             body["model"] = model.into();
             if let Some(fields) = body.as_object_mut() {
                 fields.retain(|name, v| name != "chat_id" && !v.is_null());
             }
             client.post(url).json(&body)
         } else {
-            client.post(url).json(req)
+            client.post(url).json(&body)
         };
         let response = tokio::select! {
             biased;

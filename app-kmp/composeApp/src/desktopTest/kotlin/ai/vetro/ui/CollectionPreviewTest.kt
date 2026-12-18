@@ -65,6 +65,9 @@ class CollectionPreviewTest {
             Triple("chat-dark", 1180, 780),
             Triple("compact-mobile", 390, 820),
             Triple("qr-modal", 960, 720),
+            Triple("pipelines-mobile", 390, 820),
+            Triple("pipelines-desktop", 1180, 780),
+            Triple("search-mobile", 390, 820),
         )
 
         for ((id, width, height) in cases) {
@@ -121,9 +124,33 @@ class CollectionPreviewTest {
                                     onDismiss = {},
                                 )
                             }
+                            "pipelines-mobile", "pipelines-desktop" -> VetroAtmosphericCanvas {
+                                val backdrop = rememberVetroBackdrop()
+                                val mobile = id == "pipelines-mobile"
+                                Box(Modifier.fillMaxSize().padding(start = if (mobile) 0.dp else 78.dp, bottom = if (mobile) 96.dp else 0.dp)) {
+                                    ai.vetro.ui.screens.PipelinesScreen(
+                                        availableModels = emptyList(), savedPipelines = emptyList(),
+                                        validationPlan = null, runReport = null, isRunning = false,
+                                        onSavePipeline = {}, onValidatePipeline = {}, onRunPipeline = { _, _ -> },
+                                    )
+                                }
+                                if (mobile) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
+                                    ai.vetro.MobileNavigation(NavSection.Pipelines, {}, {}, {}, backdrop, Modifier)
+                                } else ai.vetro.DesktopBubbles(Modifier.align(Alignment.CenterStart).padding(14.dp), NavSection.Pipelines, {}, {}, {}, {})
+                            }
+                            "search-mobile" -> VetroAtmosphericCanvas {
+                                ai.vetro.ui.screens.GlobalSearchSheet(
+                                    chats = emptyList(), search = { emptyList() }, onOpen = {}, onClose = {},
+                                )
+                            }
                             else -> VetroAtmosphericCanvas {
                                 val backdrop = rememberVetroBackdrop()
+                                val client = androidx.compose.runtime.remember { ai.vetro.net.VetroHostClient() }
+                                androidx.compose.runtime.DisposableEffect(client) { onDispose { client.close() } }
+                                Box(Modifier.fillMaxSize().padding(start = if (id == "chat-dark") 78.dp else 0.dp)) {
                                 ChatScreen(
+                                    client = client, voiceEnabled = false, enableVoice = {}, notify = {},
+                                    speed = 14.6, effort = 0, onEffort = {}, onEditChat = { _, _, _ -> },
                                     toolsEnabled = true,
                                     onPlanTool = null,
                                     onSaveTool = {},
@@ -144,9 +171,13 @@ class CollectionPreviewTest {
                                     backdrop = backdrop,
                                     compactMode = id == "compact-mobile",
                                 )
+                                }
+                                if (id == "chat-dark") {
+                                    ai.vetro.DesktopBubbles(Modifier.align(Alignment.CenterStart).padding(14.dp), NavSection.Chat, {}, {}, {}, {})
+                                }
                                 if (id == "compact-mobile") {
                                     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                                        CollectionDock(NavSection.Chat, true) {}
+                                        ai.vetro.MobileNavigation(NavSection.Chat, {}, {}, {}, backdrop, Modifier)
                                     }
                                 }
                             }

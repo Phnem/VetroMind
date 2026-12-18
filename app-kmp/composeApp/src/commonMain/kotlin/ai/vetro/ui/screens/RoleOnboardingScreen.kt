@@ -1,5 +1,6 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.isInferenceHostSupported
 import ai.vetro.model.HardwareSnapshot
@@ -30,12 +31,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
-import androidx.compose.material.icons.rounded.Computer
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -177,7 +175,7 @@ fun RoleOnboardingScreen(
                             .background(colors.accent),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                        Icon(MindIcons.Spark, null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Row(
@@ -322,7 +320,7 @@ private fun InferenceHostCard(
                     .background(colors.accentSoft),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.Computer, null, tint = colors.accentText, modifier = Modifier.size(22.dp))
+                Icon(MindIcons.Host, null, tint = colors.accentText, modifier = Modifier.size(22.dp))
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(strings.roleHostTitle, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
@@ -355,7 +353,7 @@ private fun InferenceHostCard(
 
         VetroPrimaryButton(
             text = strings.roleHostAction,
-            icon = Icons.Rounded.Computer,
+            icon = MindIcons.Host,
             onClick = onSelect,
             modifier = Modifier.fillMaxWidth(),
             height = 44.dp,
@@ -416,7 +414,7 @@ private fun RemoteClientCard(
         if (isLiveCameraQrSupported) {
             VetroPrimaryButton(
                 text = strings.scanQrAction,
-                icon = Icons.Rounded.QrCodeScanner,
+                icon = MindIcons.Scan,
                 enabled = !pairingBusy,
                 onClick = onOpenQrScanner,
                 modifier = Modifier.fillMaxWidth(),
@@ -425,7 +423,7 @@ private fun RemoteClientCard(
         } else {
             VetroSecondaryButton(
                 text = strings.scanQrAction,
-                icon = Icons.Rounded.QrCodeScanner,
+                icon = MindIcons.Scan,
                 enabled = !pairingBusy,
                 onClick = onOpenQrScanner,
                 modifier = Modifier.fillMaxWidth(),
@@ -447,7 +445,7 @@ private fun RemoteClientCard(
 
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(strings.manualAddressLabel, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-            OutlinedTextField(
+            ai.vetro.ui.components.SpringyOutlinedField(
                 value = hostUrlInput,
                 onValueChange = onHostUrlChange,
                 modifier = Modifier.fillMaxWidth(),

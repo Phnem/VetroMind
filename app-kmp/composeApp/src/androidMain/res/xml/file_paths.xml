@@ -1,5 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
+    <cache-path name="dialogs" path="dialogs/" />
+    <cache-path name="outbox" path="outbox/" />
     <cache-path name="updates" path="updates/" />
     <files-path name="updates_files" path="updates/" />
 </paths>

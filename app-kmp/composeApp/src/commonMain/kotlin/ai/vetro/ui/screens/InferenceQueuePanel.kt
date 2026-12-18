@@ -1,5 +1,6 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.model.InferenceQueue
 import ai.vetro.model.RunningModelInfo
 import ai.vetro.ui.theme.LocalVetroColors
@@ -49,7 +50,7 @@ internal fun InferenceQueuePanel(
                         val progress = if (job.responseBytes > 0) " · получено ${job.responseBytes} Б" else ""
                         Text(state + progress, color = colors.textSecondary, fontSize = 12.sp)
                     }
-                    TextButton(enabled = job.status != "cancelling", onClick = { onCancel(job.id) }) {
+                    MotionTextButton(enabled = job.status != "cancelling", onClick = { onCancel(job.id) }) {
                         Text(if (job.status == "queued") "Отменить" else "Остановить")
                     }
                 }

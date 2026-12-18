@@ -32,6 +32,21 @@ import androidx.compose.ui.unit.IntOffset
  * UI code never invents raw spring() numbers outside this table.
  */
 object MotionTokens {
+    /** Каретка едет к новой позиции и вытягивается по скорости (--input-caret 700/32, ζ≈0.60). */
+    fun <T> inputCaret(reduced: Boolean = false): SpringSpec<T> = referenceSpring(700f, 32f, reduced)
+
+    /** Морфинг рамки поля при фокусе (--input-morph 300/20, ζ≈0.58). */
+    fun <T> inputMorph(reduced: Boolean = false): SpringSpec<T> = referenceSpring(300f, 20f, reduced)
+
+    /** Всплытие подписи над текстом (input.js: S(0, 420, 26), ζ≈0.63). */
+    fun <T> inputLabel(reduced: Boolean = false): SpringSpec<T> = referenceSpring(420f, 26f, reduced)
+
+    /** Встряска поля при ошибке (input.js: S(0, 700, 10), ζ≈0.19): несколько быстрых качаний. */
+    fun <T> inputShake(reduced: Boolean = false): SpringSpec<T> = referenceSpring(700f, 10f, reduced)
+
+    private fun <T> referenceSpring(stiffness: Float, damping: Float, reduced: Boolean): SpringSpec<T> =
+        spring(dampingRatio = if (reduced) 1f else damping / (2f * kotlin.math.sqrt(stiffness)), stiffness = stiffness)
+
 
     // --- Period-defined springs: (zeta, T), mass 1 ---
 
@@ -156,7 +171,7 @@ fun Modifier.vetroClickable(
 
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) pressedScale else 1f,
-        animationSpec = if (pressed) MotionTokens.springPressIn() else MotionTokens.springSnappy(),
+        animationSpec = if (pressed) MotionTokens.springPressIn() else MotionTokens.springPressRelease(),
         label = "vetroScale",
     )
     val bgColor by animateColorAsState(

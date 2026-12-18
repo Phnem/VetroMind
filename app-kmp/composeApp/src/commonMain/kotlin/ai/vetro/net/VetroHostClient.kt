@@ -55,7 +55,7 @@ class VetroHostClient(
         }
         install(HttpTimeout) {
             requestTimeoutMillis = 120_000
-            connectTimeoutMillis = 10_000
+            connectTimeoutMillis = 5_000
         }
         engine { requestTimeout = 0 }
     }
@@ -63,14 +63,16 @@ class VetroHostClient(
     fun close() = client.close()
 
     suspend fun health(): HostHealth = client.get("$baseUrl/api/v1/health") {
-        timeout { requestTimeoutMillis = 4_000 }
+        timeout { requestTimeoutMillis = 6_000 }
     }.checked().body<HostHealth>().also {
         check(it.service == "vetro-hostd" && it.status == "ok") { "Сервер не является хостом Vetro AI" }
     }
     suspend fun hardware(): HardwareSnapshot = client.get("$baseUrl/api/v1/hardware").body()
     suspend fun backends(): List<BackendStatus> = client.get("$baseUrl/api/v1/backends").body()
 
-    suspend fun getSettings(): AppSettings = client.get("$baseUrl/api/v1/settings").body()
+    suspend fun getSettings(): AppSettings = client.get("$baseUrl/api/v1/settings") {
+        timeout { requestTimeoutMillis = 7_000 }
+    }.checked().body()
     suspend fun saveSettings(settings: AppSettings): AppSettings =
         client.put("$baseUrl/api/v1/settings") {
             contentType(ContentType.Application.Json)
@@ -200,6 +202,16 @@ class VetroHostClient(
             setBody(CreateChatBody(title, modelId))
         }.body()
 
+    @Serializable
+    private data class ChatEdit(val title: String?, val pinned: Boolean?)
+
+    suspend fun editChat(id: String, title: String?, pinned: Boolean?) {
+        client.patch("$baseUrl/api/v1/chats/$id") {
+            contentType(ContentType.Application.Json)
+            setBody(ChatEdit(title, pinned))
+        }.checked()
+    }
+
     suspend fun deleteChat(id: String) {
         client.delete("$baseUrl/api/v1/chats/$id")
     }
@@ -228,6 +240,8 @@ class VetroHostClient(
         @SerialName("top_p") val topP: Float? = null,
         @SerialName("max_tokens") val maxTokens: Int? = null,
         val seed: Long? = null,
+        @SerialName("reasoning_effort") val effort: String? = null,
+        @SerialName("chat_id") val chatId: String? = null,
     )
 
     /** Потоковое чтение SSE из OpenAI-совместимого `/v1/chat/completions` */
@@ -502,6 +516,61 @@ class VetroHostClient(
         client.delete("$baseUrl/api/v1/kv/snapshots/$id").checked()
     }
 
+    @Serializable
+    private data class Recording(val audio_wav_b64: String)
+
+    @Serializable
+    private data class Transcript(val text: String)
+
+    suspend fun transcribe(wav: ByteArray): String =
+        client.post("$baseUrl/api/v1/voice/transcribe") {
+            timeout { requestTimeoutMillis = 180_000 }
+            contentType(ContentType.Application.Json)
+            setBody(Recording(kotlin.io.encoding.Base64.encode(wav)))
+        }.checked().body<Transcript>().text
+
+    // ---- Global search & chat attachments ----
+    suspend fun search(query: String): List<HostSearchHit> =
+        client.get("$baseUrl/api/v1/search") { parameter("q", query) }.checked().body()
+
+    @Serializable
+    private data class PullBody(val id: String, val name: String, val mime: String?, val urls: List<String>, val token: String?)
+
+    /** The host fetches the file itself from the given addresses (phone LAN URLs or a relay URL). */
+    suspend fun mediaPull(id: String, name: String, mime: String?, urls: List<String>, token: String?): HostMediaMeta =
+        client.post("$baseUrl/api/v1/media/pull") {
+            timeout { requestTimeoutMillis = 660_000 }
+            contentType(ContentType.Application.Json)
+            setBody(PullBody(id, name, mime, urls, token))
+        }.checked().body()
+
+    suspend fun mediaPut(id: String, name: String, mime: String?, bytes: ByteArray): HostMediaMeta =
+        client.put("$baseUrl/api/v1/media/$id") {
+            timeout { requestTimeoutMillis = 660_000 }
+            parameter("name", name)
+            mime?.let { parameter("mime", it) }
+            contentType(ContentType.Application.OctetStream)
+            setBody(bytes)
+        }.checked().body()
+
+    suspend fun relayTicket(): RelayTicket? =
+        runCatching { client.post("$baseUrl/api/v1/media/relay").checked().body<RelayTicket>() }.getOrNull()
+
+    /** Uploads to the user's Cloudflare relay. Returns the one-time download URL. */
+    suspend fun uploadToRelay(ticket: RelayTicket, name: String, mime: String?, bytes: ByteArray): String {
+        val response = client.post(ticket.uploadUrl) {
+            timeout { requestTimeoutMillis = 660_000 }
+            header("x-vetro-auth", ticket.token)
+            header("x-name", name)
+            header("x-mime", mime ?: "application/octet-stream")
+            contentType(ContentType.Application.OctetStream)
+            setBody(bytes)
+        }
+        if (response.status.value >= 400) error("Relay: HTTP ${response.status.value}")
+        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content
+            ?: error("Relay: нет адреса загрузки")
+    }
+
     suspend fun voiceStatus(): VoiceStatus = client.get("$baseUrl/api/v1/voice/status").body()
 
     @Serializable
@@ -540,6 +609,7 @@ class VetroHostClient(
         publicKeyB64: String,
     ): PairedClientRecord = client.post("$baseUrl/api/v1/pairing/complete") {
         contentType(ContentType.Application.Json)
+        timeout { requestTimeoutMillis = 8_000 }
         setBody(CompletePairingBody(oneTimeToken, appName, deviceName, publicKeyB64))
     }.checked().body()
 }

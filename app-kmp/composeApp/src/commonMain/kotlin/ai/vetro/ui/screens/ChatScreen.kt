@@ -1,5 +1,15 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.*
+import ai.vetro.ui.components.*
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.*
+import kotlinx.coroutines.launch
 import ai.vetro.AppMeta
 import ai.vetro.ToolKind
 import ai.vetro.copyToClipboard
@@ -18,6 +28,7 @@ import ai.vetro.ui.glass.GlassSurfaceKind
 import ai.vetro.ui.glass.VetroBackdropState
 import ai.vetro.ui.glass.rememberVetroBackdrop
 import ai.vetro.ui.glass.vetroFrostedGlass
+import ai.vetro.ui.glass.vetroBackdropSource
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
@@ -42,6 +53,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -49,7 +61,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
-import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
@@ -85,6 +96,14 @@ import androidx.compose.ui.zIndex
  */
 @Composable
 internal fun ChatScreen(
+    client: ai.vetro.net.VetroHostClient,
+    voiceEnabled: Boolean,
+    enableVoice: suspend () -> Unit,
+    notify: (String) -> Unit,
+    speed: Double?,
+    effort: Int,
+    onEffort: (Int) -> Unit,
+    onEditChat: (String, String?, Boolean?) -> Unit,
     toolsEnabled: Boolean,
     onPlanTool: (suspend (String) -> String)?,
     onSaveTool: suspend (String) -> Unit,
@@ -102,7 +121,9 @@ internal fun ChatScreen(
     onDeleteChat: (String) -> Unit,
     onSendMessage: (text: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit,
     onInsertRendererDemo: () -> Unit,
-    modulesSheet: (@Composable (close: () -> Unit, insert: (String) -> Unit) -> Unit)? = null,
+    modulesSheet: (@Composable (only: String?, close: () -> Unit, insert: (String) -> Unit) -> Unit)? = null,
+    moduleItems: List<Pair<String, String>> = emptyList(),
+    localHost: Boolean = false,
     onSpeakMessage: ((String) -> Unit)? = null,
     backdrop: VetroBackdropState = rememberVetroBackdrop(),
     compactMode: Boolean = false,
@@ -119,15 +140,131 @@ internal fun ChatScreen(
         ?.let(::cloudName)
 
     var inputText by remember { mutableStateOf("") }
-    var temperature by remember { mutableStateOf(0.7f) }
-    var topP by remember { mutableStateOf(0.9f) }
-    var maxTokens by remember { mutableStateOf(2048) }
+    var temperature by remember(selectedModelId) { mutableStateOf(0.7f) }
+    var topP by remember(selectedModelId) { mutableStateOf(0.9f) }
+    var maxTokens by remember(selectedModelId) { mutableIntStateOf(2048) }
 
     var showModelPopover by remember { mutableStateOf(false) }
-    var showParamsPopover by remember { mutableStateOf(false) }
+    val en = strings.langCode == "en"
+    val scope = rememberCoroutineScope()
+    val session = chats.firstOrNull { it.id == selectedChatId }
+    var rename by remember(selectedChatId) { mutableStateOf<String?>(null) }
+    var showMenu by remember { mutableStateOf(false) }
+    var showContext by remember { mutableStateOf(false) }
+    var plus by remember { mutableStateOf(false) }
+    var composerHeight by remember { mutableStateOf(66.dp) }
+    val capacity = runningModels.firstOrNull { it.modelId == selectedModelId }?.contextLength?.takeIf { it > 0 }
+    val historySize = remember(messages) { messages.filter { it.role != "tool" }.sumOf { estimateTokens(it.content) + 4 } }
+    val used = historySize + estimateTokens(inputText) + estimateTokens(streamingReply)
+    val percent = contextPercent(used, capacity)
+    var recording by remember { mutableStateOf(false) }
+    var finishRecording by remember { mutableStateOf(false) }
+    var busyVoice by remember { mutableStateOf(false) }
+    var installVoice by remember { mutableStateOf<Boolean?>(null) }
+    fun insert(text: String) { inputText = if (inputText.isBlank()) text else "$inputText\n$text" }
+    val pending = remember { mutableStateListOf<PendingAttachment>() }
+    fun attachFile(file: PickedFile) {
+        val item = PendingAttachment(file.name, file.size)
+        pending.add(item)
+        item.job = scope.launch {
+            try {
+                item.ref = deliverAttachment(client, file, localHost)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                item.error = e.message ?: "Не удалось передать файл"
+                notify(item.error.orEmpty())
+            } finally {
+                runCatching { file.file.delete() }
+            }
+        }
+    }
+    val media = rememberChatMedia(::insert, notify, ::attachFile) {
+        if (!recording && !busyVoice) scope.launch {
+            finishRecording = false
+            recording = true
+            try {
+                val audio = recordVoice { finishRecording }
+                recording = false
+                busyVoice = true
+                val text = client.transcribe(audio)
+                if (text.isBlank()) notify("Речь не распознана") else insert(text)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                notify(e.message ?: "Ошибка диктовки")
+            } finally { recording = false; busyVoice = false }
+        }
+    }
+    fun requestVoice() {
+        scope.launch {
+            busyVoice = true
+            val status = runCatching { client.voiceStatus() }.onFailure { notify(it.message ?: "Whisper недоступен") }.getOrNull()
+            busyVoice = false
+            if (status != null) {
+                if (!status.asrReady || !voiceEnabled) installVoice = !status.asrReady
+                else media.microphone()
+            }
+        }
+    }
+    installVoice?.let { download ->
+        CollectionSheet(if (download) "Скачать Whisper?" else "Включить диктовку?", { installVoice = null }) {
+            Text(if (download) "На хосте будет включён голосовой модуль и установлен faster-whisper с моделью small. Для установки нужен uv."
+                else "Включить голосовой модуль на хосте для распознавания речи?", color = colors.textPrimary)
+            Text("Аудио отправляется на подключённый хост. До 40 секунд за запись.", color = colors.textSecondary)
+            VetroPrimaryButton(text = if (download) "Включить и скачать" else "Включить", onClick = {
+                installVoice = null
+                busyVoice = true
+                scope.launch {
+                    try {
+                        if (!voiceEnabled) enableVoice()
+                        if (download) client.installVoiceComponent("asr")
+                        notify("Whisper готов. Нажмите микрофон для записи.")
+                    } catch (e: Exception) { notify(e.message ?: "Не удалось включить Whisper") }
+                    finally { busyVoice = false }
+                }
+            })
+        }
+    }
+    if (rename != null && session != null) {
+        CollectionSheet(if (en) "Rename" else "Переименовать чат", { rename = null }) {
+            SpringyOutlinedField(rename.orEmpty(), { rename = it.take(160) }, Modifier.fillMaxWidth(), singleLine = true)
+            VetroPrimaryButton(text = strings.save, enabled = !rename.isNullOrBlank(), onClick = {
+                onEditChat(session.id, rename?.trim(), null)
+                rename = null
+            })
+        }
+    }
+    if (showContext) CollectionSheet(if (en) "Context" else "Контекст", { showContext = false }) {
+        Text("≈ $used / " + (capacity?.toString() ?: "—") + (percent?.let { "   ·   $it%" } ?: ""), color = colors.textPrimary)
+        Text(if (capacity == null) "Выберите запущенную модель с заданным размером контекста."
+            else "Оценка по тексту диалога и черновика. Точное число зависит от токенизатора модели.",
+            color = colors.textSecondary)
+    }
+    if (showModelPopover) CollectionSheet(strings.selectModel, { showModelPopover = false }) {
+        runningModels.forEach { model ->
+            MenuAction(MindIcons.Models, model.modelName, selectedModelId == model.modelId) { onSelectModel(model.modelId) }
+        }
+        if (onOpenModels != null) MenuAction(MindIcons.Add, if (en) "Model store" else "Магазин моделей") {
+            showModelPopover = false; onOpenModels()
+        }
+        if (selectedModelId != null) {
+            ReaderSlider(effort.toFloat(), { onEffort(it.toInt()) }, 0f..3f,
+                effort = listOf("Auto", "Low", "Medium", "High")[effort], label = "Effort")
+            Text(if (en) "For models supporting reasoning_effort. Auto uses model defaults."
+                else "Для моделей с поддержкой reasoning_effort. Auto оставляет выбор движку.",
+                color = colors.textMuted, fontSize = 12.sp)
+            Text("Temperature   ·   %.2f".format(temperature), color = colors.textPrimary)
+            ReaderSlider(temperature, { temperature = it }, 0f..1.5f, label = "Temperature")
+            Text("Top-P   ·   %.2f".format(topP), color = colors.textPrimary)
+            ReaderSlider(topP, { topP = it }, .1f..1f, label = "Top-P")
+            Text("Max tokens   ·   $maxTokens", color = colors.textPrimary)
+            ReaderSlider(maxTokens.toFloat(), { maxTokens = it.toInt() }, 64f..8192f, label = "Max tokens")
+        }
+    }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showToolsChooser by remember { mutableStateOf(false) }
     var showModulesSheet by remember { mutableStateOf(false) }
+    var modulesFocus by remember { mutableStateOf<String?>(null) }
     var activeTool by remember { mutableStateOf<ToolKind?>(null) }
 
     val listState = rememberLazyListState()
@@ -149,15 +286,20 @@ internal fun ChatScreen(
     }
 
     fun submitInput() {
-        val text = inputText.trim()
-        if (text.isEmpty() || isStreaming) return
+        val typed = inputText.trim()
+        val ready = pending.filter { it.ref != null }
+        if ((typed.isEmpty() && ready.isEmpty()) || isStreaming || busyVoice || recording) return
+        if (pending.any { it.ref == null && it.error == null }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
+        if (selectedModelId == null) { showModelPopover = true; return }
+        val text = (ready.joinToString(" ") { it.ref!!.marker } + "\n" + typed).trim()
         inputText = ""
+        pending.clear()
         onSendMessage(text, temperature, topP, maxTokens)
     }
 
     // Sub-sheets
     if (showModulesSheet && modulesSheet != null) {
-        modulesSheet({ showModulesSheet = false }) { inserted ->
+        modulesSheet(modulesFocus, { showModulesSheet = false }) { inserted ->
             inputText = if (inputText.isBlank()) inserted else "$inputText\n\n$inserted"
         }
     }
@@ -190,7 +332,7 @@ internal fun ChatScreen(
                         modifier = Modifier.padding(12.dp),
                     )
                 } else {
-                    chats.forEach { session ->
+                    chats.sortedByDescending { it.pinned }.forEach { session ->
                         val isSelected = session.id == selectedChatId
                         Row(
                             modifier = Modifier
@@ -209,7 +351,8 @@ internal fun ChatScreen(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
+                                if (session.pinned) Icon(Icons.Outlined.PushPin, "Закреплено", Modifier.padding(end = 8.dp).size(17.dp), tint = colors.accentText)
+                                Text(
                                 text = session.title.ifBlank { strings.newChat },
                                 color = colors.textPrimary,
                                 fontSize = 14.sp,
@@ -219,7 +362,7 @@ internal fun ChatScreen(
                                 modifier = Modifier.weight(1f),
                             )
                             VetroIconAction(
-                                icon = Icons.Outlined.DeleteOutline,
+                                icon = MindIcons.Trash,
                                 contentDescription = strings.deleteChat,
                                 size = 30.dp,
                                 iconSize = 16.dp,
@@ -234,9 +377,11 @@ internal fun ChatScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 1) Conversation timeline or Vetro Fixik welcome empty state
-        val bottomClearance = if (compactMode) 168.dp else 112.dp
-        val topClearance = if (compactMode) 72.dp else 20.dp
+        val bottomClearance = composerHeight + if (compactMode) 105.dp else 36.dp
+        val topClearance = 84.dp
 
+        // Only record the timeline. A glass node must never sample its own ancestor.
+        ai.vetro.ui.theme.VetroAtmosphericCanvas(Modifier.vetroBackdropSource(backdrop)) {
         if (messages.isEmpty() && streamingReply.isEmpty() && !isStreaming) {
             Box(
                 modifier = Modifier
@@ -271,7 +416,7 @@ internal fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject()).widthIn(max = 780.dp).fillMaxWidth()) {
                         if (msg.role == "user") {
                             VetroUserBubble(text = msg.content)
                         } else {
@@ -297,130 +442,53 @@ internal fun ChatScreen(
             }
         }
 
+        }
+
         // Invisible scrim for size-morphed popovers (drawn inside screen, never separate window!)
-        if (showModelPopover || showParamsPopover) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(VetroStack.Dropdown - 1f)
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                    ) {
-                        showModelPopover = false
-                        showParamsPopover = false
+        val shape = RoundedCornerShape(30.dp)
+        val bubble = Modifier.vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
+        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { showHistorySheet = true },
+                modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
+            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                val left = RoundedCornerShape(25.dp, 13.dp, 13.dp, 25.dp)
+                val right = RoundedCornerShape(13.dp, 25.dp, 25.dp, 13.dp)
+                Box(Modifier.size(width = 60.dp, height = 50.dp)
+                    .vetroFrostedGlass(backdrop, left, GlassSurfaceKind.Dock, colors.isDark)
+                    .vetroClickable(shape = left, onClick = { showContext = true })
+                    .semantics { contentDescription = percent?.let { "Контекст ≈ $it%" } ?: "Контекст неизвестен" },
+                    contentAlignment = Alignment.Center) {
+                    val arc by animateFloatAsState((percent ?: 0) * 3.6f, MotionTokens.springObject(), label = "context")
+                    Canvas(Modifier.size(36.dp)) {
+                        val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
+                        drawArc(colors.textMuted.copy(.28f), -90f, 360f, false, style = stroke)
+                        if (arc > 0) drawArc(if (arc > 324f) colors.danger else colors.accentText, -90f, arc, false, style = stroke)
                     }
-            )
-        }
-
-        // 2) Size-morphed Frosted Glass Model Picker Popover (Pattern B from Vetro Modules)
-        val modelPopoverHeight = ((runningModels.size.coerceAtLeast(1) + 1) * 46 + 24).coerceIn(120, 320).dp
-        VetroGlassPopover(
-            expanded = showModelPopover,
-            backdrop = backdrop,
-            width = 284.dp,
-            height = modelPopoverHeight,
-            anchorAlignment = Alignment.BottomStart,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .widthIn(max = 740.dp)
-                .fillMaxWidth()
-                .padding(
-                    start = if (compactMode) 14.dp else 24.dp,
-                    bottom = if (compactMode) 150.dp else 84.dp,
-                )
-                .wrapContentWidth(Alignment.Start)
-                .zIndex(VetroStack.Popover),
-        ) { progress ->
-            val rowAlpha = ((progress - 0.15f) / 0.45f).coerceIn(0f, 1f)
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
-            ) {
-                Text(
-                    text = strings.modelPickerTitle,
-                    color = colors.textMuted.copy(alpha = rowAlpha),
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
-                if (runningModels.isEmpty()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .vetroClickable(
-                                shape = RoundedCornerShape(10.dp),
-                                hoverColor = colors.fillHover,
-                                pressColor = colors.fillPressed,
-                                onClick = {
-                                    showModelPopover = false
-                                    onOpenModels?.invoke()
-                                },
-                            )
-                            .padding(horizontal = 10.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            strings.noActiveModel,
-                            color = colors.textSecondary.copy(alpha = rowAlpha),
-                            fontSize = 13.sp,
-                        )
-                        if (onOpenModels != null) {
-                            Text(
-                                strings.openModelsHub,
-                                color = colors.accentText.copy(alpha = rowAlpha),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                            )
-                        }
-                    }
-                } else {
-                    runningModels.forEach { m ->
-                        val isPicked = m.modelId == selectedModelId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(if (isPicked) colors.fillSelected else Color.Transparent)
-                                .vetroClickable(
-                                    shape = RoundedCornerShape(10.dp),
-                                    hoverColor = colors.fillHover,
-                                    pressColor = colors.fillPressed,
-                                    onClick = {
-                                        onSelectModel(m.modelId)
-                                        showModelPopover = false
-                                    },
-                                )
-                                .padding(horizontal = 10.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (m.isRemoteGpu) Icons.Rounded.Cloud else Icons.Rounded.Memory,
-                                contentDescription = null,
-                                tint = (if (isPicked) colors.accentText else colors.textSecondary).copy(alpha = rowAlpha),
-                                modifier = Modifier.size(16.dp),
-                            )
-                            Text(
-                                text = m.modelName,
-                                color = colors.textPrimary.copy(alpha = rowAlpha),
-                                fontSize = 13.sp,
-                                fontWeight = if (isPicked) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            if (isPicked) {
-                                Icon(
-                                    Icons.Rounded.Check,
-                                    null,
-                                    tint = colors.accentText.copy(alpha = rowAlpha),
-                                    modifier = Modifier.size(15.dp),
-                                )
+                    Text(percent?.toString() ?: "–", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                }
+                Box {
+                    VetroIconAction(Icons.Rounded.MoreVert, "Меню чата", { showMenu = true },
+                        modifier = Modifier.vetroFrostedGlass(backdrop, right, GlassSurfaceKind.Dock, colors.isDark),
+                        size = 50.dp, iconSize = 23.dp, shape = right)
+                    ChatMenu(showMenu, { showMenu = false }) {
+                        MenuAction(MindIcons.Edit, strings.newChat) { showMenu = false; if (!isStreaming) onCreateChat() }
+                        if (session != null) {
+                            MenuAction(Icons.Outlined.DriveFileRenameOutline, if (en) "Rename" else "Переименовать") {
+                                showMenu = false
+                                rename = session.title
+                            }
+                            MenuAction(Icons.Outlined.PushPin, if (session.pinned) {
+                                if (en) "Unpin" else "Открепить"
+                            } else if (en) "Pin" else "Закрепить") {
+                                showMenu = false
+                                onEditChat(session.id, null, !session.pinned)
+                            }
+                            MenuAction(Icons.Outlined.Share, if (en) "Share Markdown" else "Поделиться") {
+                                showMenu = false
+                                val rows = if (streamingReply.isBlank()) messages else messages + ChatMessageRecord(
+                                    "partial", session.id, "assistant", streamingReply)
+                                media.share(transcriptName(session.title), transcript(session.title, rows))
                             }
                         }
                     }
@@ -428,352 +496,92 @@ internal fun ChatScreen(
             }
         }
 
-        // 3) Size-morphed Generation Parameters Popover
-        VetroGlassPopover(
-            expanded = showParamsPopover,
-            backdrop = backdrop,
-            width = 290.dp,
-            height = 228.dp,
-            anchorAlignment = Alignment.BottomStart,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .widthIn(max = 740.dp)
-                .fillMaxWidth()
-                .padding(
-                    start = if (compactMode) 14.dp else 24.dp,
-                    bottom = if (compactMode) 150.dp else 84.dp,
-                )
-                .wrapContentWidth(Alignment.Start)
-                .zIndex(VetroStack.Popover),
-        ) { progress ->
-            val a = ((progress - 0.15f) / 0.45f).coerceIn(0f, 1f)
-            Column(
-                modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Temperature", color = colors.textPrimary.copy(alpha = a), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("%.2f".format(temperature), color = colors.accentText.copy(alpha = a), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+        Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 780.dp).fillMaxWidth()
+            .padding(horizontal = 12.dp).padding(bottom = if (compactMode) 86.dp else 16.dp)
+            .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
+            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            if (speed != null || recording || busyVoice) {
+                val value = when {
+                    recording -> if (en) "Recording · tap to stop" else "Идёт запись · нажмите для остановки"
+                    busyVoice -> if (en) "Whisper · processing…" else "Whisper · обработка…"
+                    else -> "≈ %.1f ".format(speed) + if (en) "tok/s" else "ток/с"
                 }
-                Slider(value = temperature, onValueChange = { temperature = it }, valueRange = 0f..1.5f)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Top-P", color = colors.textPrimary.copy(alpha = a), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("%.2f".format(topP), color = colors.accentText.copy(alpha = a), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
-                }
-                Slider(value = topP, onValueChange = { topP = it }, valueRange = 0.1f..1f)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Max Tokens", color = colors.textPrimary.copy(alpha = a), fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                    Text("$maxTokens", color = colors.accentText.copy(alpha = a), fontSize = 12.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                Text(value, color = colors.textPrimary, fontSize = 12.sp,
+                    modifier = Modifier.then(bubble).vetroClickable(shape = CircleShape, enabled = recording,
+                        onClick = { finishRecording = true }).padding(horizontal = 13.dp, vertical = 7.dp))
+            }
+            if (pending.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
+                pending.toList().forEach { item ->
+                    AttachmentChip(item) { item.job?.cancel(); pending.remove(item) }
                 }
             }
-        }
-
-        // 4) Floating Frosted Glass Composer Dock (Vetro Fixik §9.12 — 2-row on phones, 1-row on desktop)
-        val composerShape = RoundedCornerShape(VetroRadii.Composer)
-        val composerBottomPadding = if (compactMode) 82.dp else 16.dp
-        val canSend = inputText.isNotBlank() && !isStreaming
-        val btnFill = when {
-            isStreaming -> colors.dangerActionFill
-            canSend -> colors.accent
-            else -> colors.accent.copy(alpha = 0.28f)
-        }
-        val pillShape = RoundedCornerShape(VetroRadii.Control)
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(horizontal = if (compactMode) 12.dp else 24.dp)
-                .padding(bottom = composerBottomPadding)
-                .zIndex(VetroStack.Dock),
-            contentAlignment = Alignment.Center,
-        ) {
-            if (compactMode) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .vetroFrostedGlass(backdrop, composerShape, GlassSurfaceKind.Dock, colors.isDark)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.CenterStart,
-                        ) {
-                            if (inputText.isEmpty()) {
-                                Text(
-                                    text = strings.composerPlaceholder,
-                                    color = colors.textMuted,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                )
+            Row(Modifier.fillMaxWidth().vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, colors.isDark)
+                .animateContentSize(MotionTokens.springSurface()).padding(7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Box {
+                    VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
+                        modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
+                    ChatMenu(plus, { plus = false }) {
+                        media.camera?.let { camera ->
+                            MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
+                        }
+                        MenuAction(Icons.Outlined.Image, if (en) "Photo" else "Фото") { plus = false; media.photo() }
+                        MenuAction(MindIcons.File, if (en) "Files" else "Файлы") { plus = false; media.pick() }
+                        if (modulesSheet != null || toolsEnabled) HorizontalDivider(color = colors.separator)
+                        if (modulesSheet != null && moduleItems.isNotEmpty()) MenuGroup(Icons.Outlined.Extension,
+                            if (en) "Modules" else "Модули") {
+                            moduleItems.forEach { (id, title) ->
+                                SubMenuAction(title) { plus = false; modulesFocus = id; showModulesSheet = true }
                             }
-                            BasicTextField(
-                                value = inputText,
-                                onValueChange = { inputText = it },
-                                textStyle = TextStyle(
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                ),
-                                cursorBrush = SolidColor(colors.accentText),
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
+                        } else if (modulesSheet != null) MenuAction(Icons.Outlined.Extension, if (en) "Modules" else "Модули") {
+                            plus = false; modulesFocus = null; showModulesSheet = true
                         }
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(btnFill, CircleShape)
-                                .vetroClickable(
-                                    shape = CircleShape,
-                                    hoverColor = Color.White.copy(alpha = 0.12f),
-                                    pressColor = Color.White.copy(alpha = 0.20f),
-                                    pressedScale = 0.90f,
-                                    enabled = isStreaming || canSend,
-                                    onClick = {
-                                        if (isStreaming) onStopGeneration?.invoke()
-                                        else submitInput()
-                                    },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Icon(
-                                imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                                contentDescription = if (isStreaming) strings.sendingStop else strings.composerPlaceholder,
-                                tint = (if (isStreaming) Color.White else colors.textOnAccent).copy(alpha = if (isStreaming || canSend) 1f else 0.55f),
-                                modifier = Modifier.size(18.dp),
-                            )
+                        if (toolsEnabled) MenuGroup(MindIcons.Code, strings.quickTools) {
+                            ToolKind.entries.forEach { kind ->
+                                SubMenuAction(kind.label) { plus = false; activeTool = kind }
+                            }
                         }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .height(30.dp)
-                                .clip(pillShape)
-                                .background(if (showModelPopover) colors.fillSelected else colors.inset, pillShape)
-                                .border(hairline, colors.rim, pillShape)
-                                .vetroClickable(
-                                    shape = pillShape,
-                                    hoverColor = colors.fillHover,
-                                    pressColor = colors.fillPressed,
-                                    onClick = {
-                                        showParamsPopover = false
-                                        showModelPopover = !showModelPopover
-                                    },
-                                )
-                                .padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(if (activeModelLabel != null) colors.onSuccess else colors.textMuted)
-                            )
-                            Text(
-                                text = activeModelLabel ?: strings.selectModel,
-                                color = if (activeModelLabel != null) colors.textPrimary else colors.textSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.widthIn(max = 160.dp),
-                            )
-                            Icon(Icons.Rounded.KeyboardArrowUp, null, tint = colors.textMuted, modifier = Modifier.size(14.dp))
-                        }
-                        Spacer(Modifier.weight(1f))
-                        VetroIconAction(
-                            icon = Icons.Rounded.History,
-                            contentDescription = strings.chatsHistory,
-                            size = 30.dp,
-                            iconSize = 17.dp,
-                            shape = CircleShape,
-                            onClick = { showHistorySheet = true },
-                        )
-                        if (modulesSheet != null || toolsEnabled) {
-                            VetroIconAction(
-                                icon = Icons.Rounded.Extension,
-                                contentDescription = strings.attachFiles,
-                                size = 30.dp,
-                                iconSize = 17.dp,
-                                shape = CircleShape,
-                                onClick = {
-                                    if (modulesSheet != null) showModulesSheet = true
-                                    else showToolsChooser = true
-                                },
-                            )
-                        }
-                        VetroIconAction(
-                            icon = Icons.Rounded.Tune,
-                            contentDescription = "Parameters",
-                            size = 30.dp,
-                            iconSize = 17.dp,
-                            shape = CircleShape,
-                            tint = if (showParamsPopover) colors.accentText else colors.textSecondary,
-                            onClick = {
-                                showModelPopover = false
-                                showParamsPopover = !showParamsPopover
-                            },
-                        )
                     }
                 }
-            } else {
-                Row(
-                    modifier = Modifier
-                        .widthIn(max = 740.dp)
-                        .fillMaxWidth()
-                        .vetroFrostedGlass(backdrop, composerShape, GlassSurfaceKind.Dock, colors.isDark)
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    if (modulesSheet != null || toolsEnabled) {
-                        VetroIconAction(
-                            icon = Icons.Rounded.Extension,
-                            contentDescription = strings.attachFiles,
-                            size = 34.dp,
-                            iconSize = 18.dp,
-                            shape = CircleShape,
-                            onClick = {
-                                if (modulesSheet != null) showModulesSheet = true
-                                else showToolsChooser = true
-                            },
-                        )
-                    }
-
-                    VetroIconAction(
-                        icon = Icons.Rounded.Tune,
-                        contentDescription = "Parameters",
-                        size = 34.dp,
-                        iconSize = 18.dp,
-                        shape = CircleShape,
-                        tint = if (showParamsPopover) colors.accentText else colors.textSecondary,
-                        onClick = {
-                            showModelPopover = false
-                            showParamsPopover = !showParamsPopover
-                        },
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(pillShape)
-                            .background(if (showModelPopover) colors.fillSelected else colors.inset, pillShape)
-                            .border(hairline, colors.rim, pillShape)
-                            .vetroClickable(
-                                shape = pillShape,
-                                hoverColor = colors.fillHover,
-                                pressColor = colors.fillPressed,
-                                onClick = {
-                                    showParamsPopover = false
-                                    showModelPopover = !showModelPopover
-                                },
-                            )
-                            .padding(horizontal = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(6.dp)
-                                .clip(CircleShape)
-                                .background(if (activeModelLabel != null) colors.onSuccess else colors.textMuted)
-                        )
-                        Text(
-                            text = activeModelLabel ?: strings.selectModel,
-                            color = if (activeModelLabel != null) colors.textPrimary else colors.textSecondary,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 160.dp),
-                        )
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowUp,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(15.dp),
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.CenterStart,
-                    ) {
-                        if (inputText.isEmpty()) {
-                            Text(
-                                text = strings.composerPlaceholder,
-                                color = colors.textMuted,
-                                fontSize = 14.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
+                    if (inputText.isEmpty()) Text(if (en) "Message" else "Сообщение", color = colors.textMuted,
+                        fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    BasicTextField(inputText, { inputText = it }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
+                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
+                        modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
+                            if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
+                                submitInput()
+                                true
+                            } else false
+                        })
+                }
+                VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
+                    size = 42.dp, iconSize = 22.dp, enabled = !isStreaming,
+                    tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
+                val stop = isStreaming || recording
+                val send = !stop && (inputText.isNotBlank() || pending.any { it.ref != null })
+                val fill by androidx.compose.animation.animateColorAsState(when {
+                    stop -> colors.dangerActionFill
+                    send -> colors.actionFill
+                    else -> colors.card
+                }, MotionTokens.springSurface(), label = "composerAction")
+                Box(Modifier.size(44.dp).background(fill, CircleShape).vetroClickable(shape = CircleShape,
+                    enabled = !busyVoice, onClick = {
+                        when {
+                            recording -> finishRecording = true
+                            isStreaming -> onStopGeneration?.invoke()
+                            send -> submitInput()
+                            else -> requestVoice()
                         }
-                        BasicTextField(
-                            value = inputText,
-                            onValueChange = { inputText = it },
-                            textStyle = TextStyle(
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            ),
-                            cursorBrush = SolidColor(colors.accentText),
-                            maxLines = 5,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .onPreviewKeyEvent { ev ->
-                                    if (ev.type == KeyEventType.KeyDown && ev.key == Key.Enter && !ev.isShiftPressed) {
-                                        submitInput()
-                                        true
-                                    } else {
-                                        false
-                                    }
-                                },
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(btnFill, CircleShape)
-                            .vetroClickable(
-                                shape = CircleShape,
-                                hoverColor = Color.White.copy(alpha = 0.12f),
-                                pressColor = Color.White.copy(alpha = 0.20f),
-                                pressedScale = 0.90f,
-                                enabled = isStreaming || canSend,
-                                onClick = {
-                                    if (isStreaming) onStopGeneration?.invoke()
-                                    else submitInput()
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Icon(
-                            imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
-                            contentDescription = if (isStreaming) strings.sendingStop else strings.composerPlaceholder,
-                            tint = Color.White.copy(alpha = if (isStreaming || canSend) 1f else 0.55f),
-                            modifier = Modifier.size(18.dp),
-                        )
+                    }), contentAlignment = Alignment.Center) {
+                    androidx.compose.animation.Crossfade(when { stop -> 0; send -> 1; else -> 2 },
+                        animationSpec = MotionTokens.tweenFast(), label = "microphone") { action ->
+                        when (action) {
+                            0 -> Icon(Icons.Rounded.Stop, strings.sendingStop, tint = Color.White)
+                            1 -> Icon(MindIcons.Send, if (en) "Send" else "Отправить", tint = colors.onActionFill)
+                            else -> Icon(Icons.Outlined.Mic, "Микрофон", tint = colors.textPrimary)
+                        }
                     }
                 }
             }
@@ -790,106 +598,29 @@ private fun VetroWelcomeCard(
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
 
-    VetroSurfaceCard(
-        modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
-        radius = VetroRadii.CardOuter,
-        contentPadding = PaddingValues(26.dp),
+    Column(
+        Modifier.widthIn(max = 520.dp).fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .clip(CircleShape)
-                        .background(colors.accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = AppMeta.NAME,
-                        color = colors.textPrimary,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    Text(
-                        text = activeModelLabel ?: "${AppMeta.VERSION} · ${strings.welcomeSubtitle}",
-                        color = colors.textMuted,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                }
+        Icon(MindIcons.Spark, null, tint = colors.accentText, modifier = Modifier.size(38.dp))
+        Text(strings.chatWelcomeHeadline, color = colors.textPrimary, fontSize = 31.sp,
+            lineHeight = 36.sp, letterSpacing = (-.8).sp, fontWeight = FontWeight.SemiBold)
+        if (activeModelLabel == null && onOpenModels != null) {
+            Row(Modifier.fillMaxWidth().vetroClickable(CircleShape, onClick = onOpenModels)
+                .padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(strings.openModelsHub, color = colors.accentText, fontSize = 15.sp)
+                Icon(MindIcons.Right, null, tint = colors.accentText, modifier = Modifier.size(18.dp))
             }
-
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = strings.chatWelcomeHeadline,
-                    color = colors.textPrimary,
-                    fontSize = 21.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-                Text(
-                    text = strings.chatWelcomeSubtitle,
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                    lineHeight = 19.sp,
-                )
-            }
-
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                VetroSectionLabel(strings.chatStarterHeading, modifier = Modifier.padding(bottom = 4.dp))
-                StarterPromptRow(Icons.Rounded.Architecture, strings.chatStarter1) {
-                    onPickStarter(strings.chatStarter1)
-                }
-                StarterPromptRow(Icons.Rounded.Code, strings.chatStarter2) {
-                    onPickStarter(strings.chatStarter2)
-                }
-                StarterPromptRow(Icons.Rounded.Description, strings.chatStarter3) {
-                    onPickStarter(strings.chatStarter3)
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Icon(Icons.Outlined.Shield, null, tint = colors.textMuted, modifier = Modifier.size(14.dp))
-                    Text(
-                        text = strings.chatWelcomeFooter,
-                        color = colors.textMuted,
-                        fontSize = 11.sp,
-                        lineHeight = 15.sp,
-                    )
-                }
-                if (activeModelLabel == null && onOpenModels != null) {
-                    Text(
-                        text = strings.openModelsHub,
-                        color = colors.accentText,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .vetroClickable(
-                                shape = RoundedCornerShape(8.dp),
-                                hoverColor = colors.fillHover,
-                                pressColor = colors.fillPressed,
-                                onClick = onOpenModels,
-                            )
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
-                }
-            }
+        } else if (activeModelLabel != null) {
+            Text(activeModelLabel, color = colors.textSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
+        Spacer(Modifier.height(4.dp))
+        StarterPromptRow(MindIcons.Pipeline, strings.chatStarter1) { onPickStarter(strings.chatStarter1) }
+        StarterPromptRow(MindIcons.Code, strings.chatStarter2) { onPickStarter(strings.chatStarter2) }
+        StarterPromptRow(MindIcons.File, strings.chatStarter3) { onPickStarter(strings.chatStarter3) }
+        Text(strings.chatWelcomeFooter, color = colors.textMuted, fontSize = 12.sp, lineHeight = 16.sp,
+            modifier = Modifier.padding(start = 6.dp, top = 4.dp))
     }
 }
 
@@ -900,10 +631,11 @@ private fun StarterPromptRow(
     onClick: () -> Unit,
 ) {
     val colors = LocalVetroColors.current
-    val shape = RoundedCornerShape(VetroRadii.Row)
+    val shape = RoundedCornerShape(20.dp)
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(colors.card, shape)
             .vetroClickable(
                 shape = shape,
                 hoverColor = colors.fillHover,
@@ -911,7 +643,7 @@ private fun StarterPromptRow(
                 pressedScale = 0.985f,
                 onClick = onClick,
             )
-            .padding(horizontal = 10.dp, vertical = 9.dp),
+            .heightIn(min = 62.dp).padding(horizontal = 16.dp, vertical = 13.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -923,7 +655,7 @@ private fun StarterPromptRow(
             fontWeight = FontWeight.Medium,
             modifier = Modifier.weight(1f),
         )
-        Icon(Icons.Rounded.ChevronRight, null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+        Icon(MindIcons.Right, null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -940,12 +672,28 @@ private fun VetroUserBubble(text: String) {
                     .background(colors.bubbleUser, bubbleShape)
                     .padding(horizontal = 15.dp, vertical = 10.dp),
             ) {
-                Text(
-                    text = text,
-                    color = colors.textPrimary,
-                    fontSize = 14.sp,
-                    lineHeight = 20.sp,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    splitMedia(text).forEach { part ->
+                        when (part) {
+                            is MessagePart.Text -> if (part.text.isNotBlank()) Text(
+                                text = part.text.trim(),
+                                color = colors.textPrimary,
+                                fontSize = 14.sp,
+                                lineHeight = 20.sp,
+                            )
+                            is MessagePart.Media -> Row(
+                                Modifier.background(colors.inset, CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                Icon(Icons.Outlined.AttachFile, null, tint = colors.textSecondary, modifier = Modifier.size(15.dp))
+                                Text(part.name, color = colors.textPrimary, fontSize = 12.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 220.dp))
+                                if (part.size > 0) Text(formatFileSize(part.size), color = colors.textMuted, fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -962,7 +710,13 @@ private fun VetroAssistantBubble(
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
     val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
-    var copied by remember { mutableStateOf(false) }
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1600)
+            copied = false
+        }
+    }
 
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -977,7 +731,7 @@ private fun VetroAssistantBubble(
                 .background(colors.accent),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
+            Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
         }
 
         Column(
@@ -1002,7 +756,7 @@ private fun VetroAssistantBubble(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     VetroIconAction(
-                        icon = if (copied) Icons.Rounded.Check else Icons.Outlined.ContentCopy,
+                        icon = if (copied) MindIcons.Check else MindIcons.Copy,
                         contentDescription = strings.copyMessage,
                         size = 28.dp,
                         iconSize = 15.dp,
@@ -1056,5 +810,44 @@ private fun StreamingShimmerLine(label: String) {
                     )
                 )
         )
+    }
+}
+
+@Composable
+private fun ChatMenu(open: Boolean, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    val c = LocalVetroColors.current
+    DropdownMenu(expanded = open, onDismissRequest = close, modifier = Modifier.width(255.dp),
+        shape = RoundedCornerShape(28.dp), containerColor = c.surfaceRaised) {
+        Column(Modifier.padding(horizontal = 8.dp), content = content)
+    }
+}
+
+internal class PendingAttachment(val name: String, val size: Long) {
+    var ref by mutableStateOf<MediaRef?>(null)
+    var error by mutableStateOf<String?>(null)
+    var job: kotlinx.coroutines.Job? = null
+}
+
+internal fun formatFileSize(bytes: Long): String = when {
+    bytes >= 1L shl 20 -> "%.1f МБ".format(bytes / 1048576.0)
+    bytes >= 1L shl 10 -> "${bytes shr 10} КБ"
+    else -> "$bytes Б"
+}
+
+@Composable
+private fun AttachmentChip(item: PendingAttachment, remove: () -> Unit) {
+    val c = LocalVetroColors.current
+    val failed = item.error != null
+    Row(
+        Modifier.background(if (failed) c.dangerSurface else c.card, CircleShape).padding(start = 12.dp, end = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        if (item.ref == null && !failed) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accentText)
+        else Icon(if (failed) MindIcons.Close else MindIcons.Check, null, Modifier.size(14.dp),
+            tint = if (failed) c.onDanger else c.onSuccess)
+        Text(item.name, color = if (failed) c.onDanger else c.textPrimary, fontSize = 12.sp, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
+        Text(formatFileSize(item.size), color = c.textMuted, fontSize = 11.sp)
+        VetroIconAction(MindIcons.Close, "Убрать", remove, size = 30.dp, iconSize = 14.dp, shape = CircleShape)
     }
 }

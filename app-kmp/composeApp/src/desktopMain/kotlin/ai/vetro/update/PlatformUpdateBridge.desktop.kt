@@ -48,27 +48,10 @@ actual fun openInstallPermissionSettings(): Boolean = true
 actual fun launchSystemInstaller(file: File, onBeforeExit: () -> Unit): Boolean {
     return when (currentPlatform()) {
         PlatformKind.Windows -> runCatching {
-            // Cleanly stop local daemon first so no files in %LOCALAPPDATA%\Vetro Mind are locked.
+            // A machine-wide MSI requests elevation itself. Let Windows Installer handle files in use.
             runCatching { onBeforeExit() }
-            val msiPath = file.absolutePath.replace("\"", "\"\"")
-            val exePath = File(System.getenv("LOCALAPPDATA") ?: "", "Vetro Mind\\Vetro Mind.exe")
-                .absolutePath.replace("\"", "\"\"")
-            // Detached updater script: wait 2s for UI exit, run per-user passive MSI upgrade (no UAC!), then relaunch.
-            val script = File(updateCacheDir(), "apply-update.cmd")
-            script.writeText(
-                """
-                @echo off
-                timeout /t 2 /nobreak >nul
-                taskkill /IM "vetro-hostd.exe" /F >nul 2>&1
-                msiexec /i "$msiPath" /qb!
-                if exist "$exePath" start "" "$exePath"
-                del "%~f0" >nul 2>&1
-                """.trimIndent(),
-                Charsets.UTF_8,
-            )
-            ProcessBuilder("cmd.exe", "/c", "start", "", "/min", script.absolutePath)
-                .directory(updateCacheDir())
-                .start()
+            val installer = File(System.getenv("SystemRoot") ?: "C:\\Windows", "System32\\msiexec.exe")
+            ProcessBuilder(installer.absolutePath, "/i", file.absolutePath).start()
             Thread {
                 Thread.sleep(350)
                 exitProcess(0)

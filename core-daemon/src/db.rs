@@ -47,6 +47,8 @@ pub struct DownloadRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSession {
+    #[serde(default)]
+    pub pinned: bool,
     pub id: String,
     pub title: String,
     pub model_id: Option<String>,
@@ -62,6 +64,51 @@ pub struct ChatMessageRecord {
     pub content: String,
     pub model_id: Option<String>,
     pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// "chat" | "message" | "file"
+    pub kind: String,
+    pub chat_id: String,
+    pub chat_title: String,
+    pub message_id: Option<String>,
+    pub title: String,
+    pub snippet: String,
+}
+
+/// `[name]\ntext` is how text attachments are stored; `⟦media:uuid|name|size⟧` is a binary one.
+fn split_attachment(content: &str) -> (Option<&str>, &str) {
+    if let Some(rest) = content.strip_prefix('[') {
+        if let Some(end) = rest.find("]\n") {
+            let name = &rest[..end];
+            if end <= 120 && !name.is_empty() && !name.contains('\n') {
+                return (Some(name), &rest[end + 2..]);
+            }
+        }
+    }
+    if let Some(start) = content.find("⟦media:") {
+        let tail = &content[start + "⟦media:".len()..];
+        if let Some(end) = tail.find('⟧') {
+            if let Some(name) = tail[..end].split('|').nth(1) {
+                return (Some(name), content);
+            }
+        }
+    }
+    (None, content)
+}
+
+fn snippet_around(text: &str, pos_in_lower: usize) -> String {
+    // `pos_in_lower` is a byte offset into the lowercased text, which can differ from `text`;
+    // clamp to a char boundary and show a window of about 110 characters.
+    let mut start = pos_in_lower.min(text.len()).saturating_sub(40);
+    while start > 0 && !text.is_char_boundary(start) {
+        start -= 1;
+    }
+    let window: String = text[start..].chars().take(110).collect();
+    let flat = window.replace('\n', " ");
+    let prefix = if start > 0 { "…" } else { "" };
+    format!("{prefix}{}", flat.trim())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -259,6 +306,13 @@ impl Database {
                 AND status IN ('running','warning_3m','provisioning');
             "#,
         )?;
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name='pinned')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", [])?;
+        }
         crate::rag::init_rag_schema(&conn)?;
         crate::mcp::init_mcp_schema(&conn)?;
         crate::kv_cache::init_kv_schema(&conn)?;
@@ -550,10 +604,10 @@ impl Database {
     pub fn upsert_chat(&self, chat: &ChatSession) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO chats (id, title, model_id, created_at_ms, updated_at_ms)
-             VALUES (?1,?2,?3,?4,?5)
+            "INSERT INTO chats (id, title, model_id, created_at_ms, updated_at_ms, pinned)
+             VALUES (?1,?2,?3,?4,?5,?6)
              ON CONFLICT(id) DO UPDATE SET title=excluded.title, model_id=excluded.model_id, updated_at_ms=excluded.updated_at_ms",
-            params![chat.id, chat.title, chat.model_id, chat.created_at_ms, chat.updated_at_ms],
+            params![chat.id, chat.title, chat.model_id, chat.created_at_ms, chat.updated_at_ms, chat.pinned],
         )?;
         Ok(())
     }
@@ -561,10 +615,11 @@ impl Database {
     pub fn list_chats(&self) -> Result<Vec<ChatSession>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, title, model_id, created_at_ms, updated_at_ms FROM chats ORDER BY updated_at_ms DESC",
+            "SELECT id, title, model_id, created_at_ms, updated_at_ms, pinned FROM chats ORDER BY pinned DESC, updated_at_ms DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ChatSession {
+                pinned: r.get(5)?,
                 id: r.get(0)?,
                 title: r.get(1)?,
                 model_id: r.get(2)?,
@@ -573,6 +628,14 @@ impl Database {
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn edit_chat(&self, id: &str, title: Option<&str>, pinned: Option<bool>) -> Result<bool> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.execute(
+            "UPDATE chats SET title=COALESCE(?1,title), pinned=COALESCE(?2,pinned) WHERE id=?3",
+            params![title, pinned, id],
+        )? == 1)
     }
 
     pub fn delete_chat(&self, chat_id: &str) -> Result<()> {
@@ -619,6 +682,64 @@ impl Database {
             })
         })?;
         Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    /// Case-insensitive (Unicode-aware) search over chat titles, messages and attached files.
+    /// A file is a message that starts with `[name]` on its own line or carries a media marker.
+    pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
+        let needle = query.trim().to_lowercase();
+        if needle.chars().count() < 2 {
+            return Ok(Vec::new());
+        }
+        let conn = self.conn.lock().unwrap();
+        let mut hits = Vec::new();
+        let mut stmt = conn.prepare("SELECT id, title FROM chats ORDER BY updated_at_ms DESC")?;
+        let chats: Vec<(String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .filter_map(|r| r.ok())
+            .collect();
+        for (id, title) in &chats {
+            if title.to_lowercase().contains(&needle) {
+                hits.push(SearchHit {
+                    kind: "chat".into(),
+                    chat_id: id.clone(),
+                    chat_title: title.clone(),
+                    message_id: None,
+                    title: title.clone(),
+                    snippet: String::new(),
+                });
+            }
+        }
+        let titles: std::collections::HashMap<&str, &str> =
+            chats.iter().map(|(i, t)| (i.as_str(), t.as_str())).collect();
+        let mut stmt = conn.prepare(
+            "SELECT id, chat_id, content FROM chat_messages WHERE role != 'tool' ORDER BY created_at_ms DESC",
+        )?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            if hits.len() >= limit {
+                break;
+            }
+            let (id, chat_id, content): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let lower = content.to_lowercase();
+            let Some(pos) = lower.find(&needle) else {
+                continue;
+            };
+            let Some(chat_title) = titles.get(chat_id.as_str()) else {
+                continue;
+            };
+            let (file_name, _) = split_attachment(&content);
+            let kind = if file_name.is_some() { "file" } else { "message" };
+            hits.push(SearchHit {
+                kind: kind.into(),
+                chat_id,
+                chat_title: chat_title.to_string(),
+                message_id: Some(id),
+                title: file_name.map(str::to_string).unwrap_or_else(|| chat_title.to_string()),
+                snippet: snippet_around(&content, pos),
+            });
+        }
+        Ok(hits)
     }
 
     // ---- Pipelines ----
@@ -865,4 +986,27 @@ mod tests {
         let del2 = db.delete_model_and_decrement_blob("m2").unwrap();
         assert_eq!(del2.as_deref(), Some("/blobs/abc123"));
     }
+}
+
+#[test]
+fn chat_metadata_survives_reopen_and_pin_does_not_rename() {
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("chat.db");
+    let db = Database::open(&path).unwrap();
+    for n in 1..=2 {
+        db.upsert_chat(&ChatSession {
+            id: n.to_string(), title: "original".into(), pinned: false,
+            model_id: None, created_at_ms: n, updated_at_ms: n,
+        }).unwrap();
+    }
+    assert!(db.edit_chat("1", Some("renamed"), None).unwrap());
+    assert!(db.edit_chat("1", None, Some(true)).unwrap());
+    assert!(!db.edit_chat("missing", None, Some(true)).unwrap());
+    drop(db);
+    let db = Database::open(&path).unwrap();
+    let chats = db.list_chats().unwrap();
+    assert_eq!(chats[0].title, "renamed");
+    assert!(chats[0].pinned);
+    assert!(db.edit_chat("1", None, Some(false)).unwrap());
+    assert_eq!(db.list_chats().unwrap()[0].id, "2");
 }

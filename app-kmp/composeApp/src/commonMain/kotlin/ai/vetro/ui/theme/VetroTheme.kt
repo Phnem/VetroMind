@@ -88,7 +88,7 @@ data class VetroColors(
     val codeType: Color,
     val codeFunction: Color,
 ) {
-    val card: Color get() = if (isDark) Color(0xCC1E2025) else Color(0xE0FFFFFF)
+    val card: Color get() = if (isDark) Color.White.copy(.072f) else Color.White.copy(.61f)
     val control: Color get() = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
 }
 
@@ -104,9 +104,9 @@ object VetroRadii {
     val Object = 18.dp
     val Menu = 16.dp
     val Choice = 16.dp
-    val Track = 14.dp
-    val Row = 12.dp
-    val Control = 10.dp
+    val Track = 28.dp
+    val Row = 24.dp
+    val Control = 28.dp
     val Pill = 999.dp
 }
 
@@ -129,7 +129,7 @@ val VetroDarkColors = VetroColors(
     surfaceElevated = Color(0xFF17181C),
     field = Color(0x14FFFFFF),
     bubbleUser = Color(0xFF2B2C30),
-    bubbleAssistant = Color(0xE017181B),
+    bubbleAssistant = Color(0x13FFFFFF),
     textPrimary = Color(0xF5FFFFFF),
     textSecondary = Color(0xA6FFFFFF),
     textMuted = Color(0x80FFFFFF),
@@ -230,12 +230,30 @@ fun VetroTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
-    val colors = if (darkTheme) VetroDarkColors else VetroLightColors
+    val target = if (darkTheme) VetroDarkColors else VetroLightColors
+    @Composable fun shade(value: Color) = androidx.compose.animation.animateColorAsState(
+        value, ai.vetro.ui.motion.MotionTokens.springSurface(), label = "theme").value
+    val colors = target.copy(
+        canvas = shade(target.canvas), surface = shade(target.surface), surfaceRaised = shade(target.surfaceRaised),
+        textPrimary = shade(target.textPrimary), textSecondary = shade(target.textSecondary),
+        textMuted = shade(target.textMuted), accent = shade(target.accent), textOnAccent = shade(target.textOnAccent),
+        field = shade(target.field), inset = shade(target.inset), segmentSelected = shade(target.segmentSelected),
+    )
     val m3Scheme = if (darkTheme) {
         darkColorScheme(
             primary = colors.accent,
             onPrimary = colors.textOnAccent,
             secondary = colors.accentText,
+            onSecondary = colors.textOnAccent,
+            primaryContainer = colors.actionFill, onPrimaryContainer = colors.onActionFill,
+            secondaryContainer = colors.fillSelected, onSecondaryContainer = colors.textPrimary,
+            tertiary = colors.accentText, onTertiary = colors.textOnAccent,
+            tertiaryContainer = colors.inset, onTertiaryContainer = colors.textPrimary,
+            surfaceTint = colors.accentText, inversePrimary = colors.textOnAccent,
+            surfaceContainer = colors.surfaceRaised, surfaceContainerHigh = colors.surfaceRaised,
+            surfaceContainerLow = colors.surface, surfaceContainerLowest = colors.canvas,
+            surfaceContainerHighest = colors.field,
+            inverseSurface = colors.textPrimary, inverseOnSurface = colors.canvas,
             background = colors.canvas,
             onBackground = colors.textPrimary,
             surface = colors.surface,
@@ -252,6 +270,16 @@ fun VetroTheme(
             primary = colors.accent,
             onPrimary = colors.textOnAccent,
             secondary = colors.accentText,
+            onSecondary = colors.textOnAccent,
+            primaryContainer = colors.actionFill, onPrimaryContainer = colors.onActionFill,
+            secondaryContainer = colors.fillSelected, onSecondaryContainer = colors.textPrimary,
+            tertiary = colors.accentText, onTertiary = colors.textOnAccent,
+            tertiaryContainer = colors.inset, onTertiaryContainer = colors.textPrimary,
+            surfaceTint = colors.accentText, inversePrimary = colors.textOnAccent,
+            surfaceContainer = colors.surfaceRaised, surfaceContainerHigh = colors.surfaceRaised,
+            surfaceContainerLow = colors.surface, surfaceContainerLowest = colors.canvas,
+            surfaceContainerHighest = colors.field,
+            inverseSurface = colors.textPrimary, inverseOnSurface = colors.canvas,
             background = colors.canvas,
             onBackground = colors.textPrimary,
             surface = colors.surface,
@@ -277,12 +305,13 @@ fun VetroTheme(
     )
 
     val shapes = Shapes(
-        small = RoundedCornerShape(VetroRadii.Control),
+        extraSmall = RoundedCornerShape(24.dp),
+        small = RoundedCornerShape(50),
         medium = RoundedCornerShape(VetroRadii.Object),
         large = RoundedCornerShape(VetroRadii.CardOuter),
     )
 
-    CompositionLocalProvider(LocalVetroColors provides colors) {
+    CompositionLocalProvider(LocalVetroColors provides colors, androidx.compose.material3.LocalContentColor provides colors.textPrimary) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = typography,
@@ -310,10 +339,10 @@ fun VetroAtmosphericCanvas(
             if (w <= 0f || h <= 0f) return@Canvas
 
             if (colors.isDark) {
-                // Warm amber-bronze top atmospheric glow (matching Vetro Mind onboarding & dark editorial style)
+                // Cobalt sky from the connection screen
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x666F4023), Color(0x28422618), Color.Transparent),
+                        colors = listOf(Color(0x88194791), Color(0x36254075), Color.Transparent),
                         center = Offset(w * 0.36f, -h * 0.04f),
                         radius = maxOf(w, h) * 0.62f,
                     )
@@ -321,7 +350,7 @@ fun VetroAtmosphericCanvas(
                 // Cool slate subtle corner balance
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x401E2636), Color.Transparent),
+                        colors = listOf(Color(0x553E7593), Color.Transparent),
                         center = Offset(w * 0.90f, h * 0.14f),
                         radius = maxOf(w, h) * 0.50f,
                     )

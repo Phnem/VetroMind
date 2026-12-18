@@ -1,5 +1,8 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
 import ai.vetro.copyToClipboard
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
@@ -94,11 +97,11 @@ internal fun ColabPanel(
         )
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (session.status in listOf("running", "warning_3m")) {
-                Button(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) {
+                MotionButton(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) {
                     Text("Новый чат")
                 }
             }
-            TextButton(
+            MotionTextButton(
                 enabled = !busy,
                 onClick = { change { client.stopCloudSession(session.id) } },
             ) {
@@ -119,13 +122,13 @@ internal fun ColabPanel(
     if (!configured) {
         ProviderStatusLine("Войдите через Google OAuth (токены сохраняются в системном Keychain/Credential Manager) либо добавьте OAuth-токен Colab в Настройках.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
+            MotionButton(
                 enabled = !busy,
                 onClick = { probe { oauthStart = client.colabStartOAuth() } },
             ) {
                 Text("Войти через Google OAuth")
             }
-            OutlinedButton(onClick = onSettings) {
+            MotionOutlinedButton(onClick = onSettings) {
                 Text("Открыть настройки")
             }
         }
@@ -133,24 +136,24 @@ internal fun ColabPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .background(colors.control)
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(flow.instructions, color = colors.textSecondary, fontSize = 12.sp)
                 Text(flow.authUrl, color = colors.accentText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 3)
-                TextButton(onClick = { copyToClipboard(flow.authUrl) }) {
+                MotionTextButton(onClick = { copyToClipboard(flow.authUrl) }) {
                     Text("Копировать ссылку OAuth", color = colors.accentText)
                 }
-                OutlinedTextField(
+                ai.vetro.ui.components.SpringyOutlinedField(
                     value = oauthCode,
                     onValueChange = { oauthCode = it },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     label = { Text("Код авторизации Google OAuth") },
                 )
-                Button(
+                MotionButton(
                     enabled = !busy && oauthCode.isNotBlank(),
                     onClick = {
                         change {
@@ -196,7 +199,7 @@ internal fun ColabPanel(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(12.dp))
+                .clip(RoundedCornerShape(22.dp))
                 .background(colors.control)
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -211,7 +214,7 @@ internal fun ColabPanel(
         }
     }
 
-    OutlinedTextField(
+    ai.vetro.ui.components.SpringyOutlinedField(
         value = modelInput,
         onValueChange = { modelInput = it },
         modifier = Modifier.fillMaxWidth(),
@@ -228,7 +231,7 @@ internal fun ColabPanel(
     ProviderStatusLine("AI Pro работает без фонового режима (только при активном соединении). 200 единиц зависят от страны и недоступны на семейных/пробных подписках.")
 
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Button(
+        MotionButton(
             enabled = !busy && modelInput.isNotBlank(),
             onClick = {
                 change {
@@ -244,7 +247,7 @@ internal fun ColabPanel(
         ) {
             Text("Запустить с Watchdog")
         }
-        OutlinedButton(
+        MotionOutlinedButton(
             enabled = !busy,
             onClick = { probe { status = client.colabStatus() } },
         ) {

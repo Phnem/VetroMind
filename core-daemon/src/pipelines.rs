@@ -387,7 +387,8 @@ pub async fn execute_pipeline(
                             .get("max_tokens")
                             .and_then(|v| v.as_u64())
                             .map(|v| v as u32),
-                        seed: None,
+                        reasoning_effort: None,
+                    seed: None,
                         chat_id: None,
                     };
                     match backends.complete_once(target_model, &req).await {

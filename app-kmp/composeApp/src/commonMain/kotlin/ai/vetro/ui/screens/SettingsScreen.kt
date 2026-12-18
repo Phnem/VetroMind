@@ -1,5 +1,7 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.copyToClipboard
 import ai.vetro.isInferenceHostSupported
@@ -34,10 +36,12 @@ import androidx.compose.ui.unit.sp
  * Vetro Fixik–styled Settings screen:
  * Centered 680dp editorial column with grouped Vetro cards, live EN/RU & Dark/Light segmented controls,
  * real scannable QR pairing preview + modal trigger, native modules switchboard, OS Keychain secrets,
- * updates, and Vetro Mind 0.2-Alpha info.
+ * updates, and Vetro Mind 0.3-Alpha info.
  */
 @Composable
 fun SettingsScreen(
+    page: Int,
+    onPage: (Int) -> Unit,
     settings: AppSettings,
     secretStatuses: List<SecretStatus>,
     pairingQr: PairingQrPayload?,
@@ -54,6 +58,7 @@ fun SettingsScreen(
     currentLanguage: String = "ru",
     onChangeLanguage: ((String) -> Unit)? = null,
     onOpenQrModal: (() -> Unit)? = null,
+    usbConnection: Boolean = false,
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
@@ -69,20 +74,66 @@ fun SettingsScreen(
 
     val configuredMap = secretStatuses.associateBy { it.key }
 
+    val group = page
+    val setGroup = onPage
+    val en = strings.langCode == "en"
+    val names = listOf(strings.settingsTitle, if (en) "Appearance & language" else "Оформление и язык",
+        if (en) "Host & memory" else "Хост и память",
+        if (en) "Connections & QR" else "Подключения и QR",
+        if (en) "Modules & voice" else "Модули и голос",
+        if (en) "Access keys" else "Ключи доступа",
+        if (en) "About & updates" else "О приложении и обновления")
+    val icons = listOf(MindIcons.Tune, Icons.Outlined.Palette, MindIcons.System, MindIcons.Scan, MindIcons.Spark, Icons.Outlined.Key, MindIcons.Info)
+    ai.vetro.PageBack(group != 0) { setGroup(0) }
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        LazyColumn(
-            modifier = Modifier
-                .widthIn(max = 700.dp)
-                .fillMaxSize(),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 104.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-        ) {
+        androidx.compose.animation.AnimatedContent(targetState = group, transitionSpec = {
+            ai.vetro.collectionTransition(targetState != 0)
+        }, label = "settingsPage") { index ->
+            ai.vetro.ui.theme.VetroAtmosphericCanvas {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            LazyColumn(
+                modifier = Modifier.widthIn(max = 700.dp).fillMaxSize(),
+                contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 112.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
             item {
-                ScreenTitle(strings.settingsTitle, strings.settingsSubtitle)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (index != 0) Orb(MindIcons.Left, if (en) "Back" else "Назад", size = 44) { setGroup(0) }
+                    Text(names[index], color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 25.sp)
+                }
+            }
+            if (index == 0) {
+                listOf(
+                    (if (en) "General" else "Основные") to listOf(1, 2, 3),
+                    (if (en) "Integrations" else "Интеграции") to listOfNotNull(4.takeIf { modulesSection != null }, 5),
+                    "Vetro Mind" to listOf(6)
+                ).forEach { (heading, pages) ->
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            VetroSectionLabel(heading, Modifier.padding(start = 16.dp, top = 6.dp))
+                            VetroSurfaceCard(contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
+                                Column {
+                                    pages.forEachIndexed { i, page ->
+                                        if (i != 0) HorizontalDivider(Modifier.padding(start = 54.dp), color = colors.separator)
+                                        Row(Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                                            .vetroClickable(shape = RoundedCornerShape(28.dp), onClick = { setGroup(page) })
+                                            .padding(horizontal = 13.dp), verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                            Icon(icons[page], null, Modifier.size(22.dp), tint = colors.textPrimary)
+                                            Text(names[page], Modifier.weight(1f), color = colors.textPrimary, fontSize = 15.sp)
+                                            if (page == 3 && usbConnection) Text("USB", fontSize = 12.sp, color = colors.onSuccess)
+                                            Icon(MindIcons.Right, null, Modifier.size(16.dp), tint = colors.textMuted)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             // 1. General: Appearance, Language, Performance & Host
-            item {
+            if (index == 1) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         VetroSectionLabel(strings.sectionGeneral)
@@ -109,26 +160,12 @@ fun SettingsScreen(
                             }
                         }
 
-                        // Performance profile segmented control
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                if (strings.langCode == "en") "Performance profile" else "Профиль производительности",
-                                color = colors.textSecondary,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Medium,
-                            )
-                            VetroSegmentedControl(
-                                items = if (strings.langCode == "en") {
-                                    listOf("speed" to "Speed", "balanced" to "Balanced", "quality" to "Quality")
-                                } else {
-                                    listOf("speed" to "Скорость", "balanced" to "Баланс", "quality" to "Качество")
-                                },
-                                selected = settings.profile,
-                                onSelect = { onUpdateSettings(settings.copy(profile = it)) },
-                            )
-                        }
-
-                        HorizontalDivider(color = colors.separator)
+                    }
+                }
+            }
+            if (index == 2) item {
+                VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
 
                         VetroSwitchRow(
                             title = strings.dndLabel,
@@ -168,7 +205,7 @@ fun SettingsScreen(
                                     style = TextStyle(fontFeatureSettings = "tnum"),
                                 )
                             }
-                            Slider(
+                            ReaderSlider(label = "VRAM",
                                 value = settings.vramLimitPercent.toFloat(),
                                 onValueChange = { onUpdateSettings(settings.copy(vramLimitPercent = it.toInt())) },
                                 valueRange = 30f..95f,
@@ -179,7 +216,7 @@ fun SettingsScreen(
             }
 
             // 2. Pairing & QR Code
-            item {
+            if (index == 3) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         Row(
@@ -189,7 +226,7 @@ fun SettingsScreen(
                         ) {
                             VetroSectionLabel(strings.sectionPairing)
                             VetroStatusPill(
-                                label = if (settings.lanRemoteEnabled) "LAN ON" else "127.0.0.1",
+                                label = if (usbConnection) "USB" else if (settings.lanRemoteEnabled) "LAN ON" else "127.0.0.1",
                                 color = if (settings.lanRemoteEnabled) colors.onSuccess else colors.textSecondary,
                                 backgroundColor = if (settings.lanRemoteEnabled) colors.successSurface else colors.inset,
                                 leadingDot = true,
@@ -200,12 +237,11 @@ fun SettingsScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
-                            VetroPrimaryButton(
+                            if (isInferenceHostSupported()) VetroPrimaryButton(
                                 text = strings.showQrCodeBtn,
-                                icon = Icons.Rounded.QrCode2,
+                                icon = MindIcons.Scan,
                                 onClick = {
-                                    onGenerateQr()
-                                    onOpenQrModal?.invoke()
+                                    if (onOpenQrModal == null) onGenerateQr() else onOpenQrModal()
                                 },
                                 modifier = Modifier.weight(1f),
                             )
@@ -252,7 +288,7 @@ fun SettingsScreen(
                                     )
                                     VetroSecondaryButton(
                                         text = strings.qrCopyUri,
-                                        icon = Icons.Rounded.ContentCopy,
+                                        icon = MindIcons.Copy,
                                         height = 32.dp,
                                         onClick = { copyToClipboard(pairingQr.qrUri) },
                                     )
@@ -295,7 +331,7 @@ fun SettingsScreen(
                                         )
                                     }
                                     if (!cl.revoked) {
-                                        TextButton(onClick = { onRevokeClient(cl.id) }) {
+                                        MotionTextButton(onClick = { onRevokeClient(cl.id) }) {
                                             Text(strings.revokeBtn, color = colors.danger, fontSize = 12.sp)
                                         }
                                     }
@@ -328,12 +364,12 @@ fun SettingsScreen(
             }
 
             // 3. Native Modules & Skills Switchboard
-            if (modulesSection != null) {
+            if (index == 4 && modulesSection != null) {
                 item { modulesSection() }
             }
 
             // 4. API Keys & Vault (expandable)
-            item {
+            if (index == 5) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Row(
@@ -352,13 +388,18 @@ fun SettingsScreen(
                         ) {
                             VetroSectionLabel(strings.sectionSecrets)
                             Icon(
-                                imageVector = if (showAdvanced) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                imageVector = if (showAdvanced) MindIcons.Up else MindIcons.Down,
                                 contentDescription = null,
                                 tint = colors.textSecondary,
                             )
                         }
 
-                        if (showAdvanced) {
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showAdvanced,
+                            enter = androidx.compose.animation.expandVertically(ai.vetro.ui.motion.MotionTokens.springSurface()),
+                            exit = androidx.compose.animation.shrinkVertically(ai.vetro.ui.motion.MotionTokens.springExit()),
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SecretRow(
                                 label = "Hugging Face Access Token",
                                 key = "hf_token",
@@ -404,16 +445,17 @@ fun SettingsScreen(
                                 onSave = { onSaveSecret("colab_oauth_token", colabToken); colabToken = "" },
                                 onDelete = { onDeleteSecret("colab_oauth_token") },
                             )
+                            }
                         }
                     }
                 }
             }
 
             // 5. GitHub Auto-Update & Engine Updates
-            item {
+            if (index == 6) item {
                 AppUpdateSettingsCard()
             }
-            if (updates.isNotEmpty()) {
+            if (index == 6 && updates.isNotEmpty()) {
                 item {
                     VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -437,9 +479,13 @@ fun SettingsScreen(
                     }
                 }
             }
+            }
+                }
+            }
         }
     }
-}
+    }
+
 
 @Composable
 private fun SecretRow(
@@ -471,7 +517,7 @@ private fun SecretRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedTextField(
+            ai.vetro.ui.components.SpringyOutlinedField(
                 value = value,
                 onValueChange = onValueChange,
                 modifier = Modifier.weight(1f),
@@ -488,7 +534,7 @@ private fun SecretRow(
             )
             if (configured) {
                 VetroIconAction(
-                    icon = Icons.Outlined.DeleteOutline,
+                    icon = MindIcons.Trash,
                     contentDescription = strings.delete,
                     tint = colors.danger,
                     onClick = onDelete,

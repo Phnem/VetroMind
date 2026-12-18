@@ -64,7 +64,7 @@ internal fun Modifier.tap(enabled: Boolean = true, shape: Shape = CircleShape, o
     val focused by interaction.collectIsFocusedAsState()
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.965f else 1f,
-        animationSpec = if (pressed) MotionTokens.springPressIn() else MotionTokens.springSnappy(),
+        animationSpec = if (pressed) MotionTokens.springPressIn() else MotionTokens.springPressRelease(),
         label = "tapScale",
     )
     return graphicsLayer { scaleX = scale; scaleY = scale }

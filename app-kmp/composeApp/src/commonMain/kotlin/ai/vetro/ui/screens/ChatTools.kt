@@ -1,6 +1,13 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.*
+import ai.vetro.ui.motion.MotionTokens
+import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import ai.vetro.ui.components.*
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.*
@@ -24,25 +31,62 @@ internal val ToolKind.symbol get() = when(this) {
     ToolKind.Search -> Icons.Outlined.TravelExplore
     ToolKind.Index -> Icons.Outlined.FindInPage
     ToolKind.Browser -> Icons.Outlined.Web
-    ToolKind.Python -> Icons.Outlined.Code
+    ToolKind.Python -> MindIcons.Code
     ToolKind.Bash -> Icons.Outlined.Terminal
 }
 
 @Composable
-internal fun CollectionSheet(title:String, close:()->Unit, content:@Composable ColumnScope.()->Unit) {
+internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Composable () -> Unit)? = null, content:@Composable ColumnScope.()->Unit) {
     val c=LocalVetroColors.current
-    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+    val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    LaunchedEffect(visible.isIdle, visible.targetState) {
+        if (visible.isIdle && !visible.targetState) close()
+    }
+    Dialog(onDismissRequest={ visible.targetState = false },properties=DialogProperties(usePlatformDefaultWidth=false)) {
         Box(Modifier.fillMaxSize().padding(10.dp),contentAlignment=Alignment.Center) {
+            androidx.compose.animation.AnimatedVisibility(
+                visibleState = visible,
+                enter = slideInVertically(MotionTokens.sheetPresent()) { it },
+                exit = slideOutVertically(MotionTokens.sheetDismissForced()) { it },
+            ) {
             Column(Modifier.widthIn(max=560.dp).fillMaxWidth().heightIn(max=720.dp)
                 .clip(RoundedCornerShape(34.dp)).ember()
                 .verticalScroll(rememberScrollState()).padding(20.dp),
                 verticalArrangement=Arrangement.spacedBy(14.dp)) {
                 Row(verticalAlignment=Alignment.CenterVertically) {
-                    Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
-                    Orb(Icons.Outlined.Close,"Закрыть",size=44,onClick=close)
+                    if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
+                    else Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
+                    Orb(MindIcons.Close,"Закрыть",size=44,onClick={ visible.targetState = false })
                 }
                 content()
             }
+            }
+        }
+    }
+}
+
+/** Drop-in replacement for Material's AlertDialog: same glass sheet, pill buttons, Collection motion. */
+@Composable
+internal fun VetroAlertDialog(
+    onDismissRequest: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    title: (@Composable () -> Unit)? = null,
+    text: (@Composable () -> Unit)? = null,
+    @Suppress("UNUSED_PARAMETER") containerColor: androidx.compose.ui.graphics.Color = androidx.compose.ui.graphics.Color.Unspecified,
+) {
+    CollectionSheet("", onDismissRequest, titleContent = {
+        androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(color = LocalVetroColors.current.textPrimary)) {
+            title?.invoke()
+        }
+    }) {
+        androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(color = LocalVetroColors.current.textSecondary)) {
+            text?.invoke()
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            verticalAlignment = Alignment.CenterVertically) {
+            dismissButton?.invoke()
+            confirmButton()
         }
     }
 }
@@ -70,12 +114,12 @@ internal fun ToolChoices(select:(ToolKind)->Unit) {
                         ToolKind.Bash->"Команды в изолированном Linux"
                     },color=c.textSecondary,fontSize=13.sp,lineHeight=18.sp)
                 }
-                Icon(Icons.Outlined.ChevronRight,null,tint=c.textMuted)
+                Icon(MindIcons.Right,null,tint=c.textMuted)
             }
         }
     }
     if(events.isNotEmpty()){
-        TextButton(onClick={history=!history}) {
+        MotionTextButton(onClick={history=!history}) {
             Text(if(history)"Скрыть журнал" else "Журнал сеанса · ${events.size}",color=c.accentText)
         }
         if(history) events.forEach {event ->
@@ -118,7 +162,7 @@ internal fun ToolSheet(kind:ToolKind, initial:String, generate:(suspend (String)
             }
             Text(if(manual)kind.hint else "Локальная модель подготовит аргументы по задаче. Проверьте их перед запуском.",
                 color=c.textSecondary,fontSize=14.sp,lineHeight=20.sp)
-            TextField(code,{code=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),
+            ai.vetro.ui.components.SpringyOutlinedField(code,{code=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),
                 shape=RoundedCornerShape(20.dp),minLines=if(manual && kind in listOf(ToolKind.Python,ToolKind.Bash))5 else 2,
                 maxLines=9,placeholder={ Text(if(!manual)"Опишите задачу" else when(kind){
                     ToolKind.Python -> "print(2 + 2)"
@@ -127,16 +171,16 @@ internal fun ToolSheet(kind:ToolKind, initial:String, generate:(suspend (String)
                     else -> "Что найти?"
                 }) })
             if(manual && kind==ToolKind.Browser) {
-                TextField(selectors,{selectors=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),maxLines=3,
+                ai.vetro.ui.components.SpringyOutlinedField(selectors,{selectors=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),maxLines=3,
                     label={Text("Селекторы для кликов")},placeholder={Text("До трёх, по одному на строку")})
             }
             if(manual && kind in listOf(ToolKind.Python,ToolKind.Bash,ToolKind.Index)){
-                TextButton(enabled=!busy,onClick={
+                MotionTextButton(enabled=!busy,onClick={
                     runCatching {input=if(input!=null)null else pickToolInput()}.onFailure {message=it.message?:"Не удалось прочитать файл"}
                 }) {Text(input?.let {"Убрать · "+it.name}?:"Выбрать файл до 256 КБ",color=c.accentText)}
             }
             if(attempts.isNotEmpty() && attempts!=message) Text(attempts,color=c.textSecondary,fontSize=13.sp)
-            if(!busy) Button(enabled=code.isNotBlank() && (!manual || kind!=ToolKind.Index || input!=null),
+            if(!busy) MotionButton(enabled=code.isNotBlank() && (!manual || kind!=ToolKind.Index || input!=null),
                 modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),onClick={
                 start {
                     if(!manual && generate!=null){
@@ -168,22 +212,22 @@ internal fun ToolSheet(kind:ToolKind, initial:String, generate:(suspend (String)
                         Image(bmp,name,Modifier.fillMaxWidth().heightIn(max=310.dp).clip(RoundedCornerShape(20.dp)))
                     }
                 }
-                TextButton(onClick={
+                MotionTextButton(onClick={
                     runCatching {if(exportResult(name,data))message="Файл сохранён"}
                         .onFailure {message="Выберите новое имя для файла"}
                 }) { Text("Сохранить · $name",color=c.accentText) }
             }
             Text("В чат можно добавить только текст. Для отправки модели вставьте результат в черновик.",fontSize=13.sp,color=c.textSecondary)
             FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                Button(enabled=!busy,onClick={start{save(summary);close()}}){Text("Добавить в чат")}
-                TextButton(onClick={insert(summary.take(12000));close()}){Text("В черновик",color=c.accentText)}
-                TextButton(onClick={result=null;message=""}){Text("К вводу",color=c.textSecondary)}
+                MotionButton(enabled=!busy,onClick={start{save(summary);close()}}){Text("Добавить в чат")}
+                MotionTextButton(onClick={insert(summary.take(12000));close()}){Text("В черновик",color=c.accentText)}
+                MotionTextButton(onClick={result=null;message=""}){Text("К вводу",color=c.textSecondary)}
             }
         }
         if(message.isNotBlank()) ProviderStatusLine(message)
         if(busy) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
-            TextButton(onClick={job?.cancel()}){Text("Остановить",color=c.onDanger)}
+            MotionTextButton(onClick={job?.cancel()}){Text("Остановить",color=c.onDanger)}
         }
     }
 }

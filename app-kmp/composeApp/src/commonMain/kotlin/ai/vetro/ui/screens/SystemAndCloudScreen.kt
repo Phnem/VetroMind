@@ -1,5 +1,6 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.components.*
 import ai.vetro.model.*
 import ai.vetro.ui.theme.LocalVetroColors
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.sp
  */
 @Composable
 fun SystemAndCloudScreen(
+    cloudOnly: Boolean,
     hardware: HardwareSnapshot?,
     backends: List<BackendStatus>,
     runningModels: List<RunningModelInfo>,
@@ -43,24 +45,28 @@ fun SystemAndCloudScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal=16.dp),
-        contentPadding=PaddingValues(vertical=20.dp),
+        contentPadding=PaddingValues(top=20.dp, bottom=104.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp),
     ) {
         item {
-            ScreenTitle("Система")
+            ScreenTitle(if (cloudOnly) "Cloud GPU" else "Система")
         }
 
-        item { cloudPanel() }
+        if (cloudOnly) {
+            item { cloudPanel() }
+            return@LazyColumn
+        }
 
         // Телеметрия оборудования
         item {
             if (hardware == null) {
                 Text("Опрос оборудования...", color = colors.textMuted)
             } else {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
+                BoxWithConstraints(Modifier.fillMaxWidth()) {
+                    val narrow = maxWidth < 640.dp
+                    FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (narrow) 1 else 3,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MetricSurfaceCard(
                         modifier = Modifier.weight(1f),
                         title = "Процессор (CPU)",
@@ -91,6 +97,7 @@ fun SystemAndCloudScreen(
                             progress = vramPct.coerceIn(0f, 1f),
                         )
                     }
+                    }
                 }
             }
         }
@@ -104,7 +111,7 @@ fun SystemAndCloudScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
+                    .clip(RoundedCornerShape(20.dp))
                     .background(colors.card)
                     .padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -115,7 +122,7 @@ fun SystemAndCloudScreen(
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(colors.control)
                                 .padding(12.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -149,14 +156,14 @@ fun SystemAndCloudScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
+                                .clip(RoundedCornerShape(20.dp))
                                 .background(colors.control)
                                 .padding(10.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text("${rm.modelName} · ${rm.backend} · порт ${rm.port} · ngl=${rm.gpuLayers} · ctx=${rm.contextLength}", modifier = Modifier.weight(1f), color = colors.textPrimary, fontSize = 12.sp)
-                            TextButton(
+                            MotionTextButton(
                                 enabled = queue?.jobs?.none { it.modelId == rm.modelId } != false,
                                 onClick = { onStopLocalModel(rm.modelId) },
                             ) {
@@ -180,9 +187,11 @@ private fun MetricSurfaceCard(
     progress: Float,
 ) {
     val colors = LocalVetroColors.current
+    val shown = androidx.compose.animation.core.animateFloatAsState(
+        progress, ai.vetro.ui.motion.MotionTokens.springObject(), label = "telemetry")
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(20.dp))
             .background(colors.card)
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -190,7 +199,7 @@ private fun MetricSurfaceCard(
         Text(title, color = colors.textSecondary, fontSize = 12.sp)
         Text(primary, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
         LinearProgressIndicator(
-            progress = { progress },
+            progress = { shown.value },
             modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(999.dp)),
             color = colors.accentDecorative,
             trackColor = colors.control,

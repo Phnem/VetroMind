@@ -128,6 +128,11 @@ pub fn lazy_install_component(engines_dir: &Path, component: &str) -> Result<Str
     }
 
     if pkg == "faster-whisper" {
+        let mut fetch = Command::new(&py);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut fetch, 0x08000000);
+        let result = fetch.args(["-c", "from faster_whisper.utils import download_model; download_model('small')"]).output()?;
+        ensure!(result.status.success(), "Не удалось скачать веса Whisper small: {}", String::from_utf8_lossy(&result.stderr));
         std::fs::write(vdir.join(".whisper-ready"), "1")?;
     } else {
         std::fs::write(vdir.join(".piper-ready"), "1")?;
@@ -184,7 +189,7 @@ pub fn transcribe_wav_b64(
 import sys
 from faster_whisper import WhisperModel
 wav_path, lang = sys.argv[1], sys.argv[2]
-model = WhisperModel("small", device="auto", compute_type="int8")
+model = WhisperModel("small", device="cpu", compute_type="int8")
 segs, info = model.transcribe(wav_path, language=None if lang == "auto" else lang)
 print(" ".join(s.text.strip() for s in segs))
 "#;

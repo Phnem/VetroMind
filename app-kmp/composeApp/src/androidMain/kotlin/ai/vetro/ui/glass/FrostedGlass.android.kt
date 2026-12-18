@@ -60,7 +60,7 @@ private fun materialFor(kind: GlassSurfaceKind, isDark: Boolean): AndroidFrosted
     GlassSurfaceKind.Dock -> if (isDark) {
         AndroidFrostedMaterial(
             blur = 20.dp, saturation = 1.20f, contrast = 1.06f,
-            tint = Color(0xFF141414).copy(alpha = 0.50f),
+            tint = Color(0xFF141414).copy(alpha = 0.48f),
             noiseAlpha = 0.020f,
             rim = Color.White.copy(alpha = 0.14f),
             highlight = Highlight(width = 0.75.dp, alpha = 0.55f),
@@ -70,7 +70,7 @@ private fun materialFor(kind: GlassSurfaceKind, isDark: Boolean): AndroidFrosted
     } else {
         AndroidFrostedMaterial(
             blur = 20.dp, saturation = 1.18f, contrast = 1.05f,
-            tint = Color.White.copy(alpha = 0.56f),
+            tint = Color.White.copy(alpha = 0.54f),
             noiseAlpha = 0.014f,
             rim = Color.White.copy(alpha = 0.90f),
             highlight = Highlight(width = 0.75.dp, alpha = 0.75f),
@@ -82,7 +82,7 @@ private fun materialFor(kind: GlassSurfaceKind, isDark: Boolean): AndroidFrosted
     GlassSurfaceKind.Notification -> if (isDark) {
         AndroidFrostedMaterial(
             blur = 24.dp, saturation = 1.18f, contrast = 1.05f,
-            tint = Color(0xFF121212).copy(alpha = 0.64f),
+            tint = Color(0xFF121212).copy(alpha = 0.62f),
             noiseAlpha = 0.022f,
             rim = Color.White.copy(alpha = 0.16f),
             highlight = Highlight(width = 0.75.dp, alpha = 0.50f),
@@ -92,7 +92,7 @@ private fun materialFor(kind: GlassSurfaceKind, isDark: Boolean): AndroidFrosted
     } else {
         AndroidFrostedMaterial(
             blur = 24.dp, saturation = 1.16f, contrast = 1.04f,
-            tint = Color.White.copy(alpha = 0.68f),
+            tint = Color.White.copy(alpha = 0.66f),
             noiseAlpha = 0.016f,
             rim = Color.White.copy(alpha = 0.85f),
             highlight = Highlight(width = 0.75.dp, alpha = 0.70f),

@@ -1,5 +1,6 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.isInferenceHostSupported
 import ai.vetro.model.HardwareSnapshot
@@ -14,7 +15,16 @@ import ai.vetro.ui.i18n.EnStrings
 import ai.vetro.ui.i18n.RuStrings
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
-import ai.vetro.validHostAddress
+import ai.vetro.hostOrigin
+import ai.vetro.hostFailureHint
+import ai.vetro.ui.components.heroFont
+import androidx.compose.animation.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -36,10 +46,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Computer
-import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -93,7 +99,11 @@ fun VetroOnboardingFlow(
 
     AnimatedContent(
         targetState = step,
-        transitionSpec = { fadeIn(MotionTokens.easeEnter(200)) togetherWith fadeOut(MotionTokens.easeExit(140)) },
+        transitionSpec = {
+            val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+            slideInHorizontally(MotionTokens.springObject()) { it * direction } togetherWith
+                slideOutHorizontally(MotionTokens.springSurface()) { -it * direction }
+        },
         label = "onboardingStep",
     ) { currentStep ->
         when (currentStep) {
@@ -139,7 +149,7 @@ private fun OnboardingTopGlowBackdrop(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val bgColor by animateColorAsState(
-        targetValue = if (isDark) Color(0xFF0B0C0E) else Color(0xFFFFFFFF),
+        targetValue = if (isDark) Color(0xFF0F0F10) else Color(0xFFFFFFFF),
         animationSpec = MotionTokens.tweenEmphasized(),
         label = "onboardBg",
     )
@@ -238,7 +248,7 @@ private fun OnboardingHeaderBar(
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.ChevronLeft, contentDescription = "Back", tint = textMain, modifier = Modifier.size(22.dp))
+                    Icon(MindIcons.Left, contentDescription = "Back", tint = textMain, modifier = Modifier.size(22.dp))
                 }
             } else {
                 Spacer(Modifier.size(38.dp))
@@ -366,7 +376,7 @@ private fun OnboardingSwipeFooter(
                     .vetroClickable(shape = CircleShape, pressedScale = 0.88f, onClick = onPrev),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ChevronLeft, null, tint = hintColor, modifier = Modifier.size(18.dp))
+                Icon(MindIcons.Left, null, tint = hintColor, modifier = Modifier.size(18.dp))
             }
             Text(
                 text = swipeHint,
@@ -380,7 +390,7 @@ private fun OnboardingSwipeFooter(
                     .vetroClickable(shape = CircleShape, pressedScale = 0.88f, onClick = onNext),
                 contentAlignment = Alignment.Center,
             ) {
-                Icon(Icons.Rounded.ChevronRight, null, tint = hintColor, modifier = Modifier.size(18.dp))
+                Icon(MindIcons.Right, null, tint = hintColor, modifier = Modifier.size(18.dp))
             }
         }
 
@@ -665,52 +675,45 @@ private fun ConnectHeroStep(
     var pairingBusy by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
 
-    val ground = if (isDark) Color(0xFF0B0C0E) else Color(0xFFFFFFFF)
+    val ground = if (isDark) Color(0xFF0F0F10) else Color(0xFFFFFFFF)
     val textMain = if (isDark) Color(0xFFF3F3F5) else Color(0xFF141416)
     val textMuted = if (isDark) Color.White.copy(alpha = 0.50f) else Color.Black.copy(alpha = 0.48f)
-    val fieldBg = if (isDark) Color(0xFF18191D) else Color(0xFFF3F4F6)
+    val fieldBg = if (isDark) Color(0xFF202021) else Color(0xFFF3F4F6)
     val fieldRim = if (isDark) Color.White.copy(alpha = 0.14f) else Color.Black.copy(alpha = 0.10f)
     val primaryFill = if (isDark) Color.White else Color(0xFF141416)
     val primaryText = if (isDark) Color(0xFF111214) else Color.White
-    val secondaryFill = if (isDark) Color(0xFF18191D) else Color(0xFFF3F4F6)
+    val secondaryFill = if (isDark) Color(0xFF1A1A1B) else Color(0xFFF3F4F6)
 
-    fun handleScannedQr(raw: String) {
+    fun connect(raw: String, scanned: Boolean) {
+        if (pairingBusy) return
         showQrScanner = false
         val parsed = parsePairingInput(raw)
-        if (parsed == null) {
-            statusError = strings.qrInvalidCode
+        val origin = parsed?.lanUrl ?: if (scanned) null else hostOrigin(raw)
+        if (origin == null) {
+            statusError = if (scanned) strings.qrInvalidCode else strings.invalidAddressError
             return
         }
-        hostUrlInput = parsed.lanUrl
-        statusError = null
-
-        if (parsed.oneTimeToken.isBlank()) {
-            onConnectRemoteClient(parsed.lanUrl)
-            return
-        }
-
+        hostUrlInput = if (raw.trim().equals("usb", true)) "usb" else origin
         pairingBusy = true
+        statusError = null
         scope.launch {
-            val tempClient = VetroHostClient(parsed.lanUrl)
-            val result = runCatching {
-                tempClient.completePairing(
-                    oneTimeToken = parsed.oneTimeToken,
-                    appName = AppMeta.NAME,
-                    deviceName = deviceDisplayName(),
-                    publicKeyB64 = generateClientPublicKeyB64(),
-                )
-            }
-            tempClient.close()
-            pairingBusy = false
-            result.onSuccess {
-                onConnectRemoteClient(parsed.lanUrl)
-            }.onFailure { err ->
-                val hint = if (language == "en") {
-                    "Check that LAN access is enabled on your PC and Windows Firewall allows port 11435."
-                } else {
-                    "Проверьте, что на ПК включён LAN-доступ и брандмауэр Windows разрешает порт 11435."
+            val probe = VetroHostClient(origin)
+            try {
+                probe.health()
+                probe.getSettings()
+                if (parsed != null && parsed.oneTimeToken.isNotBlank()) {
+                    probe.completePairing(parsed.oneTimeToken, AppMeta.NAME, deviceDisplayName(), generateClientPublicKeyB64())
                 }
-                statusError = "${strings.pairingFailed}: ${err.message ?: parsed.lanUrl}\n$hint"
+                onConnectRemoteClient(origin)
+            } catch (cancel: kotlinx.coroutines.CancellationException) {
+                throw cancel
+            } catch (err: Exception) {
+                statusError = if (parsed?.oneTimeToken?.isNotBlank() == true && err is IllegalStateException)
+                    strings.pairingFailed + " · " + (if (language == "en") "Refresh the QR code." else "Обновите QR-код на ПК.")
+                else hostFailureHint(origin, language, err)
+            } finally {
+                probe.close()
+                pairingBusy = false
             }
         }
     }
@@ -764,21 +767,14 @@ private fun ConnectHeroStep(
                             secondaryFill = secondaryFill,
                             hairline = hairline,
                             onStartHost = { onSelectInferenceHost(autoStart) },
-                            onConnectManual = {
-                                val clean = hostUrlInput.trim().trimEnd('/')
-                                if (validHostAddress(clean)) {
-                                    statusError = null
-                                    onConnectRemoteClient(clean)
-                                } else {
-                                    statusError = strings.invalidAddressError
-                                }
-                            },
+                            onConnectManual = { connect(hostUrlInput, false) },
+                            onConnectUsb = { connect("usb", false) },
                             onOpenQr = { showQrScanner = true },
                         )
                     }
                 }
             } else {
-                // Mobile / Portrait layout: EXACT match to Mockup #2!
+                val artHeight = (maxHeight * .596f).coerceIn(300.dp, 760.dp)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -788,7 +784,7 @@ private fun ConnectHeroStep(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(390.dp)
+                            .height(artHeight)
                             .clip(heroShape)
                             .background(Color(0xFF124AA3)),
                     ) {
@@ -800,7 +796,7 @@ private fun ConnectHeroStep(
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .imePadding()
-                            .padding(horizontal = 24.dp, vertical = 26.dp),
+                            .padding(horizontal = 28.dp, vertical = 24.dp),
                         language = language,
                         isDark = isDark,
                         canBeHost = canBeHost,
@@ -822,15 +818,8 @@ private fun ConnectHeroStep(
                         secondaryFill = secondaryFill,
                         hairline = hairline,
                         onStartHost = { onSelectInferenceHost(autoStart) },
-                        onConnectManual = {
-                            val clean = hostUrlInput.trim().trimEnd('/')
-                            if (validHostAddress(clean)) {
-                                statusError = null
-                                onConnectRemoteClient(clean)
-                            } else {
-                                statusError = strings.invalidAddressError
-                            }
-                        },
+                        onConnectManual = { connect(hostUrlInput, false) },
+                            onConnectUsb = { connect("usb", false) },
                         onOpenQr = { showQrScanner = true },
                     )
                 }
@@ -839,7 +828,7 @@ private fun ConnectHeroStep(
 
         if (showQrScanner) {
             QrScannerOverlay(
-                onScanned = ::handleScannedQr,
+                onScanned = { connect(it, true) },
                 onDismiss = { showQrScanner = false },
             )
         }
@@ -852,65 +841,54 @@ private fun BoxScope.HeroArtworkLayer(
     language: String,
     onBack: () -> Unit,
 ) {
-    if (heroBitmap != null) {
-        Image(
-            bitmap = heroBitmap,
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            alignment = Alignment.BottomCenter,
-            modifier = Modifier.fillMaxSize(),
-        )
-    }
-    // Subtle top cobalt gradient so headline & subtitle always sit over crisp solid cobalt blue
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    0f to Color(0xCC0E4399),
-                    0.42f to Color(0x880E4399),
-                    0.66f to Color.Transparent,
-                )
-            )
-    )
-
-    Column(
-        modifier = Modifier
-            .align(Alignment.TopStart)
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(Color.White.copy(alpha = 0.16f), CircleShape)
-                .vetroClickable(shape = CircleShape, pressedScale = 0.90f, onClick = onBack),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(Icons.Rounded.ChevronLeft, contentDescription = "Back", tint = Color.White, modifier = Modifier.size(22.dp))
+    val cobalt = Color(0xFF19499A)
+    BoxWithConstraints(Modifier.fillMaxSize().background(cobalt)) {
+        val compact = maxHeight < 425.dp
+        val headline = if (compact) 33 else if (maxWidth < 380.dp) 42 else 47
+        val left = if (compact) 24.dp else 30.dp
+        val top = if (compact) 56.dp else (maxHeight * .23f).coerceIn(94.dp, 168.dp)
+        val art = Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(if (compact) .61f else .57f)
+        if (heroBitmap != null) {
+            Image(bitmap = heroBitmap, contentDescription = null, contentScale = ContentScale.Crop,
+                alignment = Alignment.BottomCenter, modifier = art)
+            Box(art.background(Brush.verticalGradient(0f to cobalt, .235f to cobalt, .43f to Color.Transparent)))
         }
-
-        Text(
-            text = "VETRO MIND.\nLOCAL AI.\nPOWERED BY PC.",
-            color = Color.White,
-            fontSize = 30.sp,
-            lineHeight = 32.sp,
-            fontWeight = FontWeight.Black,
-            letterSpacing = (-0.8).sp,
-        )
-        Text(
-            text = if (language == "en") {
-                "Run open-source models on your PC, controlled directly from your phone. Seamless, private, instant."
-            } else {
-                "Запускайте открытые модели на ПК и управляйте ими со смартфона. Приватно и мгновенно."
-            },
-            color = Color.White.copy(alpha = 0.88f),
-            fontSize = 12.sp,
-            lineHeight = 16.sp,
-            modifier = Modifier.widthIn(max = 265.dp),
-        )
+        // Separate sky and illustration so the type remains live at any screen ratio.
+        Canvas(Modifier.fillMaxSize()) {
+            fun cloud(x: Float, y: Float, width: Float) {
+                val w = size.width * width
+                val base = Offset(size.width * x, size.height * y)
+                fun puff(cx: Float, r: Float) {
+                    drawArc(Color.White, 180f, 180f, true,
+                        base + Offset((cx-r)*w, -r*w), androidx.compose.ui.geometry.Size(2*r*w, 2*r*w))
+                }
+                puff(.18f, .18f)
+                puff(.47f, .32f)
+                puff(.8f, .2f)
+                drawRect(Color(0xFFD4EDF5), base - Offset(0f,w*.03f), androidx.compose.ui.geometry.Size(w,w*.03f))
+            }
+            if (!compact) {
+                cloud(-.08f,.21f,.26f)
+                cloud(.415f,.165f,.18f)
+                cloud(.69f,.28f,.38f)
+            }
+            cloud(.845f,.415f,.25f)
+        }
+        Column(Modifier.padding(start = left, end = 12.dp, top = top).widthIn(max = 340.dp)) {
+            Text("VETRO MIND.\nLOCAL AI.\nPOWERED BY PC.", color = Color.White, fontFamily = heroFont(),
+                fontSize = headline.sp, lineHeight = (headline * .98f).sp, letterSpacing = .1.sp)
+            if (!compact) Text(
+                if (language == "en") "Run open-source models on your PC. Control them from your phone."
+                else "Запускайте модели на компьютере и управляйте ими с телефона.",
+                color = Color.White.copy(.94f), fontSize = 12.sp, lineHeight = 15.sp,
+                modifier = Modifier.padding(top = 5.dp).widthIn(max = 242.dp))
+        }
+        Box(Modifier.statusBarsPadding().padding(start = 12.dp, top = 2.dp).size(44.dp)
+            .vetroClickable(shape = CircleShape, pressColor = Color.White.copy(.15f), onClick = onBack),
+            contentAlignment = Alignment.Center) {
+            Icon(MindIcons.Left, if (language=="en") "Back" else "Назад",
+                tint = Color.White, modifier = Modifier.size(23.dp))
+        }
     }
 }
 
@@ -939,6 +917,7 @@ private fun ConnectControlsBlock(
     hairline: androidx.compose.ui.unit.Dp,
     onStartHost: () -> Unit,
     onConnectManual: () -> Unit,
+    onConnectUsb: () -> Unit,
     onOpenQr: () -> Unit,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
@@ -1036,7 +1015,7 @@ private fun ConnectControlsBlock(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(Icons.Rounded.Computer, null, tint = textMuted, modifier = Modifier.size(16.dp))
+                Icon(MindIcons.Host, null, tint = textMuted, modifier = Modifier.size(16.dp))
                 Text(
                     text = if (language == "en") "Inference Host Address" else "Адрес Inference Host",
                     color = textMuted,
@@ -1045,34 +1024,52 @@ private fun ConnectControlsBlock(
                 )
             }
 
-            // Sleek capsule text input
+            val focus = LocalFocusManager.current
+            var focused by remember { mutableStateOf(false) }
+            val outline by animateColorAsState(if (focused) textMain.copy(.72f) else fieldRim,
+                MotionTokens.springSurface(), label = "hostOutline")
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .clip(CircleShape)
                     .background(fieldBg, CircleShape)
-                    .border(hairline, fieldRim, CircleShape)
+                    .border(hairline, outline, CircleShape)
                     .padding(horizontal = 20.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (hostUrlInput.isEmpty()) {
                     Text(
-                        text = if (language == "en") "Host URL (http://192.168.1.x:11435)" else "URL хоста",
+                        text = if (language == "en") "Host URL (http://192.168.1.x:11435)" else if (focused) "IP, URL или usb" else "URL хоста",
                         color = textMuted,
                         fontSize = 15.sp,
                     )
                 }
-                BasicTextField(
+                ai.vetro.ui.components.SpringyBasicTextField(
                     value = hostUrlInput,
                     onValueChange = onHostUrlChange,
+                    enabled = !pairingBusy,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); onConnectManual() }),
                     singleLine = true,
                     textStyle = TextStyle(color = textMain, fontSize = 15.sp),
                     cursorBrush = SolidColor(textMain),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { focused = it.isFocused },
                 )
             }
 
+            AnimatedVisibility(statusError != null, enter = expandVertically(MotionTokens.springSurface()) + fadeIn(),
+                exit = shrinkVertically(MotionTokens.springExit()) + fadeOut()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(statusError.orEmpty(), color = if (isDark) Color(0xFFFFBCAB) else Color(0xFF9E3120),
+                        fontSize = 13.sp, lineHeight = 18.sp)
+                    if (!canBeHost && !hostUrlInput.equals("usb", true)) {
+                        ai.vetro.ui.motion.MotionTextButton(onClick = onConnectUsb) {
+                            Text(if (language == "en") "Try USB" else "Подключиться по USB", color = textMain)
+                        }
+                    }
+                }
+            }
             // High-contrast Primary Pill CTA ("Подключиться")
             Box(
                 modifier = Modifier
@@ -1084,7 +1081,7 @@ private fun ConnectControlsBlock(
                         shape = CircleShape,
                         pressedScale = 0.97f,
                         enabled = !pairingBusy,
-                        onClick = onConnectManual,
+                        onClick = { focus.clearFocus(); onConnectManual() },
                     ),
                 contentAlignment = Alignment.Center,
             ) {
@@ -1092,7 +1089,7 @@ private fun ConnectControlsBlock(
                     CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = primaryText)
                 } else {
                     Text(
-                        text = strings.connect,
+                        text = if (language == "en") "Connect" else "Подключиться",
                         color = primaryText,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.SemiBold,
@@ -1100,16 +1097,12 @@ private fun ConnectControlsBlock(
                 }
             }
 
-            // Centered "ИЛИ" / "OR" divider
-            Text(
-                text = if (language == "en") "OR" else "ИЛИ",
-                color = textMuted,
-                fontSize = 11.sp,
-                fontWeight = FontWeight.Medium,
-                letterSpacing = 1.sp,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-            )
+            Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.weight(1f).height(hairline).background(fieldRim))
+                Text(if (language == "en") "or" else "или", color = textMuted, fontSize = 12.sp)
+                Box(Modifier.weight(1f).height(hairline).background(fieldRim))
+            }
 
             // Sleek dark/tinted capsule Scan QR button
             Box(
@@ -1133,7 +1126,7 @@ private fun ConnectControlsBlock(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(Icons.Rounded.QrCodeScanner, null, tint = textMain, modifier = Modifier.size(19.dp))
+                    Icon(MindIcons.Scan, null, tint = textMain, modifier = Modifier.size(19.dp))
                     Text(
                         text = strings.scanQrAction,
                         color = textMain,
@@ -1143,14 +1136,7 @@ private fun ConnectControlsBlock(
                 }
             }
 
-            if (statusError != null) {
-                Text(
-                    text = statusError,
-                    color = Color(0xFFF87171),
-                    fontSize = 12.sp,
-                    lineHeight = 17.sp,
-                )
-            }
+
         }
     }
 }

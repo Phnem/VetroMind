@@ -114,7 +114,7 @@ pub fn default_update_statuses(
             id: "vetro-mind-app".into(),
             kind: UpdateComponentKind::App,
             display_name: "Vetro Mind (App & Daemon)".into(),
-            current_version: "0.2-Alpha".into(),
+            current_version: "0.3-Alpha".into(),
             policy: "auto_with_rollback".into(),
             state: UnifiedUpdateState::UpToDate { checked_at_ms: now },
         },

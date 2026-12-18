@@ -17,3 +17,8 @@ actual fun rememberOnboardingHeroBitmap(): ImageBitmap? {
         }.getOrNull()
     }
 }
+
+@Composable
+internal actual fun heroFont() = androidx.compose.ui.text.font.FontFamily(
+    androidx.compose.ui.text.font.Font(R.font.bebas_neue)
+)

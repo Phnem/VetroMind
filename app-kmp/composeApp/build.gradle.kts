@@ -71,8 +71,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "0.2-Alpha"
+        versionCode = 3
+        versionName = "0.3-Alpha"
     }
 
     compileOptions {
@@ -118,17 +118,17 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("desktopHost"))
             modules("jdk.unsupported", "jdk.crypto.ec", "java.net.http")
             packageName = "Vetro Mind"
-            packageVersion = "1.0.2"
+            packageVersion = "1.0.3"
             vendor = "Vetro"
             description = "Vetro Mind — Local & Hybrid AI Workspace"
             windows {
-                perUserInstall = true
+                perUserInstall = false
                 dirChooser = true
                 menu = true
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.2.0"
+                msiPackageVersion = "0.3.0"
             }
             linux {
                 packageName = "vetro-mind"
@@ -137,7 +137,7 @@ compose.desktop {
             }
             macOS {
                 bundleID = "ai.vetro.mind"
-                dmgPackageVersion = "1.0.2"
+                dmgPackageVersion = "1.0.3"
             }
         }
     }

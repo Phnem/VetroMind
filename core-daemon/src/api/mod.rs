@@ -150,8 +150,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Chats & OpenAI-Compatible Streaming Inference API (also used by Vetro Collection)
         .route("/api/v1/jobs", get(list_jobs))
         .route("/api/v1/jobs/{id}", delete(cancel_job))
+        .route("/api/v1/search", get(search_everything))
+        .route("/api/v1/media/pull", post(media_pull))
+        .route("/api/v1/media/relay", post(media_relay_ticket))
+        .route("/api/v1/media/{id}", get(media_get).put(media_put))
         .route("/api/v1/chats", get(list_chats).post(create_chat))
-        .route("/api/v1/chats/{id}", delete(delete_chat))
+        .route("/api/v1/chats/{id}", delete(delete_chat).patch(edit_chat))
         .route(
             "/api/v1/chats/{id}/messages",
             get(list_chat_messages).post(append_chat_message),
@@ -230,7 +234,7 @@ async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         "app": "Vetro Mind",
         "service": "vetro-hostd",
         "pid": std::process::id(),
-        "version": "0.2-Alpha",
+        "version": "0.3-Alpha",
         "running_models": running,
     }))
 }
@@ -744,6 +748,144 @@ async fn cancel_download(
     Json(serde_json::json!({ "cancelled": found }))
 }
 
+
+// ---- Global search & chat attachments ----
+
+#[derive(Deserialize)]
+struct SearchQuery {
+    q: String,
+}
+
+async fn search_everything(State(st): State<Arc<AppState>>, Query(query): Query<SearchQuery>) -> Response {
+    let st = st.clone();
+    match tokio::task::spawn_blocking(move || st.db.search(&query.q, 40)).await {
+        Ok(Ok(hits)) => Json(hits).into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct MediaPullBody {
+    id: String,
+    name: String,
+    #[serde(default)]
+    mime: Option<String>,
+    /// Candidate addresses in the order they should be tried: the phone's LAN URLs, then the relay.
+    urls: Vec<String>,
+    /// One-time secret the phone expects in `X-Vetro-Token`.
+    #[serde(default)]
+    token: Option<String>,
+}
+
+async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullBody>) -> Response {
+    if !crate::media::valid_id(&body.id) || body.urls.is_empty() || body.urls.len() > 8 {
+        return err_resp(StatusCode::BAD_REQUEST, "Проверьте идентификатор и адреса вложения");
+    }
+    let settings = st.db.load_settings().unwrap_or_default();
+    let relay = (settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty())
+        .then(|| settings.cloud_relay_url.clone());
+    let client = match Client::builder()
+        .connect_timeout(std::time::Duration::from_secs(4))
+        .timeout(std::time::Duration::from_secs(600))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mut failures = Vec::new();
+    for raw in &body.urls {
+        let Ok(url) = reqwest::Url::parse(raw) else {
+            failures.push(format!("{raw}: неверный адрес"));
+            continue;
+        };
+        if !crate::media::allowed_pull_url(&url, relay.as_deref()) {
+            failures.push("адрес вне локальной сети и не относится к relay".to_string());
+            continue;
+        }
+        let via = if url.scheme() == "https" { "relay" } else { "lan" };
+        let mut request = client.get(url.clone());
+        if let Some(token) = &body.token {
+            request = request.header("X-Vetro-Token", token);
+        }
+        let response = match request.send().await {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                failures.push(format!("{}: HTTP {}", url.host_str().unwrap_or("?"), r.status()));
+                continue;
+            }
+            Err(e) => {
+                failures.push(format!("{}: {}", url.host_str().unwrap_or("?"), e));
+                continue;
+            }
+        };
+        if response.content_length().is_some_and(|n| n > crate::media::MAX_BYTES) {
+            return err_resp(StatusCode::PAYLOAD_TOO_LARGE, "Вложение больше 100 МБ");
+        }
+        return match crate::media::store_stream(
+            &body.id,
+            &body.name,
+            body.mime.as_deref(),
+            via,
+            response.bytes_stream(),
+        )
+        .await
+        {
+            Ok(meta) => Json(meta).into_response(),
+            Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+        };
+    }
+    err_resp(StatusCode::BAD_GATEWAY, format!("Не удалось забрать файл: {}", failures.join("; ")))
+}
+
+/// A paired client has no access to the host keychain, so the host hands out the relay address and
+/// secret for one upload when the direct path to the phone failed.
+async fn media_relay_ticket(State(st): State<Arc<AppState>>) -> Response {
+    let settings = st.db.load_settings().unwrap_or_default();
+    let token = st.secrets.get("relay_auth_token").filter(|t| !t.is_empty());
+    match (settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty(), token) {
+        (true, Some(token)) => Json(serde_json::json!({
+            "upload_url": format!("{}/media", settings.cloud_relay_url.trim_end_matches('/')),
+            "token": token,
+            "max_bytes": crate::media::MAX_BYTES,
+        }))
+        .into_response(),
+        _ => err_resp(StatusCode::NOT_FOUND, "Облачный relay не настроен на хосте"),
+    }
+}
+
+#[derive(Deserialize)]
+struct MediaPutQuery {
+    #[serde(default)]
+    name: Option<String>,
+    #[serde(default)]
+    mime: Option<String>,
+}
+
+async fn media_put(Path(id): Path<String>, Query(query): Query<MediaPutQuery>, body: Body) -> Response {
+    if !crate::media::valid_id(&id) {
+        return err_resp(StatusCode::BAD_REQUEST, "Некорректный идентификатор вложения");
+    }
+    let name = query.name.unwrap_or_else(|| "file".into());
+    match crate::media::store_stream(&id, &name, query.mime.as_deref(), "direct", body.into_data_stream()).await {
+        Ok(meta) => Json(meta).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn media_get(Path(id): Path<String>) -> Response {
+    match crate::media::read_bytes(&id).await {
+        Ok((meta, bytes)) => Response::builder()
+            .header(header::CONTENT_TYPE, meta.mime)
+            .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+            .header(header::CONTENT_DISPOSITION, "attachment")
+            .body(Body::from(bytes))
+            .unwrap(),
+        Err(_) => err_resp(StatusCode::NOT_FOUND, "Вложение не найдено"),
+    }
+}
+
 // ---- Chats & OpenAI-Compatible API ----
 
 async fn list_chats(State(st): State<Arc<AppState>>) -> Response {
@@ -766,6 +908,7 @@ async fn create_chat(
 ) -> Response {
     let now = chrono::Utc::now().timestamp_millis();
     let chat = ChatSession {
+        pinned: false,
         id: uuid::Uuid::new_v4().to_string(),
         title: body.title,
         model_id: body.model_id,
@@ -774,6 +917,29 @@ async fn create_chat(
     };
     match st.db.upsert_chat(&chat) {
         Ok(()) => Json(chat).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct EditChatBody {
+    title: Option<String>,
+    pinned: Option<bool>,
+}
+
+async fn edit_chat(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Json(body): Json<EditChatBody>,
+) -> Response {
+    let title = body.title.as_deref().map(str::trim);
+    if title.is_some_and(|t| t.is_empty() || t.chars().count() > 160)
+        || (title.is_none() && body.pinned.is_none()) {
+        return err_resp(StatusCode::BAD_REQUEST, "Проверьте название и параметры чата");
+    }
+    match st.db.edit_chat(&id, title, body.pinned) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => err_resp(StatusCode::NOT_FOUND, "Чат не найден"),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

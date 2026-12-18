@@ -1,5 +1,6 @@
 package ai.vetro.qr
 
+import ai.vetro.hostOrigin
 import ai.vetro.ui.i18n.EnStrings
 import ai.vetro.ui.i18n.RuStrings
 import ai.vetro.ui.i18n.stringsFor
@@ -9,6 +10,17 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 
 class PairingAndLocalizationTest {
+    @Test
+    fun normalizesHostAndRejectsCredentials() {
+        assertEquals("http://127.0.0.1:11435", hostOrigin(" USB "))
+        assertEquals("http://192.168.1.6:11435", hostOrigin("192.168.1.6/"))
+        assertEquals("http://my.host:9000", hostOrigin("my.host:9000"))
+        assertEquals("https://my.host", hostOrigin("https://my.host/"))
+        assertEquals("http://[::1]:11435", hostOrigin("[::1]"))
+        for (bad in listOf("", "http://user:key@host", "x:65536", "x/path", "foo?token=x", "two words"))
+            assertNull(hostOrigin(bad))
+    }
+
     @Test
     fun parsesVetroMindAndLegacyPairingUris() {
         val uri = "vetromind://pair?v=1&host=vetro-host-PC&fp=abcd1234&lan=http://192.168.1.50:11435&token=tok_xyz"

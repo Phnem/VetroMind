@@ -1,4 +1,15 @@
+@file:OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
+
 package ai.vetro.ui.screens
+
+import ai.vetro.ui.motion.vetroClickable
+import ai.vetro.ui.motion.MotionIconButton
+import ai.vetro.ui.motion.MotionOutlinedButton
+import ai.vetro.ui.motion.MotionTextButton
+import ai.vetro.ui.motion.MotionButton
+import ai.vetro.ui.components.MindIcons
+import ai.vetro.ui.motion.MotionTokens
+import androidx.compose.animation.*
 
 import ai.vetro.ui.components.*
 import androidx.compose.foundation.horizontalScroll
@@ -70,7 +81,7 @@ fun ModelsHubScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .padding(horizontal = 16.dp).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         ScreenTitle("Модели")
@@ -84,9 +95,9 @@ fun ModelsHubScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(RoundedCornerShape(12.dp))
+                    .clip(RoundedCornerShape(22.dp))
                     .background(colors.card)
-                    .border(1.dp, colors.accentDecorative.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                    .border(1.dp, colors.accentDecorative.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
@@ -110,137 +121,146 @@ fun ModelsHubScreen(
                                 trackColor = colors.control,
                             )
                         }
-                        IconButton(onClick = { onCancelDownload(d.id) }) {
-                            Icon(Icons.Outlined.Close, contentDescription = "Отменить", tint = colors.textSecondary)
+                        MotionIconButton(onClick = { onCancelDownload(d.id) }) {
+                            Icon(MindIcons.Close, contentDescription = "Отменить", tint = colors.textSecondary)
                         }
                     }
                 }
             }
         }
 
-        if (activeTab == 0) {
-            // Вкладка «Обзор» — каталог Hugging Face
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                TextField(value=searchQuery,onValueChange={searchQuery=it},modifier=Modifier.weight(1f),
-                    placeholder={Text("Поиск на Hugging Face", maxLines=1)},shape=RoundedCornerShape(28.dp),
-                    colors=TextFieldDefaults.colors(unfocusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent,
-                        focusedIndicatorColor=androidx.compose.ui.graphics.Color.Transparent,
-                        focusedContainerColor=colors.field,unfocusedContainerColor=colors.field),
-                    leadingIcon={Icon(Icons.Outlined.Search,null)},singleLine=true,
-                    trailingIcon=if(searchQuery.isNotEmpty()){{IconButton(onClick={searchQuery=""}){Icon(Icons.Outlined.Close,"Очистить")}}}else null)
-                Orb(Icons.Outlined.Search,"Найти",primary=true,size=54){onSearchHf(searchQuery,selectedTask)}
-            }
-
-            Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                tasks.forEach { (id, label) ->
-                    FilterChip(
-                        selected = selectedTask == id,
-                        onClick = {
-                            selectedTask = id
-                            onSearchHf(searchQuery, id)
-                        },
-                        label = { Text(label, fontSize = 12.sp) },
-                    )
-                }
-            }
-
-            if (hfLoading) {
-                Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(color = colors.accentDecorative)
-                }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(hfResults, key = { it.repoId }) { model ->
-                        HfModelCard(
-                            model = model,
-                            onInspectFiles = { onOpenHfDetail(model.repoId) },
-                            onLaunchCloud = { onOpenHfDetail(model.repoId) },
-                        )
-                    }
-                }
-            }
-        } else {
-            // Вкладка «Мои модели»
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (storage != null) {
-                    Text(
-                        text = "Единое хранилище: ${formatBytes(storage.totalUniqueBlobBytes)} на диске" +
-                            if (storage.deduplicatedSavedBytes > 0) " (дедупликация сэкономила ${formatBytes(storage.deduplicatedSavedBytes)})" else "",
-                        color = colors.textSecondary,
-                        fontSize = 13.sp,
-                    )
-                } else {
-                    Spacer(Modifier.width(1.dp))
-                }
-
-                if (isInferenceHostSupported()) {
-                    OutlinedButton(
-                        onClick = {
-                            val picked = pickLocalModelFile()
-                            if (picked != null) onImportLocalModel(picked)
-                        },
+        AnimatedContent(
+            targetState = activeTab, modifier = Modifier.weight(1f).fillMaxWidth(),
+            transitionSpec = {
+                ai.vetro.collectionTransition(targetState > initialState)
+            }, label = "modelTabs",
+        ) { tab ->
+            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                if (tab == 0) {
+                    // Вкладка «Обзор» — каталог Hugging Face
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(Modifier.width(8.dp))
-                        Text("Импортировать локальную модель (.gguf)")
+                        ai.vetro.ui.components.SpringyOutlinedField(value=searchQuery,onValueChange={searchQuery=it},modifier=Modifier.weight(1f),
+                            placeholder={Text("Поиск на Hugging Face", maxLines=1)},shape=RoundedCornerShape(28.dp),
+                            leadingIcon={Icon(MindIcons.Search,null)},singleLine=true,
+                            trailingIcon=if(searchQuery.isNotEmpty()){{MotionIconButton(onClick={searchQuery=""}){Icon(MindIcons.Close,"Очистить")}}}else null)
+                        Orb(MindIcons.Search,"Найти",primary=true,size=54){onSearchHf(searchQuery,selectedTask)}
                     }
-                }
-            }
 
-            if (myModels.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(colors.card)
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(36.dp))
-                        Text("Пока нет установленных моделей", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
-                        Text(
-                            "Скачайте совместимую модель во вкладке «Обзор» или импортируйте существующий .gguf файл с диска.",
-                            color = colors.textSecondary,
-                            fontSize = 13.sp,
-                        )
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tasks.forEach { (id, label) ->
+                            ai.vetro.ui.components.SelectionPill(
+                                selected = selectedTask == id,
+                                onClick = {
+                                    selectedTask = id
+                                    onSearchHf(searchQuery, id)
+                                },
+                                label = { Text(label, fontSize = 12.sp) },
+                            )
+                        }
+                    }
+
+                    if (hfLoading) {
+                        Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = colors.accentDecorative)
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 98.dp),
+                        modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(hfResults, key = { it.repoId }) { model ->
+                                HfModelCard(
+                                    model = model,
+                                    onInspectFiles = { onOpenHfDetail(model.repoId) },
+                                    onLaunchCloud = { onOpenHfDetail(model.repoId) },
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    // Вкладка «Мои модели»
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (storage != null) {
+                            Text(
+                                text = "Единое хранилище: ${formatBytes(storage.totalUniqueBlobBytes)} на диске" +
+                                    if (storage.deduplicatedSavedBytes > 0) " (дедупликация сэкономила ${formatBytes(storage.deduplicatedSavedBytes)})" else "",
+                                color = colors.textSecondary,
+                                fontSize = 13.sp,
+                            )
+                        } else {
+                            Spacer(Modifier.width(1.dp))
+                        }
+
+                        if (isInferenceHostSupported()) {
+                            MotionOutlinedButton(
+                                onClick = {
+                                    val picked = pickLocalModelFile()
+                                    if (picked != null) onImportLocalModel(picked)
+                                },
+                            ) {
+                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("Импортировать локальную модель (.gguf)")
+                            }
+                        }
+                    }
+
+                    if (myModels.isEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(colors.card)
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(36.dp))
+                                Text("Пока нет установленных моделей", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Скачайте совместимую модель во вкладке «Обзор» или импортируйте существующий .gguf файл с диска.",
+                                    color = colors.textSecondary,
+                                    fontSize = 13.sp,
+                                )
+                            }
+                        }
+                    } else {
+                        LazyColumn(
+                            contentPadding = PaddingValues(bottom = 98.dp),
+                        modifier = Modifier.fillMaxSize(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            items(myModels, key = { it.id }) { m ->
+                                val running = runningModels.find { it.modelId == m.id }
+                                LocalModelCard(
+                                    model = m,
+                                    running = running,
+                                    onStart = { onStartModel(m.id) },
+                                    onStop = { onStopModel(m.id) },
+                                    onOpenChat = { onOpenChatWithModel(m.id) },
+                                    onDelete = { onDeleteModel(m.id) },
+                                )
+                            }
+                        }
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    items(myModels, key = { it.id }) { m ->
-                        val running = runningModels.find { it.modelId == m.id }
-                        LocalModelCard(
-                            model = m,
-                            running = running,
-                            onStart = { onStartModel(m.id) },
-                            onStop = { onStopModel(m.id) },
-                            onOpenChat = { onOpenChatWithModel(m.id) },
-                            onDelete = { onDeleteModel(m.id) },
-                        )
-                    }
-                }
-            }
+        }
+
         }
     }
 
     // Модальный диалог выбора файлов / квантования модели Hugging Face
     if (selectedHfDetail != null || detailLoading) {
-        AlertDialog(
+        VetroAlertDialog(
             onDismissRequest = onDismissHfDetail,
             containerColor = colors.surfaceRaised,
             title = {
@@ -268,7 +288,7 @@ fun ModelsHubScreen(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(RoundedCornerShape(24.dp))
                                     .background(colors.warningSurface)
                                     .padding(10.dp),
                             ) {
@@ -288,18 +308,18 @@ fun ModelsHubScreen(
                         } else {
                             LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(selectedHfDetail.files) { file ->
-                                    Row(
+                                    FlowRow(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .clip(RoundedCornerShape(10.dp))
+                                            .clip(RoundedCornerShape(22.dp))
                                             .background(colors.card)
                                             .padding(10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
+                                        verticalArrangement = Arrangement.spacedBy(5.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                     ) {
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Column(modifier = Modifier.widthIn(min = 180.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                            Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                                 Text(formatBytes(file.sizeBytes), color = colors.textMuted, fontSize = 12.sp)
                                                 file.quantization?.let { q ->
                                                     Text(q, color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
@@ -308,16 +328,16 @@ fun ModelsHubScreen(
                                             }
                                             Text(file.advice.summary, color = colors.textSecondary, fontSize = 11.sp, maxLines = 2)
                                         }
-                                        Spacer(Modifier.width(10.dp))
+
                                         if (!selectedHfDetail.gated && file.sha256 != null &&
                                             file.filename.endsWith(".gguf", true) && "-of-" !in file.filename &&
                                             !file.filename.contains("mmproj", true)) {
-                                            TextButton(onClick = {
+                                            MotionTextButton(onClick = {
                                                 onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
                                                 onDismissHfDetail()
                                             }) { Text("Cloud GPU") }
                                         }
-                                        Button(
+                                        MotionButton(
                                             onClick = {
                                                 onStartDownload(
                                                     "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: "GGUF"})",
@@ -340,7 +360,7 @@ fun ModelsHubScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = onDismissHfDetail) {
+                MotionTextButton(onClick = onDismissHfDetail) {
                     Text("Закрыть", color = colors.textSecondary)
                 }
             },
@@ -353,9 +373,9 @@ private fun HubTabPill(label: String, selected: Boolean, onClick: () -> Unit) {
     val colors = LocalVetroColors.current
     Box(
         modifier = Modifier
-            .clip(RoundedCornerShape(8.dp))
+            .clip(RoundedCornerShape(24.dp))
             .background(if (selected) colors.actionFill else Color.Transparent)
-            .clickable(onClick = onClick)
+            .vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(16.dp), onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp),
     ) {
         Text(
@@ -377,23 +397,23 @@ private fun HfModelCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(colors.card)
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(model.repoId, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     if (model.gated) {
                         Box(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
+                                .clip(RoundedCornerShape(50))
                                 .background(colors.warningSurface)
                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                         ) {
@@ -413,18 +433,18 @@ private fun HfModelCard(
 
         Text(model.advice.summary, color = colors.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
 
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
+            verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
             Text(
                 "Движок: ${model.advice.recommendedEngine} (${model.advice.recommendedAccelerator.uppercase()}) · Прогноз: ${model.advice.estimatedTpsRange}",
                 color = colors.textMuted,
                 fontSize = 12.sp,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedButton(
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                MotionOutlinedButton(
                     onClick = onLaunchCloud,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                 ) {
@@ -432,7 +452,7 @@ private fun HfModelCard(
                     Spacer(Modifier.width(6.dp))
                     Text("В облаке", fontSize = 12.sp)
                 }
-                Button(
+                MotionButton(
                     onClick = onInspectFiles,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -454,22 +474,22 @@ private fun LocalModelCard(
     onDelete: () -> Unit,
 ) {
     val colors = LocalVetroColors.current
-    Row(
+    FlowRow(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(22.dp))
             .background(colors.card)
             .border(
                 1.dp,
                 if (running != null) colors.accentDecorative.copy(alpha = 0.6f) else colors.divider,
-                RoundedCornerShape(14.dp),
+                RoundedCornerShape(22.dp),
             )
             .padding(16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(modifier = Modifier.widthIn(min = 180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(model.displayName, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 if (running != null) {
                     Box(
@@ -495,19 +515,19 @@ private fun LocalModelCard(
             )
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (running != null) {
-                Button(
+                MotionButton(
                     onClick = onOpenChat,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
                 ) {
                     Text("Открыть чат", fontSize = 12.sp)
                 }
-                OutlinedButton(onClick = onStop) {
+                MotionOutlinedButton(onClick = onStop) {
                     Text("Остановить", fontSize = 12.sp)
                 }
             } else {
-                Button(
+                MotionButton(
                     onClick = onStart,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
                 ) {
@@ -516,8 +536,8 @@ private fun LocalModelCard(
                     Text("Запустить", fontSize = 12.sp)
                 }
             }
-            IconButton(onClick = onDelete) {
-                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = colors.textMuted)
+            MotionIconButton(onClick = onDelete) {
+                Icon(MindIcons.Trash, contentDescription = "Удалить", tint = colors.textMuted)
             }
         }
     }

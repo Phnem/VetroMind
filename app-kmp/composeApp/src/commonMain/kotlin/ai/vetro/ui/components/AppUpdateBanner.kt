@@ -88,7 +88,7 @@ fun AppUpdateFloatingBanner(
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .clip(androidx.compose.foundation.shape.CircleShape)
                         .background(colors.accentSoft),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -114,7 +114,7 @@ fun AppUpdateFloatingBanner(
                 }
                 if (currentState !is AppUpdateState.Downloading && currentState !is AppUpdateState.Verifying) {
                     VetroIconAction(
-                        icon = Icons.Rounded.Close,
+                        icon = MindIcons.Close,
                         contentDescription = if (isEn) "Dismiss" else "Позже",
                         size = 28.dp,
                         iconSize = 16.dp,
@@ -152,7 +152,7 @@ fun AppUpdateFloatingBanner(
                         )
                         VetroPrimaryButton(
                             text = if (isEn) "Download" else "Скачать",
-                            icon = Icons.Rounded.Download,
+                            icon = MindIcons.Download,
                             height = 34.dp,
                             onClick = { AppUpdateManager.startDownload() },
                         )
@@ -296,7 +296,7 @@ fun AppUpdateSettingsCard() {
                     is AppUpdateState.Available -> {
                         VetroPrimaryButton(
                             text = if (isEn) "Download ${s.release.tag}" else "Скачать ${s.release.tag}",
-                            icon = Icons.Rounded.Download,
+                            icon = MindIcons.Download,
                             onClick = { AppUpdateManager.startDownload() },
                         )
                     }
