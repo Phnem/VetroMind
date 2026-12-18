@@ -92,18 +92,22 @@ pub fn guess_mime(name: &str) -> &'static str {
 
 fn private_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => v4.is_private() || v4.is_link_local(),
-        IpAddr::V6(v6) => {
-            let first = v6.segments()[0];
-            (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
-        }
+        // Link-local (169.254/16, fe80::/10) is excluded: that is where cloud metadata services live.
+        IpAddr::V4(v4) => v4.is_private(),
+        IpAddr::V6(v6) => (v6.segments()[0] & 0xfe00) == 0xfc00,
     }
 }
 
-/// The host fetches only from private LAN addresses or from the relay the user configured.
-/// Loopback is refused so a client cannot make the host call its own API.
-pub fn allowed_pull_url(url: &reqwest::Url, relay: Option<&str>) -> bool {
-    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+/// The host fetches only `/m/<id>` from a private LAN address on an unprivileged port (the phone's
+/// one-file server), or `/m/<uuid>` from the relay the user configured. Loopback and link-local
+/// addresses are refused so a client cannot make the host call its own API or a metadata service.
+pub fn allowed_pull_url(url: &reqwest::Url, id: &str, relay: Option<&str>) -> bool {
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
         return false;
     }
     if let Some(relay) = relay.and_then(|r| reqwest::Url::parse(r).ok()) {
@@ -111,14 +115,42 @@ pub fn allowed_pull_url(url: &reqwest::Url, relay: Option<&str>) -> bool {
             && url.scheme() == "https"
             && relay.host_str() == url.host_str()
             && relay.port_or_known_default() == url.port_or_known_default()
+            && url.path().strip_prefix("/m/").is_some_and(valid_id)
         {
             return true;
         }
     }
-    url.host_str()
-        .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
-        .and_then(|h| h.parse::<IpAddr>().ok())
-        .is_some_and(private_ip)
+    url.path() == format!("/m/{id}")
+        && url.port().is_some_and(|p| p >= 1024)
+        && url
+            .host_str()
+            .map(|h| h.trim_start_matches('[').trim_end_matches(']'))
+            .and_then(|h| h.parse::<IpAddr>().ok())
+            .is_some_and(private_ip)
+}
+
+/// A short-lived upload ticket for the relay: `<expiry unix s>.<hex HMAC-SHA256>`. The relay holds the
+/// same secret and verifies it, so paired clients never see the secret itself.
+pub fn mint_relay_ticket(secret: &str, max_bytes: u64) -> String {
+    let exp = chrono::Utc::now().timestamp() + 300;
+    format!("{exp}.{}", hex::encode(hmac_sha256(secret.as_bytes(), format!("upload|{exp}|{max_bytes}").as_bytes())))
+}
+
+fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if key.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        k[..key.len()].copy_from_slice(key);
+    }
+    let mut inner = Sha256::new();
+    inner.update(k.map(|b| b ^ 0x36));
+    inner.update(msg);
+    let mut outer = Sha256::new();
+    outer.update(k.map(|b| b ^ 0x5c));
+    outer.update(inner.finalize());
+    outer.finalize().into()
 }
 
 /// Writes a byte stream into the media directory, enforcing the size limit while it arrives.
@@ -129,6 +161,9 @@ where
     E: std::fmt::Display,
 {
     let final_path = data_path(id)?;
+    if final_path.exists() {
+        bail!("Вложение с таким идентификатором уже существует");
+    }
     let tmp = final_path.with_extension("part");
     let mut file = tokio::fs::File::create(&tmp).await?;
     let mut size = 0u64;
@@ -152,6 +187,10 @@ where
     if let Err(e) = outcome {
         let _ = tokio::fs::remove_file(&tmp).await;
         return Err(e);
+    }
+    if final_path.exists() {
+        let _ = tokio::fs::remove_file(&tmp).await;
+        bail!("Вложение с таким идентификатором уже существует");
     }
     tokio::fs::rename(&tmp, &final_path).await?;
     let name = sanitize_name(name);
@@ -251,14 +290,34 @@ mod tests {
 
     #[test]
     fn private_ranges_only() {
-        let ok = |s: &str| allowed_pull_url(&reqwest::Url::parse(s).unwrap(), Some("https://relay.example.workers.dev"));
-        assert!(ok("http://192.168.1.20:4000/m/x"));
-        assert!(ok("http://10.0.0.3/m/x"));
-        assert!(ok("https://relay.example.workers.dev/m/abc"));
+        let id = "0b9f3c0e-6d1a-4c53-9a77-5d2f0e8a1b44";
+        let relay_id = "7c1d2e3f-0a4b-4c5d-8e6f-1a2b3c4d5e6f";
+        let ok = |s: &str| allowed_pull_url(&reqwest::Url::parse(s).unwrap(), id, Some("https://relay.example.workers.dev"));
+        assert!(ok(&format!("http://192.168.1.20:4000/m/{id}")));
+        assert!(ok(&format!("http://10.0.0.3:41234/m/{id}")));
+        assert!(ok(&format!("https://relay.example.workers.dev/m/{relay_id}")));
+        assert!(!ok(&format!("http://10.0.0.3/m/{id}")), "default port is refused");
+        assert!(!ok(&format!("http://192.168.1.20:80/m/{id}")), "privileged port is refused");
+        assert!(!ok("http://192.168.1.20:4000/api/v1/settings"), "only /m/<id>");
+        assert!(!ok(&format!("http://192.168.1.20:4000/m/{relay_id}")), "id must match");
         assert!(!ok("http://127.0.0.1:11435/api/v1/settings"));
-        assert!(!ok("http://8.8.8.8/m/x"));
-        assert!(!ok("http://relay.example.workers.dev/m/abc"));
-        assert!(!ok("http://user:pw@192.168.1.2/"));
+        assert!(!ok(&format!("http://169.254.169.254:8080/m/{id}")), "link-local / metadata");
+        assert!(!ok(&format!("http://[fe80::1]:4000/m/{id}")));
+        assert!(!ok(&format!("http://8.8.8.8:4000/m/{id}")));
+        assert!(!ok(&format!("http://relay.example.workers.dev/m/{relay_id}")));
+        assert!(!ok("https://relay.example.workers.dev/media"));
+        assert!(!ok(&format!("http://user:pw@192.168.1.2:4000/m/{id}")));
+    }
+
+    #[test]
+    fn relay_ticket_matches_hmac_vector() {
+        // RFC 4231 test case 2.
+        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
+        assert_eq!(hex::encode(mac), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        let t = mint_relay_ticket("secret", MAX_BYTES);
+        let (exp, sig) = t.split_once('.').unwrap();
+        assert!(exp.parse::<i64>().unwrap() > chrono::Utc::now().timestamp());
+        assert_eq!(sig.len(), 64);
     }
 
     #[test]

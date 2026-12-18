@@ -797,11 +797,11 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
     let mut failures = Vec::new();
     for raw in &body.urls {
         let Ok(url) = reqwest::Url::parse(raw) else {
-            failures.push(format!("{raw}: неверный адрес"));
+            failures.push("неверный адрес".to_string());
             continue;
         };
-        if !crate::media::allowed_pull_url(&url, relay.as_deref()) {
-            failures.push("адрес вне локальной сети и не относится к relay".to_string());
+        if !crate::media::allowed_pull_url(&url, &body.id, relay.as_deref()) {
+            failures.push("адрес не разрешён".to_string());
             continue;
         }
         let via = if url.scheme() == "https" { "relay" } else { "lan" };
@@ -811,12 +811,10 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
         }
         let response = match request.send().await {
             Ok(r) if r.status().is_success() => r,
-            Ok(r) => {
-                failures.push(format!("{}: HTTP {}", url.host_str().unwrap_or("?"), r.status()));
-                continue;
-            }
-            Err(e) => {
-                failures.push(format!("{}: {}", url.host_str().unwrap_or("?"), e));
+            Ok(_) | Err(_) => {
+                // Upstream status and error text are not reported back: the caller must not be able
+                // to use this endpoint to probe what answers on the local network.
+                failures.push("источник недоступен".to_string());
                 continue;
             }
         };
@@ -839,15 +837,15 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
     err_resp(StatusCode::BAD_GATEWAY, format!("Не удалось забрать файл: {}", failures.join("; ")))
 }
 
-/// A paired client has no access to the host keychain, so the host hands out the relay address and
-/// secret for one upload when the direct path to the phone failed.
+/// A paired client has no access to the host keychain, so the host hands out the relay address and a
+/// five-minute signed upload ticket (never the relay secret) when the direct path to the phone failed.
 async fn media_relay_ticket(State(st): State<Arc<AppState>>) -> Response {
     let settings = st.db.load_settings().unwrap_or_default();
     let token = st.secrets.get("relay_auth_token").filter(|t| !t.is_empty());
     match (settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty(), token) {
         (true, Some(token)) => Json(serde_json::json!({
             "upload_url": format!("{}/media", settings.cloud_relay_url.trim_end_matches('/')),
-            "token": token,
+            "token": crate::media::mint_relay_ticket(&token, crate::media::MAX_BYTES),
             "max_bytes": crate::media::MAX_BYTES,
         }))
         .into_response(),

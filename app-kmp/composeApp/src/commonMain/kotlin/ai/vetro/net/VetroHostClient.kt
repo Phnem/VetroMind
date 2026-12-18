@@ -560,7 +560,7 @@ class VetroHostClient(
     suspend fun uploadToRelay(ticket: RelayTicket, name: String, mime: String?, bytes: ByteArray): String {
         val response = client.post(ticket.uploadUrl) {
             timeout { requestTimeoutMillis = 660_000 }
-            header("x-vetro-auth", ticket.token)
+            header("x-vetro-ticket", ticket.token)
             header("x-name", name)
             header("x-mime", mime ?: "application/octet-stream")
             contentType(ContentType.Application.OctetStream)

@@ -11,20 +11,39 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const json = (value, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
 
-function authorized(request, env) {
-  const given = request.headers.get("x-vetro-auth") || "";
-  const wanted = env.RELAY_TOKEN || "";
-  if (!wanted || given.length !== wanted.length) return false;
+function equal(a, b) {
+  if (a.length !== b.length) return false;
   let diff = 0;
-  for (let i = 0; i < wanted.length; i++) diff |= given.charCodeAt(i) ^ wanted.charCodeAt(i);
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
+}
+
+// Full access: the shared secret itself (used for deleting).
+function authorized(request, env) {
+  const wanted = env.RELAY_TOKEN || "";
+  return !!wanted && equal(request.headers.get("x-vetro-auth") || "", wanted);
+}
+
+// Upload access: a short-lived ticket minted by the host, "<expiry unix s>.<hex HMAC-SHA256>" over
+// "upload|<expiry>|<max bytes>". Paired phones never learn the shared secret.
+async function ticketValid(request, env) {
+  const wanted = env.RELAY_TOKEN || "";
+  const [exp, sig] = (request.headers.get("x-vetro-ticket") || "").split(".");
+  const now = Math.floor(Date.now() / 1000);
+  if (!wanted || !/^\d{1,12}$/.test(exp || "") || !/^[0-9a-f]{64}$/.test(sig || "")) return false;
+  if (Number(exp) < now || Number(exp) > now + 600) return false;
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(wanted),
+    { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(`upload|${exp}|${MAX_BYTES}`));
+  const hex = [...new Uint8Array(mac)].map((b) => b.toString(16).padStart(2, "0")).join("");
+  return equal(hex, sig);
 }
 
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
     if (request.method === "POST" && url.pathname === "/media") {
-      if (!authorized(request, env)) return json({ error: "unauthorized" }, 401);
+      if (!authorized(request, env) && !(await ticketValid(request, env))) return json({ error: "unauthorized" }, 401);
       const length = Number(request.headers.get("content-length") || 0);
       if (!length) return json({ error: "length required" }, 411);
       if (length > MAX_BYTES) return json({ error: "file larger than 100 MB" }, 413);
