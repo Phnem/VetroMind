@@ -118,10 +118,15 @@ compose.desktop {
             modules("jdk.unsupported", "jdk.crypto.ec", "java.net.http")
             packageName = "Vetro Mind"
             packageVersion = "1.0.2"
+            vendor = "Vetro"
+            description = "Vetro Mind — Local & Hybrid AI Workspace"
             windows {
+                perUserInstall = true
+                dirChooser = true
                 menu = true
                 menuGroup = "Vetro Mind"
                 shortcut = true
+                upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
                 msiPackageVersion = "0.2.0"
             }
             linux {
