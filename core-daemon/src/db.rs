@@ -313,6 +313,13 @@ impl Database {
         )? {
             conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", [])?;
         }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('paired_clients') WHERE name='token_hash')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE paired_clients ADD COLUMN token_hash TEXT", [])?;
+        }
         crate::rag::init_rag_schema(&conn)?;
         crate::mcp::init_mcp_schema(&conn)?;
         crate::kv_cache::init_kv_schema(&conn)?;
@@ -818,6 +825,32 @@ impl Database {
         Ok(())
     }
 
+    /// Stores the SHA-256 of the access token issued at pairing. The token itself is never kept.
+    pub fn set_client_token_hash(&self, id: &str, hash: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("UPDATE paired_clients SET token_hash = ?2 WHERE id = ?1", params![id, hash])?;
+        Ok(())
+    }
+
+    /// Returns the id of the non-revoked client that owns this token hash and marks it as seen.
+    pub fn authenticate_client(&self, hash: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let id: Option<String> = conn
+            .query_row(
+                "SELECT id FROM paired_clients WHERE token_hash = ?1 AND revoked = 0",
+                params![hash],
+                |r| r.get(0),
+            )
+            .ok();
+        if let Some(id) = &id {
+            conn.execute(
+                "UPDATE paired_clients SET last_seen_ms = ?2 WHERE id = ?1",
+                params![id, chrono::Utc::now().timestamp_millis()],
+            )?;
+        }
+        Ok(id)
+    }
+
     pub fn list_paired_clients(&self) -> Result<Vec<PairedClientRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
@@ -940,6 +973,32 @@ impl Database {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paired_client_token_authenticates_until_revoked() {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let client = PairedClientRecord {
+            id: "c1".into(),
+            app_name: "Vetro Mind".into(),
+            device_name: "Phone".into(),
+            public_key_b64: "k".into(),
+            scopes: vec![],
+            created_at_ms: now,
+            last_seen_ms: now,
+            revoked: false,
+        };
+        db.insert_paired_client(&client).unwrap();
+        let (token, hash) = crate::pairing::PairingManager::new_access_token();
+        assert_ne!(token, hash);
+        db.set_client_token_hash("c1", &hash).unwrap();
+        assert_eq!(db.authenticate_client(&crate::pairing::PairingManager::token_hash(&token)).unwrap().as_deref(), Some("c1"));
+        assert_eq!(db.authenticate_client(&crate::pairing::PairingManager::token_hash("guess")).unwrap(), None);
+        // A client paired before tokens existed has no hash and cannot authenticate.
+        assert_eq!(db.authenticate_client("").unwrap(), None);
+        db.revoke_paired_client("c1").unwrap();
+        assert_eq!(db.authenticate_client(&hash).unwrap(), None);
+    }
 
     #[test]
     fn blob_deduplication_and_ref_counting_works() {

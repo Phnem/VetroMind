@@ -6,6 +6,7 @@ import io.ktor.client.call.body
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.HttpTimeoutConfig
 import io.ktor.client.plugins.timeout
+import io.ktor.client.plugins.plugin
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.client.engine.cio.CIO
@@ -40,6 +41,8 @@ internal fun decodeDelta(payload: String): String? {
 
 class VetroHostClient(
     initialBaseUrl: String = "http://127.0.0.1:11435",
+    /** Access token issued when this device paired by QR. Not needed on the host machine or over USB. */
+    private val accessToken: String? = null,
 ) {
     val baseUrl: String = initialBaseUrl.trimEnd('/')
 
@@ -58,6 +61,18 @@ class VetroHostClient(
             connectTimeoutMillis = 5_000
         }
         engine { requestTimeout = 0 }
+    }
+
+    init {
+        if (!accessToken.isNullOrBlank()) {
+            // Only requests to the host carry the token, never the relay or other third parties.
+            client.plugin(io.ktor.client.plugins.HttpSend).intercept { request ->
+                if (request.url.buildString().startsWith(baseUrl)) {
+                    request.headers.append("Authorization", "Bearer $accessToken")
+                }
+                execute(request)
+            }
+        }
     }
 
     fun close() = client.close()

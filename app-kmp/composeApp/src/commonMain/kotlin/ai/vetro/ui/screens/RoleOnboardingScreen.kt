@@ -58,7 +58,7 @@ fun RoleOnboardingScreen(
     hardware: HardwareSnapshot?,
     currentHostUrl: String,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
     onChangeLanguage: (() -> Unit)? = null,
 ) {
     val colors = LocalVetroColors.current
@@ -85,7 +85,7 @@ fun RoleOnboardingScreen(
         statusError = null
 
         if (parsed.oneTimeToken.isBlank()) {
-            onConnectRemoteClient(parsed.lanUrl)
+            onConnectRemoteClient(parsed.lanUrl, "")
             return
         }
 
@@ -104,7 +104,7 @@ fun RoleOnboardingScreen(
             pairingBusy = false
             result.onSuccess {
                 statusSuccess = strings.pairingSuccess
-                onConnectRemoteClient(parsed.lanUrl)
+                onConnectRemoteClient(parsed.lanUrl, it.accessToken.orEmpty())
             }.onFailure { err ->
                 // Even if token was already used or host runs without pairing token, allow user to see exact error
                 statusError = "${strings.pairingFailed}: ${err.message ?: parsed.lanUrl}"
@@ -233,7 +233,7 @@ fun RoleOnboardingScreen(
                                     val clean = hostUrlInput.trim().trimEnd('/')
                                     if (validHostAddress(clean)) {
                                         statusError = null
-                                        onConnectRemoteClient(clean)
+                                        onConnectRemoteClient(clean, "")
                                     } else {
                                         statusError = strings.invalidAddressError
                                     }
@@ -269,7 +269,7 @@ fun RoleOnboardingScreen(
                                     val clean = hostUrlInput.trim().trimEnd('/')
                                     if (validHostAddress(clean)) {
                                         statusError = null
-                                        onConnectRemoteClient(clean)
+                                        onConnectRemoteClient(clean, "")
                                     } else {
                                         statusError = strings.invalidAddressError
                                     }

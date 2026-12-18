@@ -17,7 +17,8 @@ use crate::secrets::SecretStore;
 use crate::updater::default_update_statuses;
 use axum::body::Body;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::middleware::{self, Next};
 use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -26,6 +27,7 @@ use futures_util::StreamExt;
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
@@ -100,7 +102,7 @@ pub async fn sync_lan_listener(state: &Arc<AppState>, enabled: bool) -> Option<S
             let target_log = target.clone();
             tokio::spawn(async move {
                 tracing::info!("Vetro Mind live LAN listener bound on http://{target_log}");
-                let _ = axum::serve(listener, app)
+                let _ = axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
                     .with_graceful_shutdown(async move {
                         let _ = rx.await;
                     })
@@ -220,7 +222,44 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/updates/status", get(updates_status))
         // Live WebSocket stream
         .route("/api/v1/ws", get(ws_handler))
+        .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
+}
+
+/// Every route except health and pairing completion needs either a connection from this machine
+/// (the desktop app, USB reverse tunnel) or the access token issued when a phone paired by QR.
+/// Pairing management (QR, list, revoke) is limited to this machine.
+async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Next) -> Response {
+    let path = req.uri().path().to_string();
+    if matches!(path.as_str(), "/api/v1/health" | "/api/v1/pairing/complete") {
+        return next.run(req).await;
+    }
+    let local = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
+    if local {
+        return next.run(req).await;
+    }
+    if path.starts_with("/api/v1/pairing/") {
+        return err_resp(StatusCode::FORBIDDEN, "Сопряжением управляют только на самом хосте");
+    }
+    let token = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .map(str::trim)
+        .filter(|t| !t.is_empty());
+    let known = token
+        .map(PairingManager::token_hash)
+        .and_then(|hash| st.db.authenticate_client(&hash).ok().flatten())
+        .is_some();
+    if known {
+        next.run(req).await
+    } else {
+        err_resp(StatusCode::UNAUTHORIZED, "Устройство не сопряжено с этим хостом. Отсканируйте QR-код на ПК")
+    }
 }
 
 fn err_resp(status: StatusCode, msg: impl Into<String>) -> Response {
@@ -1831,8 +1870,14 @@ async fn complete_pairing(
         last_seen_ms: now,
         revoked: false,
     };
-    match st.db.insert_paired_client(&client) {
-        Ok(()) => Json(client).into_response(),
+    let (access_token, token_hash) = PairingManager::new_access_token();
+    match st.db.insert_paired_client(&client).and_then(|_| st.db.set_client_token_hash(&client.id, &token_hash)) {
+        Ok(()) => {
+            // The token is shown exactly once, in this response.
+            let mut out = serde_json::to_value(&client).unwrap_or_default();
+            out["access_token"] = access_token.into();
+            Json(out).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

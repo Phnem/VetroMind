@@ -91,7 +91,7 @@ fun VetroOnboardingFlow(
     onLanguagePicked: (String) -> Unit,
     onThemePicked: (Boolean) -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
 ) {
     var step by remember { mutableStateOf(initialStep) }
     var chosenLang by remember { mutableStateOf(if (initialLanguage == "en") "en" else "ru") }
@@ -658,7 +658,7 @@ private fun ConnectHeroStep(
     currentHostUrl: String,
     onBack: () -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
     val canBeHost = isInferenceHostSupported()
@@ -697,14 +697,18 @@ private fun ConnectHeroStep(
         pairingBusy = true
         statusError = null
         scope.launch {
-            val probe = VetroHostClient(origin)
+            var probe = VetroHostClient(origin)
             try {
                 probe.health()
-                probe.getSettings()
+                var token = ""
                 if (parsed != null && parsed.oneTimeToken.isNotBlank()) {
-                    probe.completePairing(parsed.oneTimeToken, AppMeta.NAME, deviceDisplayName(), generateClientPublicKeyB64())
+                    token = probe.completePairing(parsed.oneTimeToken, AppMeta.NAME, deviceDisplayName(), generateClientPublicKeyB64())
+                        .accessToken.orEmpty()
+                    probe.close()
+                    probe = VetroHostClient(origin, token)
                 }
-                onConnectRemoteClient(origin)
+                probe.getSettings()
+                onConnectRemoteClient(origin, token)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (err: Exception) {

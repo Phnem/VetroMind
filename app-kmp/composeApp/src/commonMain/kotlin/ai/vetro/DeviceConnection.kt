@@ -15,6 +15,8 @@ internal data class DeviceConnection(
     val darkTheme: Boolean = true,
     /** Whether the user completed the Theme selection onboarding step. */
     val themeChosen: Boolean = false,
+    /** Access token from QR pairing (remote clients only). Kept in app-private storage. */
+    val token: String = "",
 ) {
     val local get() = role == "inference_host"
     val endpoint get() = if (local) LOCAL_HOST else address
@@ -27,7 +29,7 @@ internal data class DeviceConnection(
     }
 }
 
-// Only persist a server origin. Never store tokens, credentials or query strings.
+// The address is only a server origin: no credentials or query strings. The pairing token lives in its own field.
 internal fun validHostAddress(address: String): Boolean {
     val match = Regex("""https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+])(?::([0-9]{1,5}))?""")
         .matchEntire(address) ?: return false
@@ -58,6 +60,9 @@ internal fun hostFailureHint(origin: String, lang: String, cause: Throwable): St
     if (cause is IllegalStateException && cause.message?.contains("Vetro") == true)
         return cause.message.orEmpty()
     val usb = origin == LOCAL_HOST && !isInferenceHostSupported()
+    if (cause is IllegalStateException && cause.message?.contains("QR") == true)
+        return if (lang == "en") "This device is not paired with the host. Scan the QR code shown on the PC."
+        else "Это устройство не сопряжено с хостом. Отсканируйте QR-код на ПК."
     return if (lang == "en") {
         if (usb) "No USB link. Start Vetro Mind on the computer and run connect_phone.ps1 with the phone plugged in."
         else "Cannot reach $origin. Start the host, enable LAN access, and check Wi-Fi and the PC firewall."

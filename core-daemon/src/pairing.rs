@@ -109,6 +109,19 @@ impl PairingManager {
         }
     }
 
+    /// A fresh 256-bit access token for a client that finished pairing, and its stored hash.
+    pub fn new_access_token() -> (String, String) {
+        let mut raw = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw);
+        let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
+        let hash = Self::token_hash(&token);
+        (token, hash)
+    }
+
+    pub fn token_hash(token: &str) -> String {
+        hex::encode(Sha256::digest(token.as_bytes()))
+    }
+
     pub fn consume_token(&self, token: &str) -> bool {
         let now = chrono::Utc::now().timestamp_millis();
         let mut map = self.tokens.lock().unwrap();

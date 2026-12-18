@@ -466,6 +466,8 @@ data class PairedClientRecord(
     @SerialName("device_name") val deviceName: String,
     val scopes: List<String> = emptyList(),
     val revoked: Boolean = false,
+    /** Returned once, by the pairing call only. */
+    @SerialName("access_token") val accessToken: String? = null,
 )
 
 @Serializable

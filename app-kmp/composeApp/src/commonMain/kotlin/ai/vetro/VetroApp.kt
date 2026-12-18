@@ -122,9 +122,9 @@ internal fun VetroApp(host: LocalHost? = null) {
                         startNow = true
                         select(profile.copy(role = "inference_host", address = LOCAL_HOST, autoStart = auto, themeChosen = true))
                     },
-                    onConnectRemoteClient = { address ->
+                    onConnectRemoteClient = { address, token ->
                         startNow = false
-                        select(profile.copy(role = "remote_client", address = address, themeChosen = true))
+                        select(profile.copy(role = "remote_client", address = address, token = token, themeChosen = true))
                     },
                 )
             }
@@ -161,7 +161,7 @@ private fun HostSession(
 ) {
     val scope = rememberCoroutineScope()
     val strings = LocalStrings.current
-    val client = remember { VetroHostClient(profile.endpoint) }
+    val client = remember { VetroHostClient(profile.endpoint, profile.token.takeIf { !profile.local }) }
     var remoteSettings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var connecting by remember { mutableStateOf(true) }
     val currentAutoStart by rememberUpdatedState(profile.autoStart)
