@@ -239,6 +239,18 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
         .get::<ConnectInfo<SocketAddr>>()
         .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
     if local {
+        // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
+        // as 127.0.0.1/localhost. A web page that reaches this port through DNS rebinding or a local
+        // proxy carries a foreign Host or an Origin header and is refused.
+        let host_ok = req
+            .headers()
+            .get(header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(|h| h.rsplit_once(':').filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit())).map_or(h, |(n, _)| n))
+            .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
+        if !host_ok || req.headers().contains_key(header::ORIGIN) {
+            return err_resp(StatusCode::FORBIDDEN, "Запрос из браузера или с чужим адресом отклонён");
+        }
         return next.run(req).await;
     }
     if path.starts_with("/api/v1/pairing/") {
