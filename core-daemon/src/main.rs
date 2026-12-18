@@ -1,0 +1,211 @@
+mod advisor;
+mod api;
+mod backends;
+mod backup;
+mod cloud;
+mod config;
+mod db;
+mod downloader;
+mod gguf;
+mod graft_mod;
+mod hardware;
+mod hf;
+mod kv_cache;
+mod mcp;
+mod pairing;
+mod pipelines;
+mod rag;
+mod scheduler;
+mod secrets;
+mod updater;
+mod voice;
+mod webfetch;
+
+use crate::api::{build_router, AppState, HostEvent};
+use crate::backends::BackendManager;
+use crate::cloud::Cloud;
+use crate::config::{default_data_dir, HostPaths};
+use crate::db::Database;
+use crate::hardware::probe_hardware;
+use crate::pairing::PairingManager;
+use crate::secrets::SecretStore;
+use anyhow::Result;
+use reqwest::Client;
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, RwLock};
+use tokio::sync::broadcast;
+use tracing_subscriber::EnvFilter;
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        )
+        .init();
+
+    let mut bind_host = "127.0.0.1".to_string();
+    let mut bind_port: u16 = 11435;
+    let mut data_dir: Option<PathBuf> = None;
+
+    let mut desktop_control = false;
+    let mut args = std::env::args().skip(1);
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--desktop-control" => desktop_control = true,
+            "--host" => {
+                if let Some(h) = args.next() {
+                    bind_host = h;
+                }
+            }
+            "--port" => {
+                if let Some(p) = args.next() {
+                    if let Ok(parsed) = p.parse::<u16>() {
+                        bind_port = parsed;
+                    }
+                }
+            }
+            "--data-dir" => {
+                if let Some(d) = args.next() {
+                    data_dir = Some(PathBuf::from(d));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let paths = HostPaths::from_data_dir(data_dir.unwrap_or_else(default_data_dir))?;
+    let db = Database::open(&paths.db_path)?;
+    let settings = db.load_settings().unwrap_or_default();
+
+    // По умолчанию биндим только 127.0.0.1 (док. 01, раздел 12: не открывать незащищённый локальный API публично).
+    if settings.lan_remote_enabled && bind_host == "127.0.0.1" {
+        bind_host = "0.0.0.0".to_string();
+    }
+
+    let http = Client::builder()
+        .user_agent("VetroMind-Host/0.2-Alpha")
+        .build()?;
+
+    let initial_hw = probe_hardware(&paths.data_dir);
+    let host_id = format!(
+        "vetro-host-{}",
+        std::env::var("COMPUTERNAME")
+            .or_else(|_| std::env::var("HOSTNAME"))
+            .unwrap_or_else(|_| "local".into())
+    );
+    let (events_tx, _) = broadcast::channel::<HostEvent>(128);
+
+    let state = Arc::new(AppState {
+        cloud: Cloud::new(bind_host.parse::<std::net::IpAddr>()?.is_loopback())?,
+        backends: BackendManager::new(http.clone(), paths.engines_dir.clone()),
+        paths,
+        bind_port,
+        db,
+        secrets: SecretStore::os_default(),
+        http: http.clone(),
+        pairing: PairingManager::new(host_id),
+        hardware: RwLock::new(initial_hw),
+        download_cancels: Mutex::new(HashMap::new()),
+        events_tx,
+    });
+
+    state.backends.scheduler.configure(
+        settings.do_not_disturb,
+        state.hardware.read().unwrap().memory_pressure(),
+    );
+
+    // Фоновая задача: телеметрия железа, автовыгрузка простаивающих моделей и контроль лимитов Cloud GPU
+    let bg_state = state.clone();
+    tokio::spawn(async move {
+        let mut tick_count: u64 = 0;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            tick_count += 1;
+
+            let path = bg_state.paths.data_dir.clone();
+            if let Ok(snap) = tokio::task::spawn_blocking(move || probe_hardware(&path)).await {
+                let pressure = snap.memory_pressure();
+                *bg_state.hardware.write().unwrap() = snap.clone();
+                let _ = bg_state
+                    .events_tx
+                    .send(HostEvent::HardwareTick { snapshot: snap });
+                if let Ok(settings) = bg_state.db.load_settings() {
+                    bg_state
+                        .backends
+                        .scheduler
+                        .configure(settings.do_not_disturb, pressure);
+                    // Under pressure check at every sample, respecting the user's idle timeout.
+                    if pressure || tick_count % 12 == 0 {
+                        bg_state
+                            .backends
+                            .unload_idle_models(settings.auto_unload_minutes)
+                            .await;
+                    }
+                }
+            }
+        }
+    });
+
+    // Keep provider network timeouts independent of hardware telemetry.
+    let bg_state = state.clone();
+    tokio::spawn(async move {
+        loop {
+            if let Err(e) = bg_state.cloud.tick(&bg_state, false).await {
+                tracing::warn!("Cloud control: {e}");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            let alerts = cloud::alerts(&bg_state.db.list_cloud_sessions().unwrap_or_default());
+            for a in alerts {
+                if a.warning_3m_active {
+                    let _ = bg_state.events_tx.send(HostEvent::CloudAlert {
+                        session_id: a.session_id,
+                        minutes_remaining: a.minutes_remaining,
+                        warning_3m_active: true,
+                    });
+                }
+            }
+        }
+    });
+
+    let app = build_router(state.clone());
+    let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
+    tracing::info!("Vetro Mind 0.2-Alpha Inference Host daemon listening on http://{addr}");
+    tracing::info!("Data directory: {}", state.paths.data_dir.display());
+
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {},
+                _ = desktop_shutdown(), if desktop_control => {},
+            }
+            tracing::info!(
+                "Shutting down Vetro Mind Host daemon, stopping active inference backends..."
+            );
+            if let Err(e) = state.cloud.tick(&state, true).await {
+                tracing::warn!("Cloud cleanup: {e}");
+            }
+            state.backends.stop_all().await;
+        })
+        .await?;
+
+    Ok(())
+}
+
+// The desktop may stop only its own child. EOF means the UI exited and
+// detached. Never expose process control through the network API.
+async fn desktop_shutdown() {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        if std::io::stdin().read_line(&mut line).is_ok() && line.trim() == "shutdown" {
+            let _ = tx.send(());
+        }
+    });
+    if rx.await.is_err() {
+        std::future::pending::<()>().await;
+    }
+}

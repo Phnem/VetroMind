@@ -1,0 +1,35 @@
+package ai.vetro
+
+import kotlinx.serialization.json.Json
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import java.lang.ref.WeakReference
+
+internal object AndroidPlatformHolder {
+    var appContext: WeakReference<Context>? = null
+}
+
+actual fun currentPlatform(): PlatformKind = PlatformKind.Android
+
+actual fun pickLocalModelFile(): String? = null
+
+actual fun saveTextFile(suggestedName: String, content: String): Boolean = false
+
+actual fun copyToClipboard(text: String) {
+    val ctx = AndroidPlatformHolder.appContext?.get() ?: return
+    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText("Vetro Mind", text))
+}
+
+private fun connectionPreferences() = checkNotNull(AndroidPlatformHolder.appContext?.get())
+    .getSharedPreferences("connection", Context.MODE_PRIVATE)
+
+internal actual fun readDeviceConnection() = runCatching {
+    Json.decodeFromString<DeviceConnection>(connectionPreferences().getString("profile", null) ?: "{}")
+}.getOrDefault(DeviceConnection())
+
+internal actual fun writeDeviceConnection(connection: DeviceConnection) {
+    connectionPreferences().edit().putString("profile", Json.encodeToString(connection)).apply()
+}

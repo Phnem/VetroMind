@@ -1,0 +1,45 @@
+name: Desktop installers
+on:
+  workflow_dispatch:
+  push:
+    tags: ['desktop-v*']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+            ext: deb
+          - runner: macos-15
+            target: macos-arm64
+            ext: dmg
+          - runner: macos-15-intel
+            target: macos-x64
+            ext: dmg
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: android-actions/setup-android@v3
+      - run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - run: rustup update stable && rustup default stable
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev pkg-config fakeroot xvfb
+      - run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a bash package_desktop.sh
+          else
+            bash package_desktop.sh
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vetro-${{ matrix.target }}
+          path: app-kmp/composeApp/build/compose/binaries/main/${{ matrix.ext }}/*.${{ matrix.ext }}
+          if-no-files-found: error

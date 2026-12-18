@@ -1,0 +1,545 @@
+package ai.vetro.net
+
+import ai.vetro.model.*
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.HttpTimeoutConfig
+import io.ktor.client.plugins.timeout
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.client.engine.cio.CIO
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsChannel
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.serialization.kotlinx.json.json
+import io.ktor.utils.io.readUTF8Line
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+
+internal class GenerationCancelled : Exception("Задание отменено")
+
+internal fun decodeDelta(payload: String): String? {
+    val obj = Json.parseToJsonElement(payload).jsonObject
+    obj["error"]?.jsonObject?.let { error ->
+        if (error["code"]?.jsonPrimitive?.content == "cancelled") throw GenerationCancelled()
+        error(error["message"]?.jsonPrimitive?.content ?: "Ошибка генерации")
+    }
+    return obj["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")
+        ?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull
+}
+
+class VetroHostClient(
+    initialBaseUrl: String = "http://127.0.0.1:11435",
+) {
+    val baseUrl: String = initialBaseUrl.trimEnd('/')
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        isLenient = true
+    }
+
+    private val client = HttpClient(CIO) {
+        install(ContentNegotiation) {
+            json(json)
+        }
+        install(HttpTimeout) {
+            requestTimeoutMillis = 120_000
+            connectTimeoutMillis = 10_000
+        }
+        engine { requestTimeout = 0 }
+    }
+
+    fun close() = client.close()
+
+    suspend fun health(): HostHealth = client.get("$baseUrl/api/v1/health") {
+        timeout { requestTimeoutMillis = 4_000 }
+    }.checked().body<HostHealth>().also {
+        check(it.service == "vetro-hostd" && it.status == "ok") { "Сервер не является хостом Vetro AI" }
+    }
+    suspend fun hardware(): HardwareSnapshot = client.get("$baseUrl/api/v1/hardware").body()
+    suspend fun backends(): List<BackendStatus> = client.get("$baseUrl/api/v1/backends").body()
+
+    suspend fun getSettings(): AppSettings = client.get("$baseUrl/api/v1/settings").body()
+    suspend fun saveSettings(settings: AppSettings): AppSettings =
+        client.put("$baseUrl/api/v1/settings") {
+            contentType(ContentType.Application.Json)
+            setBody(settings)
+        }.body()
+
+    suspend fun secretsStatus(): List<SecretStatus> = client.get("$baseUrl/api/v1/secrets/status").body()
+
+    @Serializable
+    private data class SecretBody(val value: String)
+
+    suspend fun setSecret(key: String, value: String) {
+        client.put("$baseUrl/api/v1/secrets/$key") {
+            contentType(ContentType.Application.Json)
+            setBody(SecretBody(value))
+        }.checked()
+    }
+
+    suspend fun deleteSecret(key: String) {
+        client.delete("$baseUrl/api/v1/secrets/$key").checked()
+    }
+
+    suspend fun searchHf(query: String, task: String = "all"): List<HfModelSummary> =
+        client.get("$baseUrl/api/v1/hf/search") {
+            parameter("q", query)
+            if (task != "all") parameter("task", task)
+            parameter("limit", 18)
+        }.body()
+
+    suspend fun hfModelDetail(repoId: String): HfModelDetail =
+        client.get("$baseUrl/api/v1/hf/model/$repoId").body()
+
+    suspend fun listModels(): List<ModelRecord> = client.get("$baseUrl/api/v1/models").body()
+    suspend fun listRunningModels(): List<RunningModelInfo> = client.get("$baseUrl/api/v1/models/running").body()
+    suspend fun storageSummary(): StorageSummary = client.get("$baseUrl/api/v1/models/storage").body()
+
+    @Serializable
+    private data class ImportBody(
+        val path: String,
+        @SerialName("display_name") val displayName: String? = null,
+    )
+
+    suspend fun importLocalModel(path: String, displayName: String? = null): ModelRecord =
+        client.post("$baseUrl/api/v1/models/import") {
+            contentType(ContentType.Application.Json)
+            setBody(ImportBody(path, displayName))
+        }.body()
+
+    private suspend fun HttpResponse.checked(): HttpResponse {
+        if (status.value >= 400) {
+            val reason = runCatching {
+                json.parseToJsonElement(bodyAsText()).jsonObject["error"]?.jsonPrimitive?.content
+            }.getOrNull()
+            if (status.value == 409 && reason == "Задание отменено") throw GenerationCancelled()
+            error(reason ?: "HTTP ${status.value}")
+        }
+        return this
+    }
+
+    suspend fun jobs(): InferenceQueue = client.get("$baseUrl/api/v1/jobs").checked().body()
+
+    suspend fun cancelJob(id: String) {
+        client.delete("$baseUrl/api/v1/jobs/$id").checked()
+    }
+
+    suspend fun startModel(id: String): RunningModelInfo =
+        client.post("$baseUrl/api/v1/models/$id/start") {
+            timeout { requestTimeoutMillis = 420_000 }
+        }.checked().body()
+
+    suspend fun stopModel(id: String) {
+        client.post("$baseUrl/api/v1/models/$id/stop").checked()
+    }
+
+    suspend fun deleteModel(id: String) {
+        client.delete("$baseUrl/api/v1/models/$id").checked()
+    }
+
+    suspend fun listDownloads(): List<DownloadRecord> = client.get("$baseUrl/api/v1/downloads").body()
+
+    @Serializable
+    private data class StartDownloadBody(
+        @SerialName("model_name") val modelName: String,
+        @SerialName("hf_repo_id") val hfRepoId: String,
+        val filename: String,
+        val url: String,
+        @SerialName("expected_size") val expectedSize: Long? = null,
+        @SerialName("expected_sha256") val expectedSha256: String? = null,
+        val quantization: String? = null,
+        val task: String = "text-generation",
+    )
+
+    suspend fun startDownload(
+        modelName: String,
+        repoId: String,
+        file: HfModelFile,
+        task: String,
+    ): DownloadRecord = client.post("$baseUrl/api/v1/downloads") {
+        contentType(ContentType.Application.Json)
+        setBody(
+            StartDownloadBody(
+                modelName = modelName,
+                hfRepoId = repoId,
+                filename = file.filename,
+                url = file.downloadUrl,
+                expectedSize = file.sizeBytes.takeIf { it > 0 },
+                expectedSha256 = file.sha256,
+                quantization = file.quantization,
+                task = task,
+            ),
+        )
+    }.body()
+
+    suspend fun cancelDownload(id: String) {
+        client.post("$baseUrl/api/v1/downloads/$id/cancel")
+    }
+
+    // ---- Chats & Streaming OpenAI API ----
+    suspend fun listChats(): List<ChatSession> = client.get("$baseUrl/api/v1/chats").body()
+
+    @Serializable
+    private data class CreateChatBody(val title: String, @SerialName("model_id") val modelId: String? = null)
+
+    suspend fun createChat(title: String, modelId: String?): ChatSession =
+        client.post("$baseUrl/api/v1/chats") {
+            contentType(ContentType.Application.Json)
+            setBody(CreateChatBody(title, modelId))
+        }.body()
+
+    suspend fun deleteChat(id: String) {
+        client.delete("$baseUrl/api/v1/chats/$id")
+    }
+
+    suspend fun listMessages(chatId: String): List<ChatMessageRecord> =
+        client.get("$baseUrl/api/v1/chats/$chatId/messages").body()
+
+    @Serializable
+    private data class AppendMsgBody(val role: String, val content: String, @SerialName("model_id") val modelId: String? = null)
+
+    suspend fun appendMessage(chatId: String, role: String, content: String, modelId: String?): ChatMessageRecord =
+        client.post("$baseUrl/api/v1/chats/$chatId/messages") {
+            contentType(ContentType.Application.Json)
+            setBody(AppendMsgBody(role, content, modelId))
+        }.body()
+
+    @Serializable
+    data class OpenAiMsg(val role: String, val content: String)
+
+    @Serializable
+    data class OpenAiChatReq(
+        val model: String,
+        val messages: List<OpenAiMsg>,
+        val stream: Boolean = true,
+        val temperature: Float? = null,
+        @SerialName("top_p") val topP: Float? = null,
+        @SerialName("max_tokens") val maxTokens: Int? = null,
+        val seed: Long? = null,
+    )
+
+    /** Потоковое чтение SSE из OpenAI-совместимого `/v1/chat/completions` */
+    fun streamChatCompletion(req: OpenAiChatReq): Flow<String> = flow {
+        client.preparePost("$baseUrl/v1/chat/completions") {
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }.execute { response ->
+            response.checked()
+            val channel = response.bodyAsChannel()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                val trimmed = line.trim()
+                if (!trimmed.startsWith("data:")) continue
+                val payload = trimmed.removePrefix("data:").trim()
+                if (payload == "[DONE]") return@execute
+                if (payload.isEmpty()) continue
+                val piece = decodeDelta(payload)
+                if (!piece.isNullOrEmpty()) emit(piece)
+            }
+            error("Соединение прервано до завершения ответа")
+        }
+    }
+
+    // ---- Vetro Pipelines ----
+    suspend fun listPipelines(): List<PipelineRecord> = client.get("$baseUrl/api/v1/pipelines").body()
+
+    suspend fun savePipeline(graph: PipelineGraph): PipelineRecord =
+        client.post("$baseUrl/api/v1/pipelines") {
+            contentType(ContentType.Application.Json)
+            setBody(graph)
+        }.body()
+
+    suspend fun validatePipeline(graph: PipelineGraph): CompiledExecutionPlan =
+        client.post("$baseUrl/api/v1/pipelines/validate") {
+            contentType(ContentType.Application.Json)
+            setBody(graph)
+        }.body()
+
+    @Serializable
+    private data class RunPipelineBody(val inputs: Map<String, String> = emptyMap(), val graph: PipelineGraph? = null)
+
+    suspend fun runPipeline(graph: PipelineGraph, inputs: Map<String, String> = emptyMap()): PipelineRunReport =
+        client.post("$baseUrl/api/v1/pipelines/${graph.id}/run") {
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+            contentType(ContentType.Application.Json)
+            setBody(RunPipelineBody(inputs, graph))
+        }.body()
+
+    // ---- Cloud GPU ----
+    suspend fun cloudOffers(repo: String, file: String, minutes: Int, provider: String = "vast_ai"): CloudOffersResponse =
+        client.get("$baseUrl/api/v1/cloud/offers") {
+            parameter("repo", repo)
+            parameter("filename", file)
+            parameter("limit_minutes", minutes)
+            parameter("provider", provider)
+        }.checked().body()
+
+    suspend fun cloudSessions(): CloudSessionsResponse =
+        client.get("$baseUrl/api/v1/cloud/sessions").checked().body()
+
+    @Serializable
+    private data class Confirmation(
+        @SerialName("confirmed_by_user") val confirmed: Boolean,
+        @SerialName("quote_id") val quoteId: String? = null,
+        @SerialName("current_expiry") val currentExpiry: Long? = null,
+    )
+
+    @Serializable
+    private data class TpuProbe(val profile: String, val hourly: Double,
+        @SerialName("gpu_per_million") val gpu: Double,
+        @SerialName("confirmed_by_user") val confirmed: Boolean)
+
+    suspend fun probeTpu(profile: String, hourly: Double, gpu: Double): TpuBenchmark =
+        client.post("$baseUrl/api/v1/cloud/tpu/probe") {
+            timeout { requestTimeoutMillis = 360_000 }
+            contentType(ContentType.Application.Json)
+            setBody(TpuProbe(profile, hourly, gpu, true))
+        }.checked().body()
+
+    suspend fun connectTpu(id: String): CloudSessionRecord =
+        client.post("$baseUrl/api/v1/cloud/tpu/connect") {
+            contentType(ContentType.Application.Json)
+            setBody(Confirmation(true, quoteId = id))
+        }.checked().body()
+
+    suspend fun startCloudSession(quote: String): CloudSessionRecord =
+        client.post("$baseUrl/api/v1/cloud/sessions") {
+            contentType(ContentType.Application.Json)
+            setBody(Confirmation(true, quoteId = quote))
+        }.checked().body()
+
+    suspend fun extendCloudSession(session: CloudSessionRecord): CloudSessionRecord =
+        client.post("$baseUrl/api/v1/cloud/sessions/${session.id}/extend") {
+            contentType(ContentType.Application.Json)
+            setBody(Confirmation(true, currentExpiry = session.expiresAtMs))
+        }.checked().body()
+
+    suspend fun stopCloudSession(id: String): CloudSessionRecord =
+        client.delete("$baseUrl/api/v1/cloud/sessions/$id").checked().body()
+
+    // ---- Pairing, Diagnostics & Updates ----
+    suspend fun createPairingQr(): PairingQrPayload = client.post("$baseUrl/api/v1/pairing/qr").body()
+    suspend fun listPairedClients(): List<PairedClientRecord> = client.get("$baseUrl/api/v1/pairing/clients").body()
+    suspend fun revokePairedClient(id: String) {
+        client.delete("$baseUrl/api/v1/pairing/clients/$id")
+    }
+    suspend fun networkDiagnostics(): NetworkDiagnosticsReport =
+        client.get("$baseUrl/api/v1/network/diagnostics").body()
+    suspend fun updatesStatus(): List<ComponentUpdateStatus> =
+        client.get("$baseUrl/api/v1/updates/status").body()
+
+    // ---- Stage 5 TPU Discovery & Google Colab BYO Provider ----
+    suspend fun listTpuNodes(project: String, zone: String): TpuNodesResponse =
+        client.get("$baseUrl/api/v1/cloud/tpu/nodes") {
+            parameter("project", project)
+            parameter("zone", zone)
+        }.checked().body()
+
+    suspend fun colabStatus(): ColabStatusReport =
+        client.get("$baseUrl/api/v1/cloud/colab/status").checked().body()
+
+    suspend fun colabRecommend(taskKind: String, requiredVramGb: Int, preferredTier: String? = null): ColabRecommendation =
+        client.get("$baseUrl/api/v1/cloud/colab/recommend") {
+            parameter("task_kind", taskKind)
+            parameter("required_vram_gb", requiredVramGb)
+            if (!preferredTier.isNullOrBlank()) parameter("preferred_tier", preferredTier)
+        }.checked().body()
+
+    suspend fun colabStartOAuth(): ColabOAuthStartResponse =
+        client.post("$baseUrl/api/v1/cloud/colab/oauth/start").checked().body()
+
+    @Serializable
+    private data class ColabOAuthExchangeBody(val code: String, val state: String)
+
+    suspend fun colabExchangeOAuth(code: String, state: String) {
+        client.post("$baseUrl/api/v1/cloud/colab/oauth/exchange") {
+            contentType(ContentType.Application.Json)
+            setBody(ColabOAuthExchangeBody(code, state))
+        }.checked()
+    }
+
+    @Serializable
+    private data class ColabStartBody(
+        @SerialName("model_id") val modelId: String,
+        @SerialName("task_kind") val taskKind: String,
+        @SerialName("required_vram_gb") val requiredVramGb: Int,
+        @SerialName("preferred_tier") val preferredTier: String? = null,
+        @SerialName("time_limit_minutes") val timeLimitMinutes: Int,
+        @SerialName("confirmed_by_user") val confirmedByUser: Boolean = true,
+    )
+
+    suspend fun colabStart(
+        modelId: String,
+        taskKind: String,
+        requiredVramGb: Int,
+        preferredTier: String?,
+        timeLimitMinutes: Int,
+    ): CloudSessionRecord = client.post("$baseUrl/api/v1/cloud/colab/start") {
+        contentType(ContentType.Application.Json)
+        setBody(ColabStartBody(modelId, taskKind, requiredVramGb, preferredTier, timeLimitMinutes, true))
+    }.checked().body()
+
+    // ---- Native Modules & Skills ----
+    suspend fun graftStatus(): GraftStatus = client.get("$baseUrl/api/v1/modules/graft/status").body()
+
+    @Serializable
+    private data class GraftQueryBody(val query: String, @SerialName("repo_path") val repoPath: String? = null)
+
+    suspend fun graftQuery(query: String, repoPath: String? = null): GraftQueryResult =
+        client.post("$baseUrl/api/v1/modules/graft/query") {
+            contentType(ContentType.Application.Json)
+            setBody(GraftQueryBody(query, repoPath))
+        }.checked().body()
+
+    suspend fun listRagSources(): List<RagSourceRecord> = client.get("$baseUrl/api/v1/rag/sources").body()
+
+    @Serializable
+    private data class RagIndexBody(val path: String, val name: String? = null)
+
+    suspend fun indexRagPath(path: String, name: String? = null): RagSourceRecord =
+        client.post("$baseUrl/api/v1/rag/index") {
+            contentType(ContentType.Application.Json)
+            setBody(RagIndexBody(path, name))
+        }.checked().body()
+
+    suspend fun deleteRagSource(id: String) {
+        client.delete("$baseUrl/api/v1/rag/sources/$id").checked()
+    }
+
+    @Serializable
+    private data class RagSearchBody(val query: String, @SerialName("top_k") val topK: Int = 6)
+
+    suspend fun ragSearch(query: String, topK: Int = 6): RagSearchResponse =
+        client.post("$baseUrl/api/v1/rag/search") {
+            contentType(ContentType.Application.Json)
+            setBody(RagSearchBody(query, topK))
+        }.checked().body()
+
+    @Serializable
+    private data class WebSearchBody(val query: String, val limit: Int = 6)
+
+    suspend fun webSearch(query: String, limit: Int = 6): WebSearchResponse =
+        client.post("$baseUrl/api/v1/web/search") {
+            contentType(ContentType.Application.Json)
+            setBody(WebSearchBody(query, limit))
+        }.checked().body()
+
+    @Serializable
+    private data class WebFetchBody(val url: String, @SerialName("allow_localhost") val allowLocalhost: Boolean = false)
+
+    suspend fun webFetch(url: String): WebFetchResult =
+        client.post("$baseUrl/api/v1/web/fetch") {
+            contentType(ContentType.Application.Json)
+            setBody(WebFetchBody(url, false))
+        }.checked().body()
+
+    suspend fun listMcpPresets(): List<McpPreset> = client.get("$baseUrl/api/v1/mcp/presets").body()
+    suspend fun listMcpServers(): List<McpServerRecord> = client.get("$baseUrl/api/v1/mcp/servers").body()
+
+    suspend fun saveMcpServer(server: McpServerRecord): McpServerRecord =
+        client.post("$baseUrl/api/v1/mcp/servers") {
+            contentType(ContentType.Application.Json)
+            setBody(server)
+        }.checked().body()
+
+    suspend fun deleteMcpServer(id: String) {
+        client.delete("$baseUrl/api/v1/mcp/servers/$id").checked()
+    }
+
+    suspend fun discoverMcpTools(serverId: String): List<McpDiscoveredTool> =
+        client.post("$baseUrl/api/v1/mcp/servers/$serverId/discover").checked().body()
+
+    @Serializable
+    private data class McpCallBody(
+        @SerialName("tool_name") val toolName: String,
+        val arguments: kotlinx.serialization.json.JsonElement,
+        @SerialName("confirmed_by_user") val confirmedByUser: Boolean,
+    )
+
+    suspend fun callMcpTool(
+        serverId: String,
+        toolName: String,
+        arguments: kotlinx.serialization.json.JsonElement = kotlinx.serialization.json.JsonObject(emptyMap()),
+        confirmedByUser: Boolean = false,
+    ): McpCallResult = client.post("$baseUrl/api/v1/mcp/servers/$serverId/call") {
+        contentType(ContentType.Application.Json)
+        setBody(McpCallBody(toolName, arguments, confirmedByUser))
+    }.checked().body()
+
+    suspend fun listKvSnapshots(): List<KvSnapshotRecord> = client.get("$baseUrl/api/v1/kv/snapshots").body()
+
+    @Serializable
+    private data class KvSaveBody(
+        @SerialName("model_id") val modelId: String,
+        @SerialName("chat_id") val chatId: String? = null,
+        val name: String,
+    )
+
+    suspend fun saveKvSnapshot(modelId: String, chatId: String?, name: String): KvSnapshotRecord =
+        client.post("$baseUrl/api/v1/kv/snapshots/save") {
+            contentType(ContentType.Application.Json)
+            setBody(KvSaveBody(modelId, chatId, name))
+        }.checked().body()
+
+    suspend fun restoreKvSnapshot(id: String) {
+        client.post("$baseUrl/api/v1/kv/snapshots/$id/restore").checked()
+    }
+
+    suspend fun deleteKvSnapshot(id: String) {
+        client.delete("$baseUrl/api/v1/kv/snapshots/$id").checked()
+    }
+
+    suspend fun voiceStatus(): VoiceStatus = client.get("$baseUrl/api/v1/voice/status").body()
+
+    @Serializable
+    private data class VoiceInstallBody(val component: String)
+
+    suspend fun installVoiceComponent(component: String) {
+        client.post("$baseUrl/api/v1/voice/install") {
+            timeout { requestTimeoutMillis = 300_000 }
+            contentType(ContentType.Application.Json)
+            setBody(VoiceInstallBody(component))
+        }.checked()
+    }
+
+    @Serializable
+    private data class VoiceSpeakBody(val text: String, @SerialName("play_locally") val playLocally: Boolean = true)
+
+    suspend fun speakText(text: String, playLocally: Boolean = true): SpeakResponse =
+        client.post("$baseUrl/api/v1/voice/speak") {
+            contentType(ContentType.Application.Json)
+            setBody(VoiceSpeakBody(text, playLocally))
+        }.checked().body()
+
+    @Serializable
+    private data class CompletePairingBody(
+        @SerialName("one_time_token") val oneTimeToken: String,
+        @SerialName("app_name") val appName: String,
+        @SerialName("device_name") val deviceName: String,
+        @SerialName("public_key_b64") val publicKeyB64: String,
+        val scopes: List<String> = listOf("inference:chat", "models:read"),
+    )
+
+    suspend fun completePairing(
+        oneTimeToken: String,
+        appName: String = "Vetro Mind",
+        deviceName: String,
+        publicKeyB64: String,
+    ): PairedClientRecord = client.post("$baseUrl/api/v1/pairing/complete") {
+        contentType(ContentType.Application.Json)
+        setBody(CompletePairingBody(oneTimeToken, appName, deviceName, publicKeyB64))
+    }.checked().body()
+}

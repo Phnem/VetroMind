@@ -1,0 +1,189 @@
+package ai.vetro.ui.screens
+
+import ai.vetro.*
+import ai.vetro.ui.components.*
+import ai.vetro.ui.theme.LocalVetroColors
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.*
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.*
+
+internal val ToolKind.symbol get() = when(this) {
+    ToolKind.Search -> Icons.Outlined.TravelExplore
+    ToolKind.Index -> Icons.Outlined.FindInPage
+    ToolKind.Browser -> Icons.Outlined.Web
+    ToolKind.Python -> Icons.Outlined.Code
+    ToolKind.Bash -> Icons.Outlined.Terminal
+}
+
+@Composable
+internal fun CollectionSheet(title:String, close:()->Unit, content:@Composable ColumnScope.()->Unit) {
+    val c=LocalVetroColors.current
+    Dialog(onDismissRequest=close,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        Box(Modifier.fillMaxSize().padding(10.dp),contentAlignment=Alignment.Center) {
+            Column(Modifier.widthIn(max=560.dp).fillMaxWidth().heightIn(max=720.dp)
+                .clip(RoundedCornerShape(34.dp)).ember()
+                .verticalScroll(rememberScrollState()).padding(20.dp),
+                verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                Row(verticalAlignment=Alignment.CenterVertically) {
+                    Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
+                    Orb(Icons.Outlined.Close,"Закрыть",size=44,onClick=close)
+                }
+                content()
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ToolChoices(select:(ToolKind)->Unit) {
+    val c=LocalVetroColors.current
+    val events by recentTools.collectAsState()
+    var history by remember {mutableStateOf(false)}
+    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+        ToolKind.entries.forEach { kind ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).tap(shape=RoundedCornerShape(20.dp)){ select(kind) }
+                .heightIn(min=64.dp).padding(horizontal=18.dp,vertical=14.dp),
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                Box(Modifier.size(42.dp).background(c.accentDecorative.copy(.12f),RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){
+                    Icon(kind.symbol,null,Modifier.size(22.dp),tint=c.accentText)
+                }
+                Column(Modifier.weight(1f)) {
+                    Text(kind.label,style=MaterialTheme.typography.titleMedium,color=c.textPrimary)
+                    Text(when(kind){
+                        ToolKind.Search->"Приватный поиск через SearXNG"
+                        ToolKind.Index->"Локальный текст, без интернета"
+                        ToolKind.Browser->"Клики и проверка вёрстки"
+                        ToolKind.Python->"Обработка данных в песочнице"
+                        ToolKind.Bash->"Команды в изолированном Linux"
+                    },color=c.textSecondary,fontSize=13.sp,lineHeight=18.sp)
+                }
+                Icon(Icons.Outlined.ChevronRight,null,tint=c.textMuted)
+            }
+        }
+    }
+    if(events.isNotEmpty()){
+        TextButton(onClick={history=!history}) {
+            Text(if(history)"Скрыть журнал" else "Журнал сеанса · ${events.size}",color=c.accentText)
+        }
+        if(history) events.forEach {event ->
+            Text("${event.kind.label} · ${event.status} · ${event.duration} мс · #${event.id}",
+                fontSize=13.sp,lineHeight=18.sp,color=c.textSecondary)
+        }
+    }
+}
+
+@Composable
+internal fun ToolSheet(kind:ToolKind, initial:String, generate:(suspend (String)->String)?,
+                       close:()->Unit, insert:(String)->Unit, save:suspend (String)->Unit) {
+    val c=LocalVetroColors.current
+    val scope=rememberCoroutineScope()
+    var code by remember { mutableStateOf(initial) }
+    var selectors by remember { mutableStateOf("") }
+    var input by remember { mutableStateOf<ToolInput?>(null) }
+    var result by remember { mutableStateOf<ToolResult?>(null) }
+    var job by remember { mutableStateOf<Job?>(null) }
+    var message by remember { mutableStateOf("") }
+    var manual by remember { mutableStateOf(true) }
+    var attempts by remember { mutableStateOf("") }
+    val busy=job!=null
+    fun start(action:suspend ()->Unit) {
+        if(busy)return
+        message=""
+        job=scope.launch(start=CoroutineStart.LAZY) {
+            try {action()} catch(e:TimeoutCancellationException){message="Время вышло. Запуск остановлен."}
+            catch(e:CancellationException){message="Остановлено"; throw e}
+            catch(e:Exception){message=e.message?:"Не удалось завершить операцию"}
+            finally {job=null}
+        }
+        job?.start()
+    }
+    CollectionSheet(kind.label,{ job?.cancel();close() }) {
+        val output=result
+        if(output==null){
+            if(generate!=null) Segments(listOf("Вручную","С помощью модели"),if(manual)0 else 1,!busy){
+                manual=it==0;message=""
+            }
+            Text(if(manual)kind.hint else "Локальная модель подготовит аргументы по задаче. Проверьте их перед запуском.",
+                color=c.textSecondary,fontSize=14.sp,lineHeight=20.sp)
+            TextField(code,{code=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),
+                shape=RoundedCornerShape(20.dp),minLines=if(manual && kind in listOf(ToolKind.Python,ToolKind.Bash))5 else 2,
+                maxLines=9,placeholder={ Text(if(!manual)"Опишите задачу" else when(kind){
+                    ToolKind.Python -> "print(2 + 2)"
+                    ToolKind.Bash -> "pwd"
+                    ToolKind.Browser -> "https://example.org/"
+                    else -> "Что найти?"
+                }) })
+            if(manual && kind==ToolKind.Browser) {
+                TextField(selectors,{selectors=it},enabled=!busy,modifier=Modifier.fillMaxWidth(),maxLines=3,
+                    label={Text("Селекторы для кликов")},placeholder={Text("До трёх, по одному на строку")})
+            }
+            if(manual && kind in listOf(ToolKind.Python,ToolKind.Bash,ToolKind.Index)){
+                TextButton(enabled=!busy,onClick={
+                    runCatching {input=if(input!=null)null else pickToolInput()}.onFailure {message=it.message?:"Не удалось прочитать файл"}
+                }) {Text(input?.let {"Убрать · "+it.name}?:"Выбрать файл до 256 КБ",color=c.accentText)}
+            }
+            if(attempts.isNotEmpty() && attempts!=message) Text(attempts,color=c.textSecondary,fontSize=13.sp)
+            if(!busy) Button(enabled=code.isNotBlank() && (!manual || kind!=ToolKind.Index || input!=null),
+                modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),onClick={
+                start {
+                    if(!manual && generate!=null){
+                        val draft=planTool(kind,code,{message=it;attempts=if(it.startsWith("Исправление"))it else ""},generate)
+                        code=draft.text;selectors=draft.clicks.joinToString("\n");manual=true
+                        message="Черновик готов. Проверьте перед запуском."
+                    } else {
+                        val call=ToolCall(kind,if(kind==ToolKind.Browser)code.trim() else code,selectors.lines().map {it.trim()}.filter {it.isNotEmpty()})
+                        val started=System.currentTimeMillis()
+                        result=runLogged(call,input){message=it}
+                        message="Время выполнения · "+(System.currentTimeMillis()-started)+" мс"
+                    }
+                }
+            }) { Text(if(!manual)"Подготовить" else when(kind){
+                ToolKind.Search->"Отправить запрос"
+                ToolKind.Browser->"Открыть и проверить"
+                ToolKind.Index->"Найти"
+                else->"Выполнить в песочнице"
+            }) }
+        } else {
+            val summary=output.summary(kind)
+            SelectionContainer {
+                Text(summary,Modifier.fillMaxWidth().heightIn(max=300.dp).background(c.surface,RoundedCornerShape(20.dp))
+                    .verticalScroll(rememberScrollState()).padding(16.dp), color=c.textPrimary)
+            }
+            output.files.forEach { (name,data) ->
+                if(kind==ToolKind.Browser) {
+                    remember(data){shotPreview(data)}?.let { bmp ->
+                        Image(bmp,name,Modifier.fillMaxWidth().heightIn(max=310.dp).clip(RoundedCornerShape(20.dp)))
+                    }
+                }
+                TextButton(onClick={
+                    runCatching {if(exportResult(name,data))message="Файл сохранён"}
+                        .onFailure {message="Выберите новое имя для файла"}
+                }) { Text("Сохранить · $name",color=c.accentText) }
+            }
+            Text("В чат можно добавить только текст. Для отправки модели вставьте результат в черновик.",fontSize=13.sp,color=c.textSecondary)
+            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                Button(enabled=!busy,onClick={start{save(summary);close()}}){Text("Добавить в чат")}
+                TextButton(onClick={insert(summary.take(12000));close()}){Text("В черновик",color=c.accentText)}
+                TextButton(onClick={result=null;message=""}){Text("К вводу",color=c.textSecondary)}
+            }
+        }
+        if(message.isNotBlank()) ProviderStatusLine(message)
+        if(busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
+            TextButton(onClick={job?.cancel()}){Text("Остановить",color=c.onDanger)}
+        }
+    }
+}

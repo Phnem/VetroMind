@@ -1,0 +1,433 @@
+mod install;
+pub mod llamacpp;
+pub mod localai;
+#[cfg(test)]
+mod tests;
+
+use crate::advisor::HardwareAdvice;
+use crate::db::ModelRecord;
+use crate::scheduler::{JobError, Scheduler, Source, Ticket};
+use anyhow::{anyhow, bail, Result};
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use tokio::process::Child;
+use tokio::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackendStatus {
+    pub id: String,
+    pub display_name: String,
+    pub available: bool,
+    pub version: Option<String>,
+    pub binary_path: Option<String>,
+    pub capabilities: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RunningModelInfo {
+    pub model_id: String,
+    pub model_name: String,
+    pub backend: String,
+    pub port: u16,
+    pub endpoint_url: String,
+    pub status: String, // "starting" | "ready" | "error"
+    pub gpu_layers: i32,
+    pub context_length: u32,
+    pub started_at_ms: i64,
+    pub last_used_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessagePayload {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatCompletionRequest {
+    pub model: String,
+    pub messages: Vec<ChatMessagePayload>,
+    #[serde(default)]
+    pub stream: bool,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub seed: Option<i64>,
+    #[serde(default)]
+    pub chat_id: Option<String>,
+}
+
+struct ActiveProcess {
+    remote: Option<(Client, i64)>,
+    info: RunningModelInfo,
+    child: Option<Child>,
+    last_used: Arc<AtomicI64>,
+}
+
+pub struct BackendManager {
+    client: Client,
+    engines: std::path::PathBuf,
+    active: Arc<Mutex<HashMap<String, ActiveProcess>>>,
+    next_port: Arc<Mutex<u16>>,
+    pub scheduler: Scheduler,
+    pub lifecycle: Mutex<()>,
+}
+
+impl BackendManager {
+    pub fn new(client: Client, engines: std::path::PathBuf) -> Self {
+        Self {
+            client,
+            engines,
+            scheduler: Scheduler::default(),
+            lifecycle: Mutex::new(()),
+            active: Arc::new(Mutex::new(HashMap::new())),
+            next_port: Arc::new(Mutex::new(11500)),
+        }
+    }
+
+    pub fn detect_backends(&self) -> Vec<BackendStatus> {
+        vec![
+            llamacpp::detect_llama_cpp(&self.engines),
+            localai::detect_localai(),
+        ]
+    }
+
+    pub async fn list_running(&self) -> Vec<RunningModelInfo> {
+        let mut map = self.active.lock().await;
+        // Проверяем, не завершился ли дочерний процесс
+        let mut dead = Vec::new();
+        for (id, proc) in map.iter_mut() {
+            proc.info.last_used_ms = proc.last_used.load(Ordering::Acquire);
+            if let Some(ref mut child) = proc.child {
+                if let Ok(Some(_)) = child.try_wait() {
+                    dead.push(id.clone());
+                }
+            }
+        }
+        for id in dead {
+            map.remove(&id);
+        }
+        map.values().map(|p| p.info.clone()).collect()
+    }
+
+    pub async fn get_running(&self, model_id: &str) -> Option<RunningModelInfo> {
+        let mut map = self.active.lock().await;
+        if let Some(proc) = map.get_mut(model_id) {
+            if let Some(child) = &mut proc.child {
+                if let Ok(Some(_)) = child.try_wait() {
+                    map.remove(model_id);
+                    return None;
+                }
+            }
+            proc.info.last_used_ms = proc.last_used.load(Ordering::Acquire);
+            return Some(proc.info.clone());
+        }
+        None
+    }
+
+    pub async fn start_model(
+        &self,
+        model: &ModelRecord,
+        advice: &HardwareAdvice,
+    ) -> Result<RunningModelInfo> {
+        if !model.verified {
+            bail!("Запрещён запуск непроверенной или неполной модели (док. 04, раздел 1).");
+        }
+        if let Some(existing) = self.get_running(&model.id).await {
+            return Ok(existing);
+        }
+
+        let port = {
+            let mut p = self.next_port.lock().await;
+            let assigned = *p;
+            *p = if *p >= 11599 { 11500 } else { *p + 1 };
+            assigned
+        };
+
+        let engine = if model.format == "gguf" || advice.recommended_engine == "llama_cpp" {
+            "llama_cpp"
+        } else {
+            "localai"
+        };
+
+        let (child, endpoint_url) = match engine {
+            "llama_cpp" => {
+                let bin = match llamacpp::find_llama_server_binary() {
+                    Some(bin) => bin,
+                    None if model.format == "gguf" => {
+                        install::ensure_installed(
+                            &self.client,
+                            &self.engines,
+                            advice.recommended_gpu_layers != 0,
+                        )
+                        .await?
+                    }
+                    None => bail!("Для этой модели нужен совместимый движок"),
+                };
+                let kv_dir = self
+                    .engines
+                    .parent()
+                    .unwrap_or(&self.engines)
+                    .join("kv_snapshots");
+                let mut child = llamacpp::spawn_llama_server(
+                    &bin,
+                    &model.local_path,
+                    port,
+                    advice.recommended_gpu_layers,
+                    advice.recommended_context,
+                    advice.recommended_threads,
+                    Some(&kv_dir),
+                )?;
+                let url = format!("http://127.0.0.1:{port}");
+                llamacpp::wait_until_ready(&self.client, &url, &mut child, 45).await?;
+                (Some(child), url)
+            }
+            "localai" => {
+                let url = localai::resolve_or_spawn_localai(port)?;
+                (None, url)
+            }
+            other => bail!("Неизвестный движок: {other}"),
+        };
+
+        let now = chrono::Utc::now().timestamp_millis();
+        let info = RunningModelInfo {
+            model_id: model.id.clone(),
+            model_name: model.display_name.clone(),
+            backend: engine.to_string(),
+            port,
+            endpoint_url,
+            status: "ready".to_string(),
+            gpu_layers: advice.recommended_gpu_layers,
+            context_length: advice.recommended_context,
+            started_at_ms: now,
+            last_used_ms: now,
+        };
+
+        self.active.lock().await.insert(
+            model.id.clone(),
+            ActiveProcess {
+                remote: None,
+                info: info.clone(),
+                last_used: Arc::new(AtomicI64::new(now)),
+                child,
+            },
+        );
+        Ok(info)
+    }
+
+    pub async fn attach_cloud(
+        &self,
+        id: String,
+        s: &crate::db::CloudSessionRecord,
+        client: Client,
+        url: String,
+    ) {
+        let info = RunningModelInfo {
+            model_id: id.clone(),
+            model_name: s.model_id.clone(),
+            backend: s.provider.clone(),
+            port: 0,
+            endpoint_url: url,
+            status: "ready".into(),
+            gpu_layers: -1,
+            context_length: 8192,
+            started_at_ms: s.started_at_ms,
+            last_used_ms: s.last_activity_ms,
+        };
+        self.active.lock().await.insert(
+            id,
+            ActiveProcess {
+                info,
+                child: None,
+                remote: Some((client, s.expires_at_ms)),
+                last_used: Arc::new(AtomicI64::new(s.last_activity_ms)),
+            },
+        );
+    }
+
+    pub async fn extend_cloud(&self, id: &str, end: i64) {
+        if let Some((_, expiry)) = self
+            .active
+            .lock()
+            .await
+            .get_mut(id)
+            .and_then(|p| p.remote.as_mut())
+        {
+            *expiry = end;
+        }
+    }
+
+    pub async fn detach_cloud(&self, id: &str) {
+        let mut map = self.active.lock().await;
+        map.remove(id);
+        for job in self
+            .scheduler
+            .snapshot()
+            .jobs
+            .into_iter()
+            .filter(|j| j.model_id == id)
+        {
+            self.scheduler.cancel(&job.id);
+        }
+    }
+
+    pub async fn stop_model(&self, model_id: &str) -> Result<bool> {
+        let removed = {
+            let mut map = self.active.lock().await;
+            if map.get(model_id).is_some_and(|p| p.remote.is_some()) {
+                bail!("Завершите аренду в разделе Cloud GPU")
+            }
+            if self.scheduler.busy(model_id) {
+                return Err(JobError::Busy.into());
+            }
+            map.remove(model_id)
+        };
+        if let Some(mut proc) = removed {
+            if let Some(ref mut child) = proc.child {
+                let _ = child.kill().await;
+            }
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
+    pub async fn stop_all(&self) {
+        let mut map = self.active.lock().await;
+        for (_, mut proc) in map.drain() {
+            if let Some(ref mut child) = proc.child {
+                let _ = child.kill().await;
+            }
+        }
+    }
+
+    pub async fn unload_idle_models(&self, idle_minutes: u32) -> usize {
+        if idle_minutes == 0 {
+            return 0;
+        }
+        let cutoff = chrono::Utc::now().timestamp_millis() - i64::from(idle_minutes) * 60_000;
+        let removed = {
+            let mut map = self.active.lock().await;
+            let ids: Vec<_> = map
+                .iter()
+                .filter(|(id, p)| {
+                    p.remote.is_none()
+                        && !self.scheduler.busy(id)
+                        && p.last_used.load(Ordering::Acquire) < cutoff
+                })
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.into_iter()
+                .filter_map(|id| map.remove(&id))
+                .collect::<Vec<_>>()
+        };
+        let count = removed.len();
+        for mut proc in removed {
+            if let Some(child) = &mut proc.child {
+                let _ = child.kill().await;
+            }
+            tracing::info!(model_id = %proc.info.model_id, "Auto-unloaded idle model");
+        }
+        count
+    }
+
+    async fn request(
+        &self,
+        model_id: &str,
+        req: &ChatCompletionRequest,
+        source: Source,
+    ) -> Result<(reqwest::Response, Ticket)> {
+        // Register under the same lock used by stop and auto-unload.
+        let (url, client, served_model, mut ticket) = {
+            let map = self.active.lock().await;
+            let proc = map
+                .get(model_id)
+                .ok_or_else(|| anyhow!("Модель '{model_id}' не запущена"))?;
+            let client = if let Some((client, expiry)) = &proc.remote {
+                if chrono::Utc::now().timestamp_millis() >= *expiry {
+                    bail!("Лимит аренды исчерпан")
+                }
+                client.clone()
+            } else {
+                self.client.clone()
+            };
+            let ticket = self
+                .scheduler
+                .submit(model_id, source, proc.last_used.clone())?;
+            (
+                format!("{}/v1/chat/completions", proc.info.endpoint_url),
+                client,
+                (proc.info.backend == "tpu").then(|| proc.info.model_name.clone()),
+                ticket,
+            )
+        };
+        ticket.wait().await?;
+        if crate::cloud::cloud_model(model_id) {
+            let map = self.active.lock().await;
+            let expiry = map
+                .get(model_id)
+                .and_then(|p| p.remote.as_ref())
+                .map(|(_, end)| *end);
+            if !expiry.is_some_and(|end| end > chrono::Utc::now().timestamp_millis()) {
+                bail!("Аренда завершилась во время ожидания");
+            }
+        }
+        let request = if let Some(model) = served_model {
+            let mut body = serde_json::to_value(req)?;
+            body["model"] = model.into();
+            if let Some(fields) = body.as_object_mut() {
+                fields.retain(|name, v| name != "chat_id" && !v.is_null());
+            }
+            client.post(url).json(&body)
+        } else {
+            client.post(url).json(req)
+        };
+        let response = tokio::select! {
+            biased;
+            err = ticket.cancelled() => return Err(err.into()),
+            result = request.send() => result?,
+        };
+        Ok((response, ticket))
+    }
+
+    pub async fn complete_once(
+        &self,
+        model_id: &str,
+        req: &ChatCompletionRequest,
+    ) -> Result<String> {
+        let mut body = req.clone();
+        body.stream = false;
+        let (resp, mut ticket) = self.request(model_id, &body, Source::Pipeline).await?;
+        let status = resp.status();
+        let data = tokio::select! {
+            biased;
+            err = ticket.cancelled() => return Err(err.into()),
+            result = resp.bytes() => result?,
+        };
+        if !status.is_success() {
+            bail!(
+                "Ошибка инференса ({status}): {}",
+                String::from_utf8_lossy(&data)
+            );
+        }
+        let json: serde_json::Value = serde_json::from_slice(&data)?;
+        Ok(json["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("")
+            .to_string())
+    }
+
+    pub async fn forward_chat_request(
+        &self,
+        model_id: &str,
+        req: &ChatCompletionRequest,
+    ) -> Result<(reqwest::Response, Ticket)> {
+        self.request(model_id, req, Source::Chat).await
+    }
+}

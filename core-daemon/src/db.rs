@@ -1,0 +1,868 @@
+use crate::config::AppSettings;
+use anyhow::Result;
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use std::path::Path;
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModelRecord {
+    pub id: String,
+    pub display_name: String,
+    pub hf_repo_id: Option<String>,
+    pub hf_revision: Option<String>,
+    pub task: String,
+    pub format: String,
+    pub architecture: Option<String>,
+    pub quantization: Option<String>,
+    pub params_billion: Option<f32>,
+    pub context_length: Option<u32>,
+    pub size_bytes: u64,
+    pub sha256: String,
+    pub local_path: String,
+    pub verified: bool,
+    pub source: String, // "huggingface" | "local_import"
+    pub license: Option<String>,
+    pub description: Option<String>,
+    pub engine_hint: String,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadRecord {
+    pub id: String,
+    pub model_name: String,
+    pub hf_repo_id: String,
+    pub filename: String,
+    pub url: String,
+    pub expected_sha256: Option<String>,
+    pub total_bytes: u64,
+    pub downloaded_bytes: u64,
+    pub speed_bps: u64,
+    pub status: String, // "queued" | "downloading" | "verifying" | "completed" | "paused" | "cancelled" | "failed"
+    pub error_message: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatSession {
+    pub id: String,
+    pub title: String,
+    pub model_id: Option<String>,
+    pub created_at_ms: i64,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ChatMessageRecord {
+    pub id: String,
+    pub chat_id: String,
+    pub role: String, // "system" | "user" | "assistant"
+    pub content: String,
+    pub model_id: Option<String>,
+    pub created_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PipelineRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub graph_json: String,
+    pub updated_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PairedClientRecord {
+    pub id: String,
+    pub app_name: String,
+    pub device_name: String,
+    pub public_key_b64: String,
+    pub scopes: Vec<String>,
+    pub created_at_ms: i64,
+    pub last_seen_ms: i64,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CloudSessionRecord {
+    pub id: String,
+    pub provider: String, // "vast_ai" | "runpod"
+    pub external_instance_id: Option<String>,
+    pub model_id: String,
+    pub gpu_name: String,
+    pub hourly_rate_usd: f64,
+    pub time_limit_minutes: u32,
+    pub idle_timeout_minutes: u32,
+    pub status: String, // "provisioning" | "running" | "warning_3m" | "stopping" | "terminated" | "failed"
+    pub endpoint_url: Option<String>,
+    pub started_at_ms: i64,
+    pub last_activity_ms: i64,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageSummary {
+    pub total_unique_blob_bytes: u64,
+    pub logical_model_bytes: u64,
+    pub deduplicated_saved_bytes: u64,
+    pub model_count: usize,
+    pub unique_blob_count: usize,
+}
+
+pub struct Database {
+    conn: Mutex<Connection>,
+}
+
+impl Database {
+    pub fn open(path: &Path) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;",
+        )?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    #[allow(dead_code)]
+    pub fn in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+        let db = Self {
+            conn: Mutex::new(conn),
+        };
+        db.migrate()?;
+        Ok(db)
+    }
+
+    fn migrate(&self) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute_batch(
+            r#"
+            CREATE TABLE IF NOT EXISTS kv_settings (
+                key TEXT PRIMARY KEY,
+                value_json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS model_blobs (
+                sha256 TEXT PRIMARY KEY,
+                file_path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                ref_count INTEGER NOT NULL DEFAULT 1,
+                created_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS models (
+                id TEXT PRIMARY KEY,
+                display_name TEXT NOT NULL,
+                hf_repo_id TEXT,
+                hf_revision TEXT,
+                task TEXT NOT NULL,
+                format TEXT NOT NULL,
+                architecture TEXT,
+                quantization TEXT,
+                params_billion REAL,
+                context_length INTEGER,
+                size_bytes INTEGER NOT NULL,
+                sha256 TEXT NOT NULL,
+                local_path TEXT NOT NULL,
+                verified INTEGER NOT NULL DEFAULT 1,
+                source TEXT NOT NULL,
+                license TEXT,
+                description TEXT,
+                engine_hint TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS downloads (
+                id TEXT PRIMARY KEY,
+                model_name TEXT NOT NULL,
+                hf_repo_id TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                url TEXT NOT NULL,
+                expected_sha256 TEXT,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                downloaded_bytes INTEGER NOT NULL DEFAULT 0,
+                speed_bps INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL,
+                error_message TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS chats (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                model_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_messages (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL,
+                role TEXT NOT NULL,
+                content TEXT NOT NULL,
+                model_id TEXT,
+                created_at_ms INTEGER NOT NULL,
+                FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS pipelines (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL,
+                graph_json TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS paired_clients (
+                id TEXT PRIMARY KEY,
+                app_name TEXT NOT NULL,
+                device_name TEXT NOT NULL,
+                public_key_b64 TEXT NOT NULL,
+                scopes_json TEXT NOT NULL,
+                created_at_ms INTEGER NOT NULL,
+                last_seen_ms INTEGER NOT NULL,
+                revoked INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS cloud_benchmarks (
+                id INTEGER PRIMARY KEY,
+                fingerprint TEXT NOT NULL,
+                tokens INTEGER NOT NULL,
+                elapsed_ms REAL NOT NULL,
+                recorded_at_ms INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS cloud_benchmark_by_model ON cloud_benchmarks(fingerprint,id);
+            CREATE TABLE IF NOT EXISTS cloud_sessions (
+                id TEXT PRIMARY KEY,
+                provider TEXT NOT NULL,
+                external_instance_id TEXT,
+                model_id TEXT NOT NULL,
+                gpu_name TEXT NOT NULL,
+                hourly_rate_usd REAL NOT NULL,
+                time_limit_minutes INTEGER NOT NULL,
+                idle_timeout_minutes INTEGER NOT NULL,
+                status TEXT NOT NULL,
+                endpoint_url TEXT,
+                started_at_ms INTEGER NOT NULL,
+                last_activity_ms INTEGER NOT NULL,
+                expires_at_ms INTEGER NOT NULL
+            );
+            UPDATE cloud_sessions SET status = 'legacy' WHERE external_instance_id IS NULL
+                AND status IN ('running','warning_3m','provisioning');
+            "#,
+        )?;
+        crate::rag::init_rag_schema(&conn)?;
+        crate::mcp::init_mcp_schema(&conn)?;
+        crate::kv_cache::init_kv_schema(&conn)?;
+        Ok(())
+    }
+
+    pub fn with_conn<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&Connection) -> Result<T>,
+    {
+        let conn = self.conn.lock().unwrap();
+        f(&conn)
+    }
+
+    pub fn with_conn_mut<F, T>(&self, f: F) -> Result<T>
+    where
+        F: FnOnce(&mut Connection) -> Result<T>,
+    {
+        let mut conn = self.conn.lock().unwrap();
+        f(&mut conn)
+    }
+
+    // ---- Settings ----
+    pub fn load_settings(&self) -> Result<AppSettings> {
+        let conn = self.conn.lock().unwrap();
+        let json: Option<String> = conn
+            .query_row(
+                "SELECT value_json FROM kv_settings WHERE key = 'app_settings'",
+                [],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match json {
+            Some(s) => Ok(serde_json::from_str(&s).unwrap_or_default()),
+            None => Ok(AppSettings::default()),
+        }
+    }
+
+    pub fn save_settings(&self, settings: &AppSettings) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let json = serde_json::to_string(settings)?;
+        conn.execute(
+            "INSERT INTO kv_settings (key, value_json) VALUES ('app_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json",
+            params![json],
+        )?;
+        Ok(())
+    }
+
+    // ---- Unified Blob Store & Models (док. 04, раздел 7) ----
+    pub fn register_blob_and_model(&self, model: &ModelRecord) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let existing_blob: Option<i64> = tx
+            .query_row(
+                "SELECT ref_count FROM model_blobs WHERE sha256 = ?1",
+                params![model.sha256],
+                |r| r.get(0),
+            )
+            .optional()?;
+
+        if let Some(rc) = existing_blob {
+            tx.execute(
+                "UPDATE model_blobs SET ref_count = ?1 WHERE sha256 = ?2",
+                params![rc + 1, model.sha256],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT INTO model_blobs (sha256, file_path, size_bytes, ref_count, created_at_ms)
+                 VALUES (?1, ?2, ?3, 1, ?4)",
+                params![
+                    model.sha256,
+                    model.local_path,
+                    model.size_bytes as i64,
+                    model.created_at_ms
+                ],
+            )?;
+        }
+
+        tx.execute(
+            "INSERT OR REPLACE INTO models (
+                id, display_name, hf_repo_id, hf_revision, task, format, architecture,
+                quantization, params_billion, context_length, size_bytes, sha256, local_path,
+                verified, source, license, description, engine_hint, created_at_ms
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+            params![
+                model.id,
+                model.display_name,
+                model.hf_repo_id,
+                model.hf_revision,
+                model.task,
+                model.format,
+                model.architecture,
+                model.quantization,
+                model.params_billion,
+                model.context_length,
+                model.size_bytes as i64,
+                model.sha256,
+                model.local_path,
+                if model.verified { 1 } else { 0 },
+                model.source,
+                model.license,
+                model.description,
+                model.engine_hint,
+                model.created_at_ms,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn list_models(&self) -> Result<Vec<ModelRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, display_name, hf_repo_id, hf_revision, task, format, architecture,
+                    quantization, params_billion, context_length, size_bytes, sha256, local_path,
+                    verified, source, license, description, engine_hint, created_at_ms
+             FROM models ORDER BY created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ModelRecord {
+                id: r.get(0)?,
+                display_name: r.get(1)?,
+                hf_repo_id: r.get(2)?,
+                hf_revision: r.get(3)?,
+                task: r.get(4)?,
+                format: r.get(5)?,
+                architecture: r.get(6)?,
+                quantization: r.get(7)?,
+                params_billion: r.get(8)?,
+                context_length: r.get(9)?,
+                size_bytes: r.get::<_, i64>(10)? as u64,
+                sha256: r.get(11)?,
+                local_path: r.get(12)?,
+                verified: r.get::<_, i64>(13)? != 0,
+                source: r.get(14)?,
+                license: r.get(15)?,
+                description: r.get(16)?,
+                engine_hint: r.get(17)?,
+                created_at_ms: r.get(18)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn get_model(&self, id: &str) -> Result<Option<ModelRecord>> {
+        let models = self.list_models()?;
+        Ok(models.into_iter().find(|m| m.id == id))
+    }
+
+    /// Удаляет модель и уменьшает ref_count блоба. Возвращает путь файла к удалению ТОЛЬКО если ref_count == 0.
+    pub fn delete_model_and_decrement_blob(&self, id: &str) -> Result<Option<String>> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+
+        let found: Option<(String, String)> = tx
+            .query_row(
+                "SELECT sha256, source FROM models WHERE id = ?1",
+                params![id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let Some((sha256, source)) = found else {
+            return Ok(None);
+        };
+
+        tx.execute("DELETE FROM models WHERE id = ?1", params![id])?;
+
+        let blob: Option<(String, i64)> = tx
+            .query_row(
+                "SELECT file_path, ref_count FROM model_blobs WHERE sha256 = ?1",
+                params![sha256],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+
+        let mut path_to_delete = None;
+        if let Some((file_path, rc)) = blob {
+            if rc <= 1 {
+                tx.execute("DELETE FROM model_blobs WHERE sha256 = ?1", params![sha256])?;
+                // Не удаляем внешние файлы пользователя, импортированные по ссылке
+                if source != "local_import" {
+                    path_to_delete = Some(file_path);
+                }
+            } else {
+                tx.execute(
+                    "UPDATE model_blobs SET ref_count = ?1 WHERE sha256 = ?2",
+                    params![rc - 1, sha256],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(path_to_delete)
+    }
+
+    #[allow(dead_code)]
+    pub fn find_blob_path(&self, sha256: &str) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let p: Option<String> = conn
+            .query_row(
+                "SELECT file_path FROM model_blobs WHERE sha256 = ?1",
+                params![sha256],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(p)
+    }
+
+    pub fn storage_summary(&self) -> Result<StorageSummary> {
+        let conn = self.conn.lock().unwrap();
+        let (unique_bytes, unique_count): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(size_bytes), 0), COUNT(*) FROM model_blobs",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let (logical_bytes, model_count): (i64, i64) = conn.query_row(
+            "SELECT COALESCE(SUM(size_bytes), 0), COUNT(*) FROM models",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(StorageSummary {
+            total_unique_blob_bytes: unique_bytes as u64,
+            logical_model_bytes: logical_bytes as u64,
+            deduplicated_saved_bytes: (logical_bytes - unique_bytes).max(0) as u64,
+            model_count: model_count as usize,
+            unique_blob_count: unique_count as usize,
+        })
+    }
+
+    // ---- Downloads ----
+    pub fn upsert_download(&self, d: &DownloadRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO downloads (
+                id, model_name, hf_repo_id, filename, url, expected_sha256,
+                total_bytes, downloaded_bytes, speed_bps, status, error_message,
+                created_at_ms, updated_at_ms
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![
+                d.id,
+                d.model_name,
+                d.hf_repo_id,
+                d.filename,
+                d.url,
+                d.expected_sha256,
+                d.total_bytes as i64,
+                d.downloaded_bytes as i64,
+                d.speed_bps as i64,
+                d.status,
+                d.error_message,
+                d.created_at_ms,
+                d.updated_at_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_downloads(&self) -> Result<Vec<DownloadRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, model_name, hf_repo_id, filename, url, expected_sha256,
+                    total_bytes, downloaded_bytes, speed_bps, status, error_message,
+                    created_at_ms, updated_at_ms
+             FROM downloads ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(DownloadRecord {
+                id: r.get(0)?,
+                model_name: r.get(1)?,
+                hf_repo_id: r.get(2)?,
+                filename: r.get(3)?,
+                url: r.get(4)?,
+                expected_sha256: r.get(5)?,
+                total_bytes: r.get::<_, i64>(6)? as u64,
+                downloaded_bytes: r.get::<_, i64>(7)? as u64,
+                speed_bps: r.get::<_, i64>(8)? as u64,
+                status: r.get(9)?,
+                error_message: r.get(10)?,
+                created_at_ms: r.get(11)?,
+                updated_at_ms: r.get(12)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ---- Chats & Messages ----
+    pub fn upsert_chat(&self, chat: &ChatSession) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO chats (id, title, model_id, created_at_ms, updated_at_ms)
+             VALUES (?1,?2,?3,?4,?5)
+             ON CONFLICT(id) DO UPDATE SET title=excluded.title, model_id=excluded.model_id, updated_at_ms=excluded.updated_at_ms",
+            params![chat.id, chat.title, chat.model_id, chat.created_at_ms, chat.updated_at_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_chats(&self) -> Result<Vec<ChatSession>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, title, model_id, created_at_ms, updated_at_ms FROM chats ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(ChatSession {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                model_id: r.get(2)?,
+                created_at_ms: r.get(3)?,
+                updated_at_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn delete_chat(&self, chat_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM chats WHERE id = ?1", params![chat_id])?;
+        Ok(())
+    }
+
+    pub fn add_message(&self, msg: &ChatMessageRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO chat_messages (id, chat_id, role, content, model_id, created_at_ms)
+             VALUES (?1,?2,?3,?4,?5,?6)",
+            params![
+                msg.id,
+                msg.chat_id,
+                msg.role,
+                msg.content,
+                msg.model_id,
+                msg.created_at_ms
+            ],
+        )?;
+        conn.execute(
+            "UPDATE chats SET updated_at_ms = ?1 WHERE id = ?2",
+            params![msg.created_at_ms, msg.chat_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_messages(&self, chat_id: &str) -> Result<Vec<ChatMessageRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, chat_id, role, content, model_id, created_at_ms
+             FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at_ms ASC",
+        )?;
+        let rows = stmt.query_map(params![chat_id], |r| {
+            Ok(ChatMessageRecord {
+                id: r.get(0)?,
+                chat_id: r.get(1)?,
+                role: r.get(2)?,
+                content: r.get(3)?,
+                model_id: r.get(4)?,
+                created_at_ms: r.get(5)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    // ---- Pipelines ----
+    pub fn upsert_pipeline(&self, p: &PipelineRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO pipelines (id, name, description, graph_json, updated_at_ms)
+             VALUES (?1,?2,?3,?4,?5)",
+            params![p.id, p.name, p.description, p.graph_json, p.updated_at_ms],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_pipelines(&self) -> Result<Vec<PipelineRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, name, description, graph_json, updated_at_ms FROM pipelines ORDER BY updated_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(PipelineRecord {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                description: r.get(2)?,
+                graph_json: r.get(3)?,
+                updated_at_ms: r.get(4)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn get_pipeline(&self, id: &str) -> Result<Option<PipelineRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let rec = conn
+            .query_row(
+                "SELECT id, name, description, graph_json, updated_at_ms FROM pipelines WHERE id = ?1",
+                params![id],
+                |r| {
+                    Ok(PipelineRecord {
+                        id: r.get(0)?,
+                        name: r.get(1)?,
+                        description: r.get(2)?,
+                        graph_json: r.get(3)?,
+                        updated_at_ms: r.get(4)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(rec)
+    }
+
+    pub fn delete_pipeline(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("DELETE FROM pipelines WHERE id = ?1", params![id])?;
+        Ok(())
+    }
+
+    // ---- Paired Clients (док. 04, раздел 10) ----
+    pub fn insert_paired_client(&self, c: &PairedClientRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        let scopes_json = serde_json::to_string(&c.scopes)?;
+        conn.execute(
+            "INSERT OR REPLACE INTO paired_clients (
+                id, app_name, device_name, public_key_b64, scopes_json, created_at_ms, last_seen_ms, revoked
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8)",
+            params![
+                c.id,
+                c.app_name,
+                c.device_name,
+                c.public_key_b64,
+                scopes_json,
+                c.created_at_ms,
+                c.last_seen_ms,
+                if c.revoked { 1 } else { 0 }
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_paired_clients(&self) -> Result<Vec<PairedClientRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, app_name, device_name, public_key_b64, scopes_json, created_at_ms, last_seen_ms, revoked
+             FROM paired_clients ORDER BY created_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            let scopes_str: String = r.get(4)?;
+            let scopes: Vec<String> = serde_json::from_str(&scopes_str).unwrap_or_default();
+            Ok(PairedClientRecord {
+                id: r.get(0)?,
+                app_name: r.get(1)?,
+                device_name: r.get(2)?,
+                public_key_b64: r.get(3)?,
+                scopes,
+                created_at_ms: r.get(5)?,
+                last_seen_ms: r.get(6)?,
+                revoked: r.get::<_, i64>(7)? != 0,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+
+    pub fn revoke_paired_client(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "UPDATE paired_clients SET revoked = 1 WHERE id = ?1",
+            params![id],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_benchmark(&self, fingerprint: &str, tokens: u64, ms: f64) -> Result<()> {
+        let mut conn = self.conn.lock().unwrap();
+        let tx = conn.transaction()?;
+        tx.execute(
+            "INSERT INTO cloud_benchmarks(fingerprint,tokens,elapsed_ms,recorded_at_ms)
+            VALUES (?1,?2,?3,?4)",
+            params![
+                fingerprint,
+                tokens,
+                ms,
+                chrono::Utc::now().timestamp_millis()
+            ],
+        )?;
+        tx.execute("DELETE FROM cloud_benchmarks WHERE fingerprint=?1 AND id <=
+            (SELECT id FROM cloud_benchmarks WHERE fingerprint=?1 ORDER BY id DESC LIMIT 1 OFFSET 100)",[fingerprint])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn speeds(&self, fingerprint: &str) -> Result<Vec<f64>> {
+        let conn = self.conn.lock().unwrap();
+        let mut query = conn.prepare(
+            "SELECT tokens*1000.0/elapsed_ms AS speed FROM cloud_benchmarks
+            WHERE fingerprint=?1 AND recorded_at_ms>=?2 ORDER BY speed",
+        )?;
+        let cutoff = (chrono::Utc::now() - chrono::Duration::days(90)).timestamp_millis();
+        let rows = query.query_map(params![fingerprint, cutoff], |row| row.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    // ---- Cloud Sessions ----
+    pub fn upsert_cloud_session(&self, s: &CloudSessionRecord) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO cloud_sessions (
+                id, provider, external_instance_id, model_id, gpu_name, hourly_rate_usd,
+                time_limit_minutes, idle_timeout_minutes, status, endpoint_url,
+                started_at_ms, last_activity_ms, expires_at_ms
+            ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)",
+            params![
+                s.id,
+                s.provider,
+                s.external_instance_id,
+                s.model_id,
+                s.gpu_name,
+                s.hourly_rate_usd,
+                s.time_limit_minutes,
+                s.idle_timeout_minutes,
+                s.status,
+                s.endpoint_url,
+                s.started_at_ms,
+                s.last_activity_ms,
+                s.expires_at_ms
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_cloud_sessions(&self) -> Result<Vec<CloudSessionRecord>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare(
+            "SELECT id, provider, external_instance_id, model_id, gpu_name, hourly_rate_usd,
+                    time_limit_minutes, idle_timeout_minutes, status, endpoint_url,
+                    started_at_ms, last_activity_ms, expires_at_ms
+             FROM cloud_sessions ORDER BY started_at_ms DESC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(CloudSessionRecord {
+                id: r.get(0)?,
+                provider: r.get(1)?,
+                external_instance_id: r.get(2)?,
+                model_id: r.get(3)?,
+                gpu_name: r.get(4)?,
+                hourly_rate_usd: r.get(5)?,
+                time_limit_minutes: r.get(6)?,
+                idle_timeout_minutes: r.get(7)?,
+                status: r.get(8)?,
+                endpoint_url: r.get(9)?,
+                started_at_ms: r.get(10)?,
+                last_activity_ms: r.get(11)?,
+                expires_at_ms: r.get(12)?,
+            })
+        })?;
+        Ok(rows.filter_map(|r| r.ok()).collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blob_deduplication_and_ref_counting_works() {
+        let db = Database::in_memory().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let m1 = ModelRecord {
+            id: "m1".into(),
+            display_name: "Model A".into(),
+            hf_repo_id: Some("org/model".into()),
+            hf_revision: Some("main".into()),
+            task: "text-generation".into(),
+            format: "gguf".into(),
+            architecture: Some("llama".into()),
+            quantization: Some("Q4_K_M".into()),
+            params_billion: Some(7.0),
+            context_length: Some(8192),
+            size_bytes: 4_000_000_000,
+            sha256: "abc123".into(),
+            local_path: "/blobs/abc123".into(),
+            verified: true,
+            source: "huggingface".into(),
+            license: None,
+            description: None,
+            engine_hint: "llama_cpp".into(),
+            created_at_ms: now,
+        };
+        let mut m2 = m1.clone();
+        m2.id = "m2".into();
+        m2.display_name = "Model A (Engine B)".into();
+
+        db.register_blob_and_model(&m1).unwrap();
+        db.register_blob_and_model(&m2).unwrap();
+
+        let summary = db.storage_summary().unwrap();
+        assert_eq!(summary.model_count, 2);
+        assert_eq!(summary.unique_blob_count, 1);
+        assert_eq!(summary.deduplicated_saved_bytes, 4_000_000_000);
+
+        // Deleting m1 must NOT delete the shared blob
+        let del1 = db.delete_model_and_decrement_blob("m1").unwrap();
+        assert!(del1.is_none());
+
+        // Deleting m2 drops ref_count to 0 -> returns blob path for physical removal
+        let del2 = db.delete_model_and_decrement_blob("m2").unwrap();
+        assert_eq!(del2.as_deref(), Some("/blobs/abc123"));
+    }
+}

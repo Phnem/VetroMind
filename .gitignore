@@ -1,0 +1,39 @@
+# Local attachments
+/.codex-attachments/
+__pycache__/
+
+# Rust
+core-daemon/target/
+**/*.rs.bk
+
+# Gradle / Kotlin / Android
+app-kmp/.gradle/
+app-kmp/build/
+app-kmp/*/build/
+app-kmp/local.properties
+app-kmp/keystore.properties
+*.jks
+*.keystore
+*.apk
+*.msi
+*.iml
+.idea/
+.kotlin/
+
+# Runtime data / local models
+.vetro-data/
+*.db
+*.db-wal
+*.db-shm
+*.part
+*.part.map
+*.gguf
+*.safetensors
+*.vetrobackup
+
+# OS
+.DS_Store
+Thumbs.db
+
+# graft's local graph cache — regenerable, not committed (run `graft build`).
+/graft/
