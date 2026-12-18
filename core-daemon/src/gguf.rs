@@ -127,6 +127,27 @@ struct GgufHeader {
     context_length: Option<u32>,
     block_count: Option<u32>,
     embedding_length: Option<u32>,
+    expert_count: Option<u32>,
+    expert_used_count: Option<u32>,
+}
+
+/// What the launcher needs from the header without hashing the file again.
+#[derive(Debug, Clone, Default)]
+pub struct ModelTraits {
+    pub architecture: Option<String>,
+    pub block_count: Option<u32>,
+    pub expert_count: Option<u32>,
+    pub expert_used_count: Option<u32>,
+}
+
+pub fn read_traits(path: &Path) -> Option<ModelTraits> {
+    let hdr = parse_gguf_header(path).ok()?;
+    Some(ModelTraits {
+        architecture: hdr.architecture,
+        block_count: hdr.block_count,
+        expert_count: hdr.expert_count,
+        expert_used_count: hdr.expert_used_count,
+    })
 }
 
 fn read_u8<R: Read>(r: &mut R) -> Result<u8> {
@@ -250,8 +271,12 @@ fn parse_gguf_header(path: &Path) -> Result<GgufHeader> {
     let embedding_length = ints
         .get(&format!("{prefix}.embedding_length"))
         .map(|&v| v as u32);
+    let expert_count = ints.get(&format!("{prefix}.expert_count")).map(|&v| v as u32);
+    let expert_used_count = ints.get(&format!("{prefix}.expert_used_count")).map(|&v| v as u32);
 
     Ok(GgufHeader {
+        expert_count,
+        expert_used_count,
         version,
         tensor_count,
         architecture,

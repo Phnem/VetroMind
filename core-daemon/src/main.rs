@@ -3,6 +3,7 @@ mod api;
 mod backends;
 mod backup;
 mod cloud;
+mod cloudflare;
 mod config;
 mod db;
 mod downloader;
@@ -11,6 +12,7 @@ mod graft_mod;
 mod hardware;
 mod hf;
 mod kv_cache;
+mod launch;
 mod mcp;
 mod media;
 mod pairing;
@@ -87,7 +89,7 @@ async fn main() -> Result<()> {
     let primary_is_wildcard = bind_host == "0.0.0.0" || bind_host == "::";
 
     let http = Client::builder()
-        .user_agent("VetroMind-Host/0.3-Alpha")
+        .user_agent("VetroMind-Host/0.4-Alpha")
         .build()?;
 
     let initial_hw = probe_hardware(&paths.data_dir);
@@ -179,7 +181,7 @@ async fn main() -> Result<()> {
 
     let app = build_router(state.clone());
     let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
-    tracing::info!("Vetro Mind 0.3-Alpha Inference Host daemon listening on http://{addr}");
+    tracing::info!("Vetro Mind 0.4-Alpha Inference Host daemon listening on http://{addr}");
     tracing::info!("Data directory: {}", state.paths.data_dir.display());
 
     let listener = tokio::net::TcpListener::bind(addr).await?;

@@ -106,6 +106,29 @@ class VetroHostClient(
         }.checked()
     }
 
+    @Serializable
+    private data class CloudflareDeployBody(
+        @SerialName("account_id") val accountId: String,
+        @SerialName("api_token") val apiToken: String,
+        @SerialName("remember_token") val rememberToken: Boolean,
+    )
+
+    suspend fun cloudflareStatus(): CloudflareStatus = client.get("$baseUrl/api/v1/cloudflare/relay").checked().body()
+
+    /** Deploys the relay Worker to the user's own Cloudflare account and returns its workers.dev address. */
+    suspend fun cloudflareDeploy(accountId: String, apiToken: String, rememberToken: Boolean): String {
+        val response = client.post("$baseUrl/api/v1/cloudflare/relay/deploy") {
+            timeout { requestTimeoutMillis = 90_000 }
+            contentType(ContentType.Application.Json)
+            setBody(CloudflareDeployBody(accountId.trim(), apiToken.trim(), rememberToken))
+        }.checked()
+        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content.orEmpty()
+    }
+
+    suspend fun cloudflareRemove() {
+        client.delete("$baseUrl/api/v1/cloudflare/relay") { timeout { requestTimeoutMillis = 60_000 } }.checked()
+    }
+
     suspend fun deleteSecret(key: String) {
         client.delete("$baseUrl/api/v1/secrets/$key").checked()
     }

@@ -139,6 +139,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/models", get(list_models))
         .route("/api/v1/models/storage", get(storage_summary))
         .route("/api/v1/models/import", post(import_local_model))
+        .route("/api/v1/models/{id}/launch-plan", get(model_launch_plan))
         .route("/api/v1/models/{id}", delete(delete_model))
         .route("/api/v1/models/{id}/start", post(start_model))
         .route("/api/v1/models/{id}/stop", post(stop_model))
@@ -155,6 +156,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/search", get(search_everything))
         .route("/api/v1/media/pull", post(media_pull))
         .route("/api/v1/media/relay", post(media_relay_ticket))
+        .route("/api/v1/cloudflare/relay", get(cloudflare_status).delete(cloudflare_remove))
+        .route("/api/v1/cloudflare/relay/deploy", post(cloudflare_deploy))
         .route("/api/v1/media/{id}", get(media_get).put(media_put))
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route("/api/v1/chats/{id}", delete(delete_chat).patch(edit_chat))
@@ -234,10 +237,16 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
     if matches!(path.as_str(), "/api/v1/health" | "/api/v1/pairing/complete") {
         return next.run(req).await;
     }
-    let local = req
-        .extensions()
-        .get::<ConnectInfo<SocketAddr>>()
-        .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
+    // A tunnel or reverse proxy (cloudflared, nginx) terminates on 127.0.0.1, so a loopback peer address alone
+    // proves nothing: such requests announce themselves with forwarding headers and must carry a paired token.
+    let proxied = ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"]
+        .iter()
+        .any(|h| req.headers().contains_key(*h));
+    let local = !proxied
+        && req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
     if local {
         // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
         // as 127.0.0.1/localhost. A web page that reaches this port through DNS rebinding or a local
@@ -285,7 +294,7 @@ async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         "app": "Vetro Mind",
         "service": "vetro-hostd",
         "pid": std::process::id(),
-        "version": "0.3-Alpha",
+        "version": "0.4-Alpha",
         "running_models": running,
     }))
 }
@@ -580,9 +589,11 @@ async fn start_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
         context_length: model.context_length.unwrap_or(8192),
         block_count: None,
     };
+    let mut spec = spec;
+    crate::launch::apply_traits(&mut spec, std::path::Path::new(&model.local_path));
     let advice = evaluate_installed(&spec, &hw, &settings);
     if model.format == "gguf" {
-        if advice.recommended_gpu_layers == 0
+        if advice.recommended_gpu_layers == 0 && !advice.moe_expert_offload
             && advice.total_required_mb > advice.available_ram_budget_mb
         {
             return err_resp(StatusCode::CONFLICT, format!(
@@ -1953,4 +1964,156 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cloudflare relay (bring-your-own account)
+// ---------------------------------------------------------------------------------------------
+
+fn this_machine_only(addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {
+    let proxied = ["cf-connecting-ip", "x-forwarded-for", "forwarded"].iter().any(|h| headers.contains_key(*h));
+    if proxied || !addr.ip().to_canonical().is_loopback() {
+        return Some(err_resp(StatusCode::FORBIDDEN, "Cloudflare подключается только на самом хосте"));
+    }
+    None
+}
+
+async fn cloudflare_status(State(st): State<Arc<AppState>>) -> Response {
+    let settings = st.db.load_settings().unwrap_or_default();
+    Json(serde_json::json!({
+        "connected": settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty() && st.secrets.get("relay_auth_token").is_some(),
+        "url": settings.cloud_relay_url,
+        "has_api_token": st.secrets.get("cloudflare_api_token").is_some(),
+        "account_id": st.secrets.get("cloudflare_account_id").unwrap_or_default(),
+    }))
+    .into_response()
+}
+
+#[derive(Deserialize)]
+struct CloudflareDeployBody {
+    #[serde(default)]
+    account_id: Option<String>,
+    #[serde(default)]
+    api_token: Option<String>,
+    #[serde(default)]
+    worker_name: Option<String>,
+    /// Keep the token in the host keychain for a later redeploy or removal.
+    #[serde(default)]
+    remember_token: bool,
+}
+
+async fn cloudflare_deploy(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(body): Json<CloudflareDeployBody>,
+) -> Response {
+    if let Some(refusal) = this_machine_only(&addr, &headers) {
+        return refusal;
+    }
+    let account = body.account_id.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        .or_else(|| st.secrets.get("cloudflare_account_id"));
+    let token = body.api_token.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+        .or_else(|| st.secrets.get("cloudflare_api_token"));
+    let (Some(account), Some(token)) = (account, token) else {
+        return err_resp(StatusCode::BAD_REQUEST, "Укажите Account ID и API-токен Cloudflare");
+    };
+    let worker = body.worker_name.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| crate::cloudflare::DEFAULT_WORKER_NAME.into());
+    let reuse = st.secrets.get("relay_auth_token");
+    match crate::cloudflare::deploy(&st.http, &account, &token, &worker, reuse).await {
+        Ok(done) => {
+            let saved = (|| -> anyhow::Result<()> {
+                st.secrets.set("relay_auth_token", &done.relay_secret)?;
+                st.secrets.set("cloudflare_account_id", &account)?;
+                if body.remember_token {
+                    st.secrets.set("cloudflare_api_token", &token)?;
+                }
+                let mut settings = st.db.load_settings()?;
+                settings.cloud_relay_enabled = true;
+                settings.cloud_relay_url = done.url.clone();
+                st.db.save_settings(&settings)
+            })();
+            match saved {
+                Ok(()) => Json(serde_json::json!({ "url": done.url, "redeployed": done.redeployed })).into_response(),
+                Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker развёрнут, но настройки не сохранены: {e}")),
+            }
+        }
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn cloudflare_remove(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Some(refusal) = this_machine_only(&addr, &headers) {
+        return refusal;
+    }
+    // Remote removal needs the token again; without it only the local link is cut.
+    let remote = match (st.secrets.get("cloudflare_account_id"), st.secrets.get("cloudflare_api_token")) {
+        (Some(account), Some(token)) => {
+            Some(crate::cloudflare::remove(&st.http, &account, &token, crate::cloudflare::DEFAULT_WORKER_NAME).await)
+        }
+        _ => None,
+    };
+    let _ = st.secrets.delete("relay_auth_token");
+    let _ = st.secrets.delete("cloudflare_api_token");
+    let _ = st.secrets.delete("cloudflare_account_id");
+    if let Ok(mut settings) = st.db.load_settings() {
+        settings.cloud_relay_enabled = false;
+        settings.cloud_relay_url.clear();
+        let _ = st.db.save_settings(&settings);
+    }
+    match remote {
+        Some(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, format!("Связь удалена на хосте, но Worker в Cloudflare остался: {e}")),
+        Some(Ok(())) => Json(serde_json::json!({ "removed_remote": true })).into_response(),
+        None => Json(serde_json::json!({ "removed_remote": false })).into_response(),
+    }
+}
+
+/// Dry run of what `start` would do: the advisor's verdict and the exact extra llama-server arguments,
+/// without loading anything.
+async fn model_launch_plan(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let model = match st.db.get_model(&id) {
+        Ok(Some(m)) => m,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Модель не найдена"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let settings = st.db.load_settings().unwrap_or_default();
+    let data_dir = st.paths.data_dir.clone();
+    let Ok(hw) = tokio::task::spawn_blocking(move || probe_hardware(&data_dir)).await else {
+        return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Не удалось измерить свободную память");
+    };
+    let mut spec = ModelSpec {
+        name: model.display_name.clone(),
+        task: model.task.clone(),
+        format: model.format.clone(),
+        quantization: model.quantization.clone().unwrap_or_else(|| "Q4_K_M".into()),
+        weights_size_bytes: Some(model.size_bytes),
+        params_billion: model.params_billion,
+        is_moe: false,
+        active_params_billion: None,
+        context_length: model.context_length.unwrap_or(8192),
+        block_count: None,
+    };
+    crate::launch::apply_traits(&mut spec, std::path::Path::new(&model.local_path));
+    let advice = evaluate_installed(&spec, &hw, &settings);
+    let bin = crate::backends::llamacpp::find_llama_server_binary();
+    let caps = bin.as_deref().map(crate::launch::probe_caps).unwrap_or_default();
+    let plan = crate::launch::plan(std::path::Path::new(&model.local_path), &advice, caps);
+    Json(serde_json::json!({
+        "model": model.display_name,
+        "binary": bin.map(|b| b.to_string_lossy().into_owned()),
+        "caps": caps,
+        "settings": {
+            "profile": settings.profile,
+            "kv_cache_quant": settings.kv_cache_quant,
+            "manual_gpu_layers": settings.manual_gpu_layers,
+        },
+        "spec": { "params_b": spec.params_billion, "active_params_b": spec.active_params_billion, "is_moe": spec.is_moe, "block_count": spec.block_count },
+        "advice": advice,
+        "plan": plan,
+    }))
+    .into_response()
 }

@@ -8,7 +8,7 @@ class_name = "MediaObject"
 
 [[migrations]]
 tag = "v1"
-new_classes = ["MediaObject"]
+new_sqlite_classes = ["MediaObject"]
 
 # Set the shared secret once with:  npx wrangler secret put RELAY_TOKEN
 # The same value goes into Vetro Mind → Settings → Access keys → relay_auth_token.

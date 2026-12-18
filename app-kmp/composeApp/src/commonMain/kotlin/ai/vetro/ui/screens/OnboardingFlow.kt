@@ -322,14 +322,6 @@ private fun OnboardingSwipeFooter(
         if (isDark) Color.White.copy(alpha = 0.48f) else Color.Black.copy(alpha = 0.45f),
         MotionTokens.tweenFast(),
     )
-    val dockFill by animateColorAsState(
-        if (isDark) Color(0xFF131417) else Color(0xFFFFFFFF),
-        MotionTokens.tweenEmphasized(),
-    )
-    val dockRim by animateColorAsState(
-        if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.08f),
-        MotionTokens.tweenEmphasized(),
-    )
     val btnFill by animateColorAsState(
         if (isDark) Color.White else Color(0xFF141416),
         MotionTokens.tweenEmphasized(),
@@ -365,8 +357,8 @@ private fun OnboardingSwipeFooter(
             }
         }
 
-        // Interactive "<  swipe to change  >" row
-        Row(
+        // Touch devices swipe; on a PC the big arrows beside the pager do the work.
+        if (!isInferenceHostSupported()) Row(
             horizontalArrangement = Arrangement.spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -392,18 +384,13 @@ private fun OnboardingSwipeFooter(
             ) {
                 Icon(MindIcons.Right, null, tint = hintColor, modifier = Modifier.size(18.dp))
             }
-        }
+        } else Text(text = swipeHint, color = hintColor, fontSize = 13.sp)
 
-        // Docked rounded bottom CTA tray
-        val trayShape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+        // The call-to-action floats on its own: no gray tray behind it.
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .clip(trayShape)
-                .background(dockFill, trayShape)
-                .border(hairline, dockRim, trayShape)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = 28.dp, vertical = 8.dp),
         ) {
             Box(
                 modifier = Modifier
@@ -429,6 +416,29 @@ private fun OnboardingSwipeFooter(
             }
         }
     }
+}
+
+private fun swipeHintText(ru: Boolean): String = when {
+    isInferenceHostSupported() -> if (ru) "стрелки по бокам меняют вариант" else "use the side arrows to change"
+    ru -> "свайп для смены"
+    else -> "swipe to change"
+}
+
+/** Big round arrows at both edges of a pager: a mouse cannot swipe, so a PC needs something to press. */
+@Composable
+private fun BoxScope.PagerSideArrows(isDark: Boolean, visible: Boolean, onPrev: () -> Unit, onNext: () -> Unit) {
+    if (!isInferenceHostSupported() || !visible) return
+    val fill = if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.06f)
+    val tint = if (isDark) Color.White else Color(0xFF141416)
+    @Composable fun arrow(icon: androidx.compose.ui.graphics.vector.ImageVector, align: Alignment, click: () -> Unit) {
+        Box(
+            Modifier.align(align).padding(horizontal = 28.dp).size(72.dp).clip(CircleShape).background(fill, CircleShape)
+                .vetroClickable(shape = CircleShape, pressedScale = 0.9f, onClick = click),
+            contentAlignment = Alignment.Center,
+        ) { Icon(icon, null, tint = tint, modifier = Modifier.size(34.dp)) }
+    }
+    arrow(MindIcons.Left, Alignment.CenterStart, onPrev)
+    arrow(MindIcons.Right, Alignment.CenterEnd, onNext)
 }
 
 @Composable
@@ -470,9 +480,10 @@ private fun LanguageSwipeStep(
                 titleSecondary = if (selectedCode == "ru") "LANGUAGE" else "ЯЗЫК",
             )
 
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
+                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
             ) { page ->
                 val (_, codeLabel, fullName) = options[page]
                 val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue
@@ -508,12 +519,16 @@ private fun LanguageSwipeStep(
                     )
                 }
             }
+            PagerSideArrows(isDark, pagerState.currentPage > 0 || options.size > 1,
+                onPrev = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage - 1 + options.size) % options.size) } },
+                onNext = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1) % options.size) } })
+            }
 
             OnboardingSwipeFooter(
                 pageCount = options.size,
                 currentPage = pagerState.currentPage,
                 isDark = isDark,
-                swipeHint = if (selectedCode == "en") "swipe to change" else "свайп для смены",
+                swipeHint = swipeHintText(selectedCode != "en"),
                 ctaText = strings.continueBtn,
                 onPrev = {
                     val next = (pagerState.currentPage - 1 + options.size) % options.size
@@ -576,9 +591,10 @@ private fun ThemeSwipeStep(
                 titleSecondary = if (isRu) "THEME" else "ТЕМА",
             )
 
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             HorizontalPager(
                 state = pagerState,
-                modifier = Modifier.weight(1f).widthIn(max = 520.dp).fillMaxWidth(),
+                modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
             ) { page ->
                 val darkCard = page == 0
                 val pageOffset = ((pagerState.currentPage - page) + pagerState.currentPageOffsetFraction).absoluteValue
@@ -631,12 +647,16 @@ private fun ThemeSwipeStep(
                     )
                 }
             }
+            PagerSideArrows(isDark, true,
+                onPrev = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1) % 2) } },
+                onNext = { scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1) % 2) } })
+            }
 
             OnboardingSwipeFooter(
                 pageCount = 2,
                 currentPage = pagerState.currentPage,
                 isDark = isDark,
-                swipeHint = if (isRu) "свайп для смены" else "swipe to change",
+                swipeHint = swipeHintText(isRu),
                 ctaText = if (isRu) RuStrings.continueBtn else EnStrings.continueBtn,
                 onPrev = {
                     scope.launch { pagerState.animateScrollToPage((pagerState.currentPage + 1) % 2) }
@@ -672,6 +692,7 @@ private fun ConnectHeroStep(
     var autoStart by remember { mutableStateOf(true) }
     var hostUrlInput by remember { mutableStateOf(currentHostUrl) }
     var showQrScanner by remember { mutableStateOf(false) }
+    var showCloudflare by remember { mutableStateOf(false) }
     var pairingBusy by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
 
@@ -774,6 +795,8 @@ private fun ConnectHeroStep(
                             onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                             onOpenQr = { showQrScanner = true },
+                            onOpenCloudflare = { showCloudflare = true },
+                            cloudflareQueued = PendingCloudflare.isSet,
                         )
                     }
                 }
@@ -825,11 +848,19 @@ private fun ConnectHeroStep(
                         onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                         onOpenQr = { showQrScanner = true },
+                        onOpenCloudflare = { showCloudflare = true },
+                        cloudflareQueued = PendingCloudflare.isSet,
                     )
                 }
             }
         }
 
+        if (showCloudflare) {
+            CloudflareRelaySheet(
+                en = language == "en", status = null, deploy = null, remove = null,
+                onDone = {}, onDismiss = { showCloudflare = false },
+            )
+        }
         if (showQrScanner) {
             QrScannerOverlay(
                 onScanned = { connect(it, true) },
@@ -923,6 +954,8 @@ private fun ConnectControlsBlock(
     onConnectManual: () -> Unit,
     onConnectUsb: () -> Unit,
     onOpenQr: () -> Unit,
+    onOpenCloudflare: () -> Unit = {},
+    cloudflareQueued: Boolean = false,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
 
@@ -995,6 +1028,15 @@ private fun ConnectControlsBlock(
                     checked = autoStart,
                     onCheckedChange = onAutoStartChange,
                 )
+                ai.vetro.ui.motion.MotionTextButton(onClick = onOpenCloudflare) {
+                    Text(
+                        when {
+                            cloudflareQueued -> if (language == "en") "Cloudflare: will connect after start ✓" else "Cloudflare: подключится после запуска ✓"
+                            else -> if (language == "en") "Connect Cloudflare (optional)" else "Подключить Cloudflare (необязательно)"
+                        },
+                        color = textMain, fontSize = 13.sp,
+                    )
+                }
                 Spacer(Modifier.height(4.dp))
                 Box(
                     modifier = Modifier

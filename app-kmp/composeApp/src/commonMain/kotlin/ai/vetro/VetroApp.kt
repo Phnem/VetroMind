@@ -171,6 +171,8 @@ private fun HostSession(
     var hostConnected by remember { mutableStateOf(false) }
     var hostError by remember { mutableStateOf<String?>(null) }
     var statusToast by remember { mutableStateOf<String?>(null) }
+    var cloudflare by remember { mutableStateOf<CloudflareStatus?>(null) }
+    var showCloudflare by remember { mutableStateOf(false) }
 
     var settings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var hardware by remember { mutableStateOf<HardwareSnapshot?>(null) }
@@ -267,6 +269,17 @@ private fun HostSession(
         scope.launch { optional { chats = client.listChats() } }
         scope.launch { optional { savedPipelines = client.listPipelines() } }
         scope.launch { optional { secretStatuses = client.secretsStatus() } }
+        scope.launch {
+            optional { cloudflare = client.cloudflareStatus() }
+            // Credentials typed on the start screen: deploy now that a host is answering, then forget them.
+            if (PendingCloudflare.isSet && profile.local) {
+                val (id, tok) = PendingCloudflare.accountId to PendingCloudflare.token
+                PendingCloudflare.clear()
+                runCatching { client.cloudflareDeploy(id, tok, rememberToken = false) }
+                    .onSuccess { statusToast = "Cloudflare relay: $it"; optional { cloudflare = client.cloudflareStatus() } }
+                    .onFailure { statusToast = it.message }
+            }
+        }
         scope.launch { optional { pairedClients = client.listPairedClients() } }
         scope.launch { optional { netDiagnostics = client.networkDiagnostics() } }
         scope.launch { optional { updates = client.updatesStatus() } }
@@ -500,13 +513,7 @@ private fun HostSession(
                             }
 
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                                AnimatedContent(
-                                    targetState = activeSection,
-                                    transitionSpec = {
-                                        collectionTransition(targetState.ordinal > initialState.ordinal)
-                                    },
-                                    label = "sectionSwitch",
-                                ) { section ->
+                                val sectionContent: @Composable (NavSection) -> Unit = { section ->
                                     VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
@@ -960,9 +967,20 @@ private fun HostSession(
                                             currentLanguage = profile.language,
                                             onChangeLanguage = onLanguageChange,
                                             onOpenQrModal = { openPairingQr() },
+                                            cloudflare = cloudflare,
+                                            onOpenCloudflare = if (profile.local) ({ showCloudflare = true }) else null,
                                         )
                                     }
                                     }
+                                }
+                                if (isWideDesktop) {
+                                    AnimatedContent(
+                                        targetState = activeSection,
+                                        transitionSpec = { collectionTransition(targetState.ordinal > initialState.ordinal) },
+                                        label = "sectionSwitch",
+                                    ) { section -> sectionContent(section) }
+                                } else {
+                                    SectionPager(activeSection, { activeSection = it }, sectionContent)
                                 }
                             }
                         }
@@ -988,9 +1006,18 @@ private fun HostSession(
                 } else {
                     MobileNavigation(
                         activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
-                        Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp).zIndex(VetroStack.Dock),
+                        Modifier.zIndex(VetroStack.Dock),
                     )
                 }
+
+                if (showCloudflare) CloudflareRelaySheet(
+                    en = profile.language == "en",
+                    status = cloudflare,
+                    deploy = { id, tok, keep -> client.cloudflareDeploy(id, tok, keep).also { cloudflare = runCatching { client.cloudflareStatus() }.getOrNull() } },
+                    remove = { client.cloudflareRemove(); cloudflare = runCatching { client.cloudflareStatus() }.getOrNull() },
+                    onDone = { statusToast = it },
+                    onDismiss = { showCloudflare = false },
+                )
 
                 // 3) Floating Frosted Toast Plate (top-center)
                 AppUpdateFloatingBanner(

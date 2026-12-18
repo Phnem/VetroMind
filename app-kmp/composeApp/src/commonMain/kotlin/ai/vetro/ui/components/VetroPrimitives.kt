@@ -26,7 +26,9 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -338,7 +340,8 @@ fun VetroSwitchRow(
     Row(
         modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(VetroRadii.Row))
             .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
-            .padding(vertical = 6.dp),
+            // The 24dp corner clip above would shave the first letters off the title, so keep the text inside it.
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -424,6 +427,7 @@ fun <T> VetroFloatingCapsuleDock(
     actionDescription: String = "",
     onActionClick: (() -> Unit)? = null,
     description: (T) -> String = { it.toString() },
+    onItemBounds: ((T, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
 ) {
     val colors = LocalVetroColors.current
     val capsuleShape = RoundedCornerShape(VetroRadii.DockCapsule)
@@ -468,6 +472,7 @@ fun <T> VetroFloatingCapsuleDock(
                     Box(
                         modifier = Modifier
                             .size(width = itemSlotWidth, height = 44.dp)
+                            .onGloballyPositioned { onItemBounds?.invoke(id, it.boundsInRoot()) }
                             .vetroClickable(
                                 shape = pillShape,
                                 pressedScale = 0.86f,

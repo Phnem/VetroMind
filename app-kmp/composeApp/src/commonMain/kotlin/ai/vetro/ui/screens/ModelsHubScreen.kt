@@ -201,16 +201,15 @@ fun ModelsHubScreen(
                         }
 
                         if (isInferenceHostSupported()) {
-                            MotionOutlinedButton(
+                            VetroSecondaryButton(
+                                "Импортировать локальную модель (.gguf)",
                                 onClick = {
                                     val picked = pickLocalModelFile()
                                     if (picked != null) onImportLocalModel(picked)
                                 },
-                            ) {
-                                Icon(Icons.Outlined.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(8.dp))
-                                Text("Импортировать локальную модель (.gguf)")
-                            }
+                                icon = Icons.Outlined.FolderOpen,
+                                height = 40.dp,
+                            )
                         }
                     }
 
@@ -258,113 +257,113 @@ fun ModelsHubScreen(
         }
     }
 
-    // Модальный диалог выбора файлов / квантования модели Hugging Face
+    // Bottom sheet with the repository's files: parameters and quantization as pills on every version.
     if (selectedHfDetail != null || detailLoading) {
-        VetroAlertDialog(
-            onDismissRequest = onDismissHfDetail,
-            containerColor = colors.surfaceRaised,
-            title = {
-                Text(
-                    selectedHfDetail?.repoId ?: "Загрузка файлов репозитория...",
-                    color = colors.textPrimary,
-                    fontSize = 17.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
-            },
-            text = {
-                if (detailLoading || selectedHfDetail == null) {
-                    Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = colors.accentDecorative)
-                    }
+        CollectionSheet(selectedHfDetail?.repoId ?: "Загрузка файлов репозитория…", onDismissHfDetail) {
+            val dismiss = LocalSheetDismiss.current
+            if (detailLoading || selectedHfDetail == null) {
+                Box(Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = colors.accentDecorative)
+                }
+            } else {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    selectedHfDetail.paramsB?.let { ModelPill(formatParams(it), accent = true) }
+                    selectedHfDetail.activeParamsB?.let { ModelPill("A${formatParams(it)} активных") }
+                    selectedHfDetail.license?.let { ModelPill(it) }
+                    if (selectedHfDetail.gated) ModelPill("Gated")
+                }
+                if (!selectedHfDetail.gated) {
+                    ProviderStatusLine("Для Vast.ai или Runpod выберите публичную модель в одном файле GGUF с SHA-256. Поиск GPU бесплатный.")
                 } else {
-                    Column(
-                        modifier = Modifier.widthIn(min = 480.dp, max = 640.dp).heightIn(max = 420.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    Box(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
+                            .background(colors.warningSurface).padding(12.dp),
                     ) {
-                        if (!selectedHfDetail.gated) {
-                            ProviderStatusLine("Для Vast.ai или Runpod выберите публичную модель в одном файле GGUF с SHA-256. Поиск GPU бесплатный.")
-                        }
-                        if (selectedHfDetail.gated) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(24.dp))
-                                    .background(colors.warningSurface)
-                                    .padding(10.dp),
-                            ) {
-                                Text(
-                                    "Gated-репозиторий: убедитесь, что вы приняли условия на Hugging Face и указали Access Token в Расширенных настройках.",
-                                    color = colors.onWarning,
-                                    fontSize = 12.sp,
-                                )
-                            }
-                        }
-                        if (selectedHfDetail.files.isEmpty()) {
-                            Text(
-                                "В этом репозитории не найдено отдельных файлов .gguf или .safetensors. Попробуйте GGUF-вариант модели.",
-                                color = colors.textSecondary,
-                                fontSize = 13.sp,
-                            )
-                        } else {
-                            LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(selectedHfDetail.files) { file ->
-                                    FlowRow(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(colors.card)
-                                            .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                    ) {
-                                        Column(modifier = Modifier.widthIn(min = 180.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                            Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                                Text(formatBytes(file.sizeBytes), color = colors.textMuted, fontSize = 12.sp)
-                                                file.quantization?.let { q ->
-                                                    Text(q, color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                                }
-                                                CompatibilityBadge(file.advice.compatibility, file.advice.badgeLabel)
-                                            }
-                                            Text(file.advice.summary, color = colors.textSecondary, fontSize = 11.sp, maxLines = 2)
-                                        }
-
-                                        if (!selectedHfDetail.gated && file.sha256 != null &&
-                                            file.filename.endsWith(".gguf", true) && "-of-" !in file.filename &&
-                                            !file.filename.contains("mmproj", true)) {
-                                            MotionTextButton(onClick = {
-                                                onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
-                                                onDismissHfDetail()
-                                            }) { Text("Cloud GPU") }
-                                        }
-                                        MotionButton(
-                                            onClick = {
-                                                onStartDownload(
-                                                    "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: "GGUF"})",
-                                                    selectedHfDetail.repoId,
-                                                    file,
-                                                    selectedHfDetail.task,
-                                                )
-                                                onDismissHfDetail()
-                                            },
-                                            colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                        ) {
-                                            Text("Скачать", fontSize = 12.sp)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        Text(
+                            "Gated-репозиторий: убедитесь, что вы приняли условия на Hugging Face и указали Access Token в разделе «Ключи доступа».",
+                            color = colors.onWarning, fontSize = 12.sp,
+                        )
                     }
                 }
-            },
-            confirmButton = {
-                MotionTextButton(onClick = onDismissHfDetail) {
-                    Text("Закрыть", color = colors.textSecondary)
+                if (selectedHfDetail.files.isEmpty()) {
+                    Text(
+                        "В этом репозитории не найдено отдельных файлов .gguf или .safetensors. Попробуйте GGUF-вариант модели.",
+                        color = colors.textSecondary, fontSize = 13.sp,
+                    )
                 }
-            },
+                selectedHfDetail.files.forEach { file ->
+                    HfFileCard(
+                        file = file,
+                        cloudCapable = !selectedHfDetail.gated && file.sha256 != null &&
+                            file.filename.endsWith(".gguf", true) && file.kind == "model",
+                        onCloud = {
+                            onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
+                            dismiss()
+                        },
+                        onDownload = {
+                            onStartDownload(
+                                "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: file.kind.uppercase()})",
+                                selectedHfDetail.repoId,
+                                file,
+                                selectedHfDetail.task,
+                            )
+                            dismiss()
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Small rounded label for a model fact (size, quantization, kind). */
+@Composable
+internal fun ModelPill(text: String, accent: Boolean = false) {
+    val colors = LocalVetroColors.current
+    Box(
+        Modifier.clip(androidx.compose.foundation.shape.CircleShape)
+            .background(if (accent) colors.accentSoft else colors.inset)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+    ) {
+        Text(
+            text, color = if (accent) colors.accentText else colors.textSecondary,
+            fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
         )
+    }
+}
+
+internal fun formatParams(billions: Float): String =
+    if (billions >= 10f || billions == billions.toInt().toFloat()) "${billions.toInt()}B" else "${(billions * 10).toInt() / 10.0}B"
+
+private fun kindLabel(kind: String): String? = when (kind) {
+    "mmproj" -> "Зрение (mmproj)"
+    "mtp" -> "MTP-драфтер"
+    "dflash" -> "DFlash-драфтер"
+    "shard" -> "Часть модели"
+    else -> null
+}
+
+@Composable
+private fun HfFileCard(file: HfModelFile, cloudCapable: Boolean, onCloud: () -> Unit, onDownload: () -> Unit) {
+    val colors = LocalVetroColors.current
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.card).padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            kindLabel(file.kind)?.let { ModelPill(it, accent = true) }
+            file.paramsB?.let { ModelPill(formatParams(it)) }
+            file.activeParamsB?.let { ModelPill("A${formatParams(it)}") }
+            file.quantization?.let { ModelPill(it, accent = true) }
+            ModelPill(formatBytes(file.sizeBytes))
+            CompatibilityBadge(file.advice.compatibility, file.advice.badgeLabel)
+        }
+        Text(file.advice.summary, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (cloudCapable) VetroSecondaryButton("Cloud GPU", onCloud, Modifier.weight(1f), height = 42.dp)
+            VetroPrimaryButton("Скачать", onDownload, Modifier.weight(1f), height = 42.dp)
+        }
     }
 }
 
@@ -422,11 +421,20 @@ private fun HfModelCard(
                     }
                 }
                 Text(
-                    "${model.task} · ↓ ${formatCount(model.downloads)} · ♥ ${formatCount(model.likes)}" +
-                        (model.estimatedParamsB?.let { " · ~${it}B" } ?: ""),
+                    "${model.task} · ↓ ${formatCount(model.downloads)} · ♥ ${formatCount(model.likes)}",
                     color = colors.textMuted,
                     fontSize = 12.sp,
                 )
+                FlowRow(
+                    Modifier.padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    model.estimatedParamsB?.let { ModelPill(formatParams(it), accent = true) }
+                    model.activeParamsB?.let { ModelPill("A${formatParams(it)}") }
+                    model.quantizations.take(4).forEach { ModelPill(it) }
+                    if (model.quantizations.size > 4) ModelPill("+${model.quantizations.size - 4}")
+                }
             }
             CompatibilityBadge(model.advice.compatibility, model.advice.badgeLabel)
         }
@@ -444,21 +452,8 @@ private fun HfModelCard(
                 fontSize = 12.sp,
             )
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MotionOutlinedButton(
-                    onClick = onLaunchCloud,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                ) {
-                    Icon(Icons.Outlined.Cloud, contentDescription = null, modifier = Modifier.size(15.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("В облаке", fontSize = 12.sp)
-                }
-                MotionButton(
-                    onClick = onInspectFiles,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text("Выбрать файлы", fontSize = 12.sp)
-                }
+                VetroSecondaryButton("В облаке", onLaunchCloud, icon = Icons.Outlined.Cloud, height = 38.dp)
+                VetroPrimaryButton("Выбрать файлы", onInspectFiles, height = 38.dp)
             }
         }
     }
@@ -502,39 +497,22 @@ private fun LocalModelCard(
                     }
                 }
             }
-            Text(
-                buildString {
-                    append(model.format.uppercase())
-                    model.quantization?.let { append(" · $it") }
-                    model.architecture?.let { append(" · $it") }
-                    append(" · ${formatBytes(model.sizeBytes)}")
-                    append(" · SHA-256 ${model.sha256.take(10)}…")
-                },
-                color = colors.textMuted,
-                fontSize = 12.sp,
-            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                model.paramsBillion?.let { ModelPill(formatParams(it), accent = true) }
+                model.quantization?.let { ModelPill(it, accent = true) }
+                ModelPill(model.format.uppercase())
+                model.architecture?.let { ModelPill(it) }
+                ModelPill(formatBytes(model.sizeBytes))
+            }
+            Text("SHA-256 ${model.sha256.take(10)}…", color = colors.textMuted, fontSize = 11.sp)
         }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (running != null) {
-                MotionButton(
-                    onClick = onOpenChat,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
-                ) {
-                    Text("Открыть чат", fontSize = 12.sp)
-                }
-                MotionOutlinedButton(onClick = onStop) {
-                    Text("Остановить", fontSize = 12.sp)
-                }
+                VetroPrimaryButton("Открыть чат", onOpenChat, height = 38.dp)
+                VetroSecondaryButton("Остановить", onStop, height = 38.dp)
             } else {
-                MotionButton(
-                    onClick = onStart,
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
-                ) {
-                    Icon(Icons.Outlined.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(4.dp))
-                    Text("Запустить", fontSize = 12.sp)
-                }
+                VetroPrimaryButton("Запустить", onStart, icon = Icons.Outlined.PlayArrow, height = 38.dp)
             }
             MotionIconButton(onClick = onDelete) {
                 Icon(MindIcons.Trash, contentDescription = "Удалить", tint = colors.textMuted)

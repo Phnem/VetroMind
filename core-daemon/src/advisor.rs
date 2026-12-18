@@ -64,6 +64,10 @@ pub struct HardwareAdvice {
     pub disk_space_ok: bool,
     pub cloud_recommended: bool,
     pub cloud_tiers: Vec<CloudOfferRecommendation>,
+    /// Mixture-of-experts model whose expert tensors stay in system RAM (`--cpu-moe`) while attention,
+    /// shared layers and the KV cache live on the GPU.
+    #[serde(default)]
+    pub moe_expert_offload: bool,
 }
 
 /// Детерминированный Hardware Advisor (док. 02, раздел 7; док. 03, раздел 7).
@@ -222,7 +226,7 @@ fn evaluate(
     let ram_weights = weights_mb.saturating_sub(gpu_weights);
 
     // 8. Вынесение вердикта совместимости и расчёт gpu_layers
-    let (compatibility, badge_label, summary, gpu_layers, tps_range, confidence, cloud_recommended) =
+    let (mut compatibility, mut badge_label, mut summary, mut gpu_layers, mut tps_range, mut confidence, mut cloud_recommended) =
         if !disk_space_ok {
             (
                 CompatibilityLevel::Incompatible,
@@ -319,6 +323,37 @@ fn evaluate(
             )
         };
 
+    // A sparse model only touches a few experts per token. Keeping the expert tensors in RAM (memory-mapped, so
+    // they may even exceed free RAM) and only the dense part on the GPU turns "needs a cloud GPU" into a local
+    // run. Judging it by its total weight, as for a dense model, would refuse something that runs fine.
+    let mut moe_expert_offload = false;
+    if spec.is_moe && spec.format == "gguf" && disk_space_ok && gpu_layers <= 0
+        && matches!(compatibility, CompatibilityLevel::CloudRecommended | CompatibilityLevel::CpuOnly | CompatibilityLevel::PartialOffload)
+    {
+        if let (Some(active), Some(total)) = (spec.active_params_billion, spec.params_billion) {
+            if total > 0.0 && active > 0.0 && active < total && effective_vram_budget > 0 {
+                // Attention + shared tensors + embeddings: well above the active share, never below ~1 GB.
+                let hot_mb = ((weights_mb as f64 * f64::from(active / total) * 1.35) as u64).max(1024);
+                // Compute buffers stay small when the experts do not run on the GPU.
+                let gpu_needs = hot_mb + kv_cache_mb + runtime_overhead_mb.min(1024);
+                let ram_total = hw.ram_total_mb.max(1);
+                if effective_vram_budget >= gpu_needs && weights_mb <= ram_total * 115 / 100 {
+                    moe_expert_offload = true;
+                    compatibility = CompatibilityLevel::PartialOffload;
+                    badge_label = "MoE: эксперты в RAM".to_string();
+                    summary = format!(
+                        "Разреженная модель: ~{:.1} из {:.0} млрд параметров активны на токен. На GPU уйдут внимание, общие слои и KV-кэш (~{:.1} ГБ), эксперты (~{:.1} ГБ) останутся в оперативной памяти и подгружаются через mmap.",
+                        active, total, gpu_needs as f64 / 1024.0, weights_mb.saturating_sub(hot_mb) as f64 / 1024.0
+                    );
+                    gpu_layers = -1;
+                    tps_range = "~8–25 ток/с".to_string();
+                    confidence = "low".to_string();
+                    cloud_recommended = false;
+                }
+            }
+        }
+    }
+
     let recommended_quantization = recommend_quant(spec, effective_vram_budget, profile);
     let cloud_tiers =
         build_cloud_tiers(total_required_mb, settings.cloud_default_time_limit_minutes);
@@ -348,6 +383,7 @@ fn evaluate(
         disk_space_ok,
         cloud_recommended,
         cloud_tiers,
+        moe_expert_offload,
     }
 }
 
@@ -674,5 +710,35 @@ mod tests {
         assert_eq!(advice.compatibility, CompatibilityLevel::PartialOffload);
         assert!(advice.cloud_recommended);
         assert_eq!(advice.cloud_tiers.len(), 3);
+    }
+
+    #[test]
+    fn sparse_model_runs_with_experts_in_ram_instead_of_asking_for_a_cloud_gpu() {
+        // 8 GB GPU, 32 GB RAM, the 37 GB / 35B-A3B file from the field report.
+        let hw = sample_hw(8192, 26000);
+        let settings = AppSettings::default();
+        let mut spec = ModelSpec {
+            name: "Qwen4-35B-A3B".into(),
+            task: "text-generation".into(),
+            format: "gguf".into(),
+            quantization: "Q4_K_M".into(),
+            weights_size_bytes: Some(37_449_203_072),
+            params_billion: Some(35.0),
+            is_moe: false,
+            active_params_billion: None,
+            context_length: 1_048_576,
+            block_count: Some(40),
+        };
+        let dense = evaluate_installed(&spec, &hw, &settings);
+        assert!(!dense.moe_expert_offload);
+        assert_eq!(dense.compatibility, CompatibilityLevel::CloudRecommended);
+
+        spec.is_moe = true;
+        spec.active_params_billion = Some(3.0);
+        let sparse = evaluate_installed(&spec, &hw, &settings);
+        assert!(sparse.moe_expert_offload, "{}", sparse.summary);
+        assert_eq!(sparse.compatibility, CompatibilityLevel::PartialOffload);
+        assert_eq!(sparse.recommended_gpu_layers, -1);
+        assert!(!sparse.cloud_recommended);
     }
 }

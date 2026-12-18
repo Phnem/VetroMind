@@ -1,12 +1,12 @@
 # Run after :composeApp:packageMsi and :composeApp:assembleRelease.
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'app-kmp\composeApp\build'
-$out = Join-Path $PSScriptRoot 'app-kmp\build\release-03'
+$out = Join-Path $PSScriptRoot 'app-kmp\build\release-04'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$base = Join-Path $out 'Vetro-Mind-0.3-Alpha'
+$base = Join-Path $out 'Vetro-Mind-0.4-Alpha'
 $msi = "$base-windows.msi"
 $exe = "$base-windows-setup.exe"
-Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-0.3.0.msi" -Destination $msi -Force
+Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-0.4.0.msi" -Destination $msi -Force
 Copy-Item -LiteralPath "$build\outputs\apk\release\composeApp-release.apk" -Destination "$base-android-signed.apk" -Force
 
 # Use the WiX ExitDialog already present in the jpackage MSI. This also serves the in-app updater.

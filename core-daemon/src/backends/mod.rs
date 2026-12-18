@@ -4,6 +4,7 @@ pub mod localai;
 #[cfg(test)]
 mod tests;
 
+use std::path::Path;
 use crate::advisor::HardwareAdvice;
 use crate::db::ModelRecord;
 use crate::scheduler::{JobError, Scheduler, Source, Ticket};
@@ -178,6 +179,11 @@ impl BackendManager {
                     .parent()
                     .unwrap_or(&self.engines)
                     .join("kv_snapshots");
+                let caps = crate::launch::probe_caps(&bin);
+                let plan = crate::launch::plan(Path::new(&model.local_path), advice, caps);
+                for note in &plan.notes {
+                    tracing::info!(model = %model.display_name, "{note}");
+                }
                 let mut child = llamacpp::spawn_llama_server(
                     &bin,
                     &model.local_path,
@@ -186,6 +192,7 @@ impl BackendManager {
                     advice.recommended_context,
                     advice.recommended_threads,
                     Some(&kv_dir),
+                    &plan.extra_args,
                 )?;
                 let url = format!("http://127.0.0.1:{port}");
                 llamacpp::wait_until_ready(&self.client, &url, &mut child, 45).await?;

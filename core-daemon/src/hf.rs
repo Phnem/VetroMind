@@ -20,6 +20,12 @@ pub struct HfModelSummary {
     pub gated: bool,
     pub tags: Vec<String>,
     pub estimated_params_b: Option<f32>,
+    /// Active parameters of a mixture-of-experts model ("A3B" in the name), if any.
+    #[serde(default)]
+    pub active_params_b: Option<f32>,
+    /// Quantizations found among the repository's GGUF files, smallest first.
+    #[serde(default)]
+    pub quantizations: Vec<String>,
     pub advice: HardwareAdvice,
 }
 
@@ -30,7 +36,18 @@ pub struct HfModelFile {
     pub sha256: Option<String>,
     pub quantization: Option<String>,
     pub download_url: String,
+    /// "model" | "mmproj" (vision) | "mtp" | "dflash" (speculative drafters) | "shard"
+    #[serde(default = "default_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub params_b: Option<f32>,
+    #[serde(default)]
+    pub active_params_b: Option<f32>,
     pub advice: HardwareAdvice,
+}
+
+fn default_kind() -> String {
+    "model".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +59,56 @@ pub struct HfModelDetail {
     pub downloads: u64,
     pub likes: u64,
     pub tags: Vec<String>,
+    #[serde(default)]
+    pub params_b: Option<f32>,
+    #[serde(default)]
+    pub active_params_b: Option<f32>,
     pub files: Vec<HfModelFile>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RawParamCount {
+    #[serde(default)]
+    total: Option<u64>,
+}
+
+/// What a file is for, judged by its name: drafters and the vision projector are not chat models.
+pub fn file_kind(filename: &str) -> &'static str {
+    let lower = filename.to_lowercase();
+    if lower.contains("mmproj") {
+        "mmproj"
+    } else if lower.contains("dflash") {
+        "dflash"
+    } else if lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|t| t == "mtp") {
+        "mtp"
+    } else if lower.contains("-of-") {
+        "shard"
+    } else {
+        "model"
+    }
+}
+
+/// "A3B" / "A22B" in a repository name: the active parameters of a mixture-of-experts model.
+pub fn infer_active_params_from_name(name: &str) -> Option<f32> {
+    let upper = name.to_uppercase();
+    for token in upper.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        if let Some(num) = token.strip_prefix('A').and_then(|t| t.strip_suffix('B')) {
+            if let Ok(v) = num.parse::<f32>() {
+                if (0.1..=700.0).contains(&v) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn round1(v: f32) -> f32 {
+    (v * 10.0).round() / 10.0
+}
+
+fn quant_rank(q: &str) -> u32 {
+    (crate::gguf::bits_per_weight(q) * 10.0) as u32
 }
 
 #[derive(Debug, Deserialize)]
@@ -60,6 +126,36 @@ struct RawHfModel {
     gated: serde_json::Value,
     #[serde(default)]
     siblings: Vec<RawHfSibling>,
+    #[serde(default)]
+    gguf: Option<RawParamCount>,
+    #[serde(default)]
+    safetensors: Option<RawParamCount>,
+}
+
+impl RawHfModel {
+    /// Parameter count in billions: the repository's own metadata first, the name as a fallback.
+    fn params_b(&self) -> Option<f32> {
+        let counted = self
+            .gguf
+            .as_ref()
+            .and_then(|g| g.total)
+            .or_else(|| self.safetensors.as_ref().and_then(|s| s.total))
+            .filter(|n| *n > 50_000_000)
+            .map(|n| round1(n as f32 / 1e9));
+        counted.or_else(|| infer_params_from_name(&self.id))
+    }
+
+    fn quantizations(&self) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .siblings
+            .iter()
+            .filter(|s| s.rfilename.to_lowercase().ends_with(".gguf") && file_kind(&s.rfilename) == "model")
+            .filter_map(|s| infer_quant_from_filename(Path::new(&s.rfilename)))
+            .collect();
+        found.sort_by_key(|q| quant_rank(q));
+        found.dedup();
+        found
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -88,8 +184,11 @@ pub async fn search_models(
     hw: &HardwareSnapshot,
     settings: &AppSettings,
 ) -> Result<Vec<HfModelSummary>> {
+    // `expand` asks the Hub for the parameter count and the file list of every hit in one request.
     let mut url = format!(
-        "{HF_API_BASE}/api/models?sort=downloads&direction=-1&limit={}",
+        "{HF_API_BASE}/api/models?sort=downloads&direction=-1&limit={}\
+         &expand[]=downloads&expand[]=likes&expand[]=tags&expand[]=pipeline_tag&expand[]=gated\
+         &expand[]=gguf&expand[]=safetensors&expand[]=siblings",
         limit.clamp(1, 40)
     );
     let effective_query = if query.trim().is_empty() {
@@ -130,10 +229,12 @@ pub async fn search_models(
                 serde_json::Value::String(s) => !s.is_empty() && s != "false",
                 _ => false,
             };
+            let est_params = m.params_b();
+            let active_params = infer_active_params_from_name(&m.id);
+            let quantizations = m.quantizations();
             let task = m
                 .pipeline_tag
                 .unwrap_or_else(|| infer_task_from_tags(&m.tags));
-            let est_params = infer_params_from_name(&m.id);
             let format = if m.id.to_lowercase().contains("gguf")
                 || m.tags.iter().any(|t| t.eq_ignore_ascii_case("gguf"))
             {
@@ -164,6 +265,8 @@ pub async fn search_models(
                 gated: is_gated,
                 tags: m.tags.into_iter().take(6).collect(),
                 estimated_params_b: est_params,
+                active_params_b: active_params,
+                quantizations,
                 advice,
             }
         })
@@ -191,6 +294,8 @@ pub async fn fetch_model_detail(
         serde_json::Value::String(s) => !s.is_empty() && s != "false",
         _ => false,
     };
+    let repo_params = raw.params_b();
+    let repo_active = infer_active_params_from_name(&raw.id);
     let task = raw
         .pipeline_tag
         .unwrap_or_else(|| infer_task_from_tags(&raw.tags));
@@ -199,7 +304,7 @@ pub async fn fetch_model_detail(
         .iter()
         .find_map(|t| t.strip_prefix("license:"))
         .map(|s| s.to_string());
-    let est_params = infer_params_from_name(&raw.id);
+    let est_params = repo_params;
 
     let mut files: Vec<HfModelFile> = raw
         .siblings
@@ -217,6 +322,10 @@ pub async fn fetch_model_detail(
                 .unwrap_or(0);
             let sha = s.lfs.and_then(|l| l.sha256);
             let quant = infer_quant_from_filename(Path::new(&s.rfilename));
+            let kind = file_kind(&s.rfilename);
+            // A drafter or projector is not the base model: its own name carries its size, or none.
+            let file_params = infer_params_from_name(&s.rfilename).or(if kind == "model" || kind == "shard" { repo_params } else { None });
+            let file_active = infer_active_params_from_name(&s.rfilename).or(if kind == "model" || kind == "shard" { repo_active } else { None });
             let fmt = if s.rfilename.to_lowercase().ends_with(".gguf") {
                 "gguf"
             } else {
@@ -241,6 +350,9 @@ pub async fn fetch_model_detail(
                 size_bytes: size,
                 sha256: sha,
                 quantization: quant,
+                kind: kind.to_string(),
+                params_b: file_params,
+                active_params_b: file_active,
                 advice,
             }
         })
@@ -256,6 +368,8 @@ pub async fn fetch_model_detail(
         downloads: raw.downloads,
         likes: raw.likes,
         tags: raw.tags.into_iter().take(12).collect(),
+        params_b: repo_params,
+        active_params_b: repo_active,
         files,
     })
 }
@@ -339,8 +453,31 @@ fn fallback_curated_catalog(hw: &HardwareSnapshot, settings: &AppSettings) -> Ve
                 gated,
                 tags: vec!["offline-preview".into()],
                 estimated_params_b: Some(params),
+                active_params_b: None,
+                quantizations: vec!["Q4_K_M".into()],
                 advice: evaluate_model(&spec, hw, settings),
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    use super::*;
+
+    #[test]
+    fn reads_size_and_experts_from_names() {
+        assert_eq!(infer_params_from_name("unsloth/Qwen4-35B-A3B-GGUF"), Some(35.0));
+        assert_eq!(infer_active_params_from_name("unsloth/Qwen4-35B-A3B-GGUF"), Some(3.0));
+        assert_eq!(infer_active_params_from_name("meta-llama/Llama-3.1-8B"), None);
+    }
+
+    #[test]
+    fn tells_drafters_and_projectors_from_models() {
+        assert_eq!(file_kind("MTP/dflash-Qwen4-35B-A3B-Q4_K_M.gguf"), "dflash");
+        assert_eq!(file_kind("mtp-Qwen4-35B-A3B-Q4_K_M.gguf"), "mtp");
+        assert_eq!(file_kind("mmproj-F16.gguf"), "mmproj");
+        assert_eq!(file_kind("Qwen4-35B-A3B-Q4_K_M.gguf"), "model");
+        assert_eq!(file_kind("model-00001-of-00003.gguf"), "shard");
+    }
 }

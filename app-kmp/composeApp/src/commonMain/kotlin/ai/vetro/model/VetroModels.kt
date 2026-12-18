@@ -104,6 +104,14 @@ data class AppSettings(
 )
 
 @Serializable
+data class CloudflareStatus(
+    val connected: Boolean = false,
+    val url: String = "",
+    @SerialName("has_api_token") val hasApiToken: Boolean = false,
+    @SerialName("account_id") val accountId: String = "",
+)
+
+@Serializable
 data class SecretStatus(
     val key: String,
     val configured: Boolean,
@@ -171,6 +179,8 @@ data class HfModelSummary(
     val gated: Boolean = false,
     val tags: List<String> = emptyList(),
     @SerialName("estimated_params_b") val estimatedParamsB: Float? = null,
+    @SerialName("active_params_b") val activeParamsB: Float? = null,
+    val quantizations: List<String> = emptyList(),
     val advice: HardwareAdvice,
 )
 
@@ -181,6 +191,10 @@ data class HfModelFile(
     val sha256: String? = null,
     val quantization: String? = null,
     @SerialName("download_url") val downloadUrl: String,
+    /** model | mmproj | mtp | dflash | shard */
+    val kind: String = "model",
+    @SerialName("params_b") val paramsB: Float? = null,
+    @SerialName("active_params_b") val activeParamsB: Float? = null,
     val advice: HardwareAdvice,
 )
 
@@ -193,6 +207,8 @@ data class HfModelDetail(
     val downloads: Long = 0,
     val likes: Long = 0,
     val tags: List<String> = emptyList(),
+    @SerialName("params_b") val paramsB: Float? = null,
+    @SerialName("active_params_b") val activeParamsB: Float? = null,
     val files: List<HfModelFile> = emptyList(),
 )
 

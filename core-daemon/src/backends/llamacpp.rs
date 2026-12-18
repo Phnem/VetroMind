@@ -98,6 +98,7 @@ pub fn spawn_llama_server(
     ctx_size: u32,
     threads: u32,
     slot_save_path: Option<&Path>,
+    extra_args: &[String],
 ) -> Result<Child> {
     let ngl = if gpu_layers < 0 {
         "999".to_string()
@@ -137,6 +138,8 @@ pub fn spawn_llama_server(
         args.push("--slot-save-path".to_string());
         args.push(save_dir.to_string_lossy().to_string());
     }
+
+    args.extend(extra_args.iter().cloned());
 
     let child = command
         .args(&args)

@@ -5,7 +5,7 @@ import androidx.compose.animation.animateContentSize
 import ai.vetro.ui.motion.MotionOutlinedButton
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionButton
-import ai.vetro.ui.components.MindIcons
+import ai.vetro.ui.components.*
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.theme.LocalVetroColors
@@ -58,6 +58,7 @@ internal fun NativeModulesSettingsSection(
     var kvSnapshots by remember { mutableStateOf<List<KvSnapshotRecord>>(emptyList()) }
     var voiceStatus by remember { mutableStateOf<VoiceStatus?>(null) }
     var busyVoiceInstall by remember { mutableStateOf(false) }
+    var voiceOffer by remember { mutableStateOf<VoiceStatus?>(null) }
 
     LaunchedEffect(
         settings.moduleGraftEnabled,
@@ -354,7 +355,15 @@ internal fun NativeModulesSettingsSection(
                 "ASR: ${it.asrEngine} · TTS: ${it.ttsEngine} (тяжёлые пакеты ставятся только по запросу)"
             } ?: "Лениво подключаемый модуль голоса для любой локальной LLM",
             checked = settings.moduleVoiceEnabled,
-            onCheckedChange = { onUpdateSettings(settings.copy(moduleVoiceEnabled = it)) },
+            onCheckedChange = { on ->
+                onUpdateSettings(settings.copy(moduleVoiceEnabled = on))
+                // Switching the voice loop on is the moment to offer the models it cannot work without.
+                if (on) scope.launch {
+                    val status = runCatching { client.voiceStatus() }.getOrNull()
+                    voiceStatus = status
+                    if (status != null && (!status.asrReady || !status.ttsReady)) voiceOffer = status
+                }
+            },
         )
         if (settings.moduleVoiceEnabled && local) {
             Column(
@@ -404,6 +413,51 @@ internal fun NativeModulesSettingsSection(
                     }) { Text("Тест озвучивания", color = colors.accentText, fontSize = 12.sp) }
                 }
             }
+        }
+    }
+
+    voiceOffer?.let { offer ->
+        CollectionSheet("Скачать модели для голоса?", { voiceOffer = null }) {
+            val dismiss = LocalSheetDismiss.current
+            Text(
+                "Голосовому контуру нужны две модели. Они ставятся на хост в изолированное окружение и не нужны, пока вы не используете голос.",
+                color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp,
+            )
+            @Composable fun need(name: String, detail: String, ready: Boolean) {
+                Row(
+                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.card).padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                        Text(detail, color = colors.textMuted, fontSize = 12.sp)
+                    }
+                    ModelPill(if (ready) "Установлено" else "Нужно скачать", accent = !ready)
+                }
+            }
+            need("Whisper ASR", "Распознавание речи (faster-whisper, модель small)", offer.asrReady)
+            need("Piper TTS", "Озвучивание ответов, работает локально", offer.ttsReady)
+            if (!offer.uvAvailable) Text(
+                "На хосте не найден uv: установка может не пройти. Установите uv и повторите.",
+                color = colors.onWarning, fontSize = 12.sp,
+            )
+            VetroPrimaryButton(
+                text = "Скачать", height = 48.dp, modifier = Modifier.fillMaxWidth(),
+                onClick = {
+                    dismiss()
+                    busyVoiceInstall = true
+                    onToast("Скачиваю модели голоса…")
+                    scope.launch {
+                        var failed: String? = null
+                        if (!offer.asrReady) runCatching { client.installVoiceComponent("asr") }.onFailure { failed = "ASR: ${it.message}" }
+                        if (failed == null && !offer.ttsReady) runCatching { client.installVoiceComponent("tts") }.onFailure { failed = "TTS: ${it.message}" }
+                        voiceStatus = runCatching { client.voiceStatus() }.getOrNull() ?: voiceStatus
+                        busyVoiceInstall = false
+                        onToast(failed?.let { "Не удалось установить $it" } ?: "Голосовой контур готов")
+                    }
+                },
+            )
+            VetroSecondaryButton("Позже", dismiss, Modifier.fillMaxWidth(), height = 44.dp)
         }
     }
 

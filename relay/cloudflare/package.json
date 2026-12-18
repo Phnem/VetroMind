@@ -1,0 +1,16 @@
+{
+  "name": "vetro-mind-relay",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Vetro Mind media relay: Cloudflare Worker + SQLite-backed Durable Object",
+  "scripts": { "deploy": "wrangler deploy" },
+  "cloudflare": {
+    "label": "Vetro Mind media relay",
+    "products": ["Workers", "Durable Objects"],
+    "bindings": {
+      "RELAY_TOKEN": {
+        "description": "Shared secret. Paste the same value into Vetro Mind, Settings, Access keys, Cloudflare (or leave it for the app to generate when you deploy from the app instead)."
+      }
+    }
+  }
+}

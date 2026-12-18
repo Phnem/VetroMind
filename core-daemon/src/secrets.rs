@@ -17,6 +17,8 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "colab_client_id",
     "colab_client_secret",
     "relay_auth_token",
+    "cloudflare_api_token",
+    "cloudflare_account_id",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

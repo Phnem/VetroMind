@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.sp
  * Vetro Fixik–styled Settings screen:
  * Centered 680dp editorial column with grouped Vetro cards, live EN/RU & Dark/Light segmented controls,
  * real scannable QR pairing preview + modal trigger, native modules switchboard, OS Keychain secrets,
- * updates, and Vetro Mind 0.3-Alpha info.
+ * updates, and Vetro Mind 0.4-Alpha info.
  */
 @Composable
 fun SettingsScreen(
@@ -59,6 +59,8 @@ fun SettingsScreen(
     onChangeLanguage: ((String) -> Unit)? = null,
     onOpenQrModal: (() -> Unit)? = null,
     usbConnection: Boolean = false,
+    cloudflare: CloudflareStatus? = null,
+    onOpenCloudflare: (() -> Unit)? = null,
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
@@ -368,6 +370,36 @@ fun SettingsScreen(
                 item { modulesSection() }
             }
 
+            // Cloudflare relay (own account): media fallback when the phone is off the home network
+            if (index == 5 && onOpenCloudflare != null) item {
+                VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            VetroSectionLabel("Cloudflare")
+                            VetroStatusPill(
+                                label = if (cloudflare?.connected == true) (if (en) "Connected" else "Подключён") else (if (en) "Not set" else "Не задан"),
+                                color = if (cloudflare?.connected == true) colors.onSuccess else colors.textMuted,
+                                backgroundColor = if (cloudflare?.connected == true) colors.successSurface else colors.inset,
+                            )
+                        }
+                        Text(
+                            if (cloudflare?.connected == true) cloudflare.url
+                            else if (en) "A free relay in your own Cloudflare account for photos and files outside your home network."
+                            else "Бесплатный relay в вашем аккаунте Cloudflare для фото и файлов вне домашней сети.",
+                            color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp,
+                        )
+                        VetroSecondaryButton(
+                            if (cloudflare?.connected == true) (if (en) "Manage" else "Управление") else (if (en) "Connect Cloudflare" else "Подключить Cloudflare"),
+                            onOpenCloudflare, Modifier.fillMaxWidth(), height = 44.dp,
+                        )
+                    }
+                }
+            }
+
             // 4. API Keys & Vault (expandable)
             if (index == 5) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
@@ -402,12 +434,12 @@ fun SettingsScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             SecretRow(
                                 label = "Hugging Face Access Token",
-                                key = "hf_token",
+                                key = "hf_access_token",
                                 value = hfTokenInput,
-                                configured = configuredMap["hf_token"]?.configured == true,
+                                configured = configuredMap["hf_access_token"]?.configured == true,
                                 onValueChange = { hfTokenInput = it },
-                                onSave = { onSaveSecret("hf_token", hfTokenInput); hfTokenInput = "" },
-                                onDelete = { onDeleteSecret("hf_token") },
+                                onSave = { onSaveSecret("hf_access_token", hfTokenInput); hfTokenInput = "" },
+                                onDelete = { onDeleteSecret("hf_access_token") },
                             )
                             SecretRow(
                                 label = "Vast.ai API Key",

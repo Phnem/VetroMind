@@ -12,8 +12,12 @@ import ai.vetro.ui.components.*
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -35,31 +39,71 @@ internal val ToolKind.symbol get() = when(this) {
     ToolKind.Bash -> Icons.Outlined.Terminal
 }
 
+/** Lets anything inside a [CollectionSheet] close it with the exit animation instead of dropping it. */
+internal val LocalSheetDismiss = staticCompositionLocalOf<() -> Unit> { {} }
+
+/**
+ * Vetro Collection bottom sheet: a dimmed scrim fades in while the sheet rises from the bottom edge on
+ * a spring; it leaves the same way (swipe the handle down, tap the scrim or press Close).
+ * [close] runs once the exit animation has finished, so the caller can drop its state then.
+ */
 @Composable
 internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Composable () -> Unit)? = null, content:@Composable ColumnScope.()->Unit) {
     val c=LocalVetroColors.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val hairline = with(density) { 1f.toDp() }
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
+    val dismiss: () -> Unit = { visible.targetState = false }
     LaunchedEffect(visible.isIdle, visible.targetState) {
         if (visible.isIdle && !visible.targetState) close()
     }
-    Dialog(onDismissRequest={ visible.targetState = false },properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        Box(Modifier.fillMaxSize().padding(10.dp),contentAlignment=Alignment.Center) {
+    var drag by remember { mutableFloatStateOf(0f) }
+    val settle by androidx.compose.animation.core.animateFloatAsState(drag, MotionTokens.springSurface(), label = "sheetDrag")
+    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val shape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp)
             androidx.compose.animation.AnimatedVisibility(
                 visibleState = visible,
+                enter = androidx.compose.animation.fadeIn(MotionTokens.easeEnter()),
+                exit = androidx.compose.animation.fadeOut(MotionTokens.easeExit()),
+            ) {
+                Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(if (c.isDark) .52f else .34f))
+                    .clickable(interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null, onClick = dismiss))
+            }
+            androidx.compose.animation.AnimatedVisibility(
+                visibleState = visible,
+                modifier = Modifier.align(Alignment.BottomCenter),
                 enter = slideInVertically(MotionTokens.sheetPresent()) { it },
                 exit = slideOutVertically(MotionTokens.sheetDismissForced()) { it },
             ) {
-            Column(Modifier.widthIn(max=560.dp).fillMaxWidth().heightIn(max=720.dp)
-                .clip(RoundedCornerShape(34.dp)).ember()
-                .verticalScroll(rememberScrollState()).padding(20.dp),
-                verticalArrangement=Arrangement.spacedBy(14.dp)) {
-                Row(verticalAlignment=Alignment.CenterVertically) {
-                    if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
-                    else Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
-                    Orb(MindIcons.Close,"Закрыть",size=44,onClick={ visible.targetState = false })
+                Column(Modifier.widthIn(max=640.dp).fillMaxWidth().heightIn(max=maxHeight - 28.dp)
+                    .graphicsLayer { translationY = settle.coerceAtLeast(0f) }
+                    .clip(shape).background(c.surfaceElevated, shape).border(hairline, c.rim, shape)
+                    .navigationBarsPadding()) {
+                    // Handle: drag it down to dismiss.
+                    Box(Modifier.fillMaxWidth().height(26.dp).pointerInput(Unit) {
+                        detectVerticalDragGestures(
+                            onVerticalDrag = { _, delta -> drag = (drag + delta).coerceAtLeast(0f) },
+                            onDragEnd = { if (drag > 120.dp.toPx()) dismiss() else drag = 0f },
+                            onDragCancel = { drag = 0f },
+                        )
+                    }, contentAlignment = Alignment.Center) {
+                        Box(Modifier.width(40.dp).height(4.dp).background(c.textMuted.copy(.5f), CircleShape))
+                    }
+                    CompositionLocalProvider(LocalSheetDismiss provides dismiss) {
+                        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
+                            .padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+                            verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                            Row(verticalAlignment=Alignment.CenterVertically) {
+                                if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
+                                else Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
+                                Orb(MindIcons.Close,"Закрыть",size=44,onClick=dismiss)
+                            }
+                            content()
+                        }
+                    }
                 }
-                content()
-            }
             }
         }
     }

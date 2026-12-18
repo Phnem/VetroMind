@@ -22,8 +22,14 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Popup
-import androidx.compose.ui.window.PopupProperties
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.onGloballyPositioned
+import kotlin.math.roundToInt
 
 // Collection NavGraph: the departing surface recedes under the incoming page.
 internal fun collectionTransition(forward: Boolean): ContentTransform {
@@ -47,27 +53,78 @@ private sealed interface DockId {
  * Collection-style dock: one capsule with the pages and a "..." slot, plus a separate round
  * search bubble. Pages that do not fit in the capsule live behind "...".
  */
+/** Order of the swipeable pages on a phone: the dock's own pages first, then the ones behind "...". */
+internal val PhoneSections = listOf(
+    NavSection.Chat, NavSection.System, NavSection.Settings,
+    NavSection.Models, NavSection.Cloud, NavSection.Pipelines,
+)
+
+/**
+ * Swipe between screens like the Vetro Collection workspace: the page with the larger index slides over
+ * its neighbour, which sinks back (scale, parallax, dim) instead of travelling along with the finger.
+ */
+@Composable
+internal fun SectionPager(active: NavSection, onActive: (NavSection) -> Unit, content: @Composable (NavSection) -> Unit) {
+    val pager = androidx.compose.foundation.pager.rememberPagerState(PhoneSections.indexOf(active)) { PhoneSections.size }
+    LaunchedEffect(active) {
+        val target = PhoneSections.indexOf(active)
+        if (pager.targetPage != target) pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
+    }
+    LaunchedEffect(pager) {
+        snapshotFlow { pager.settledPage }.collect { onActive(PhoneSections[it]) }
+    }
+    androidx.compose.foundation.pager.HorizontalPager(
+        state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
+    ) { index ->
+        Box(Modifier.fillMaxSize()
+            .graphicsLayer {
+                // Position on screen in page widths: 0 centred, +1 waiting on the right, -1 gone to the left.
+                val offset = (index - pager.currentPage) - pager.currentPageOffsetFraction
+                if (offset < 0f) {
+                    val depth = (-offset).coerceIn(0f, 1f)
+                    val scale = 1f - .06f * depth
+                    scaleX = scale; scaleY = scale
+                    translationX = size.width * depth * .75f
+                }
+            }
+            .drawWithContent {
+                drawContent()
+                val offset = (index - pager.currentPage) - pager.currentPageOffsetFraction
+                if (offset < 0f) drawRect(Color.Black, alpha = .28f * (-offset).coerceIn(0f, 1f))
+            }) { content(PhoneSections[index]) }
+    }
+}
+
 @Composable
 internal fun MobileNavigation(
     selected: NavSection, select: (NavSection) -> Unit, newChat: () -> Unit, search: () -> Unit,
-    backdrop: VetroBackdropState, modifier: Modifier,
+    backdrop: VetroBackdropState, modifier: Modifier, startOpen: Boolean = false,
 ) {
-    var more by remember { mutableStateOf(false) }
-    val c = LocalVetroColors.current
+    var more by remember { mutableStateOf(startOpen) }
+    var origin by remember { mutableStateOf<Rect?>(null) }
+    var container by remember { mutableStateOf<Rect?>(null) }
     val s = vetroStrings()
     val en = s.langCode == "en"
     val primary = listOf(NavSection.Chat, NavSection.System, NavSection.Settings)
     val overflow = listOf(NavSection.Models, NavSection.Cloud, NavSection.Pipelines)
-    Box(modifier) {
+    Box(modifier.fillMaxSize().onGloballyPositioned { container = it.boundsInRoot() }) {
+        DockMoreMenu(
+            expanded = more, origin = origin, container = container, backdrop = backdrop, onDismiss = { more = false },
+            rows = listOf(MoreRow(MindIcons.Edit, s.newChat, false) { newChat() }) + overflow.map { item ->
+                MoreRow(item.icon, if (item == NavSection.Models && !en) "Магазин моделей" else item.localizedTitle(s), selected == item) { select(item) }
+            },
+        )
         VetroFloatingCapsuleDock(
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             items = primary.map { DockId.Page(it) as DockId to it.icon } + (DockId.More to Icons.Rounded.MoreHoriz),
             selected = if (more || selected in overflow) DockId.More else DockId.Page(selected),
             onSelect = { id ->
                 when (id) {
-                    is DockId.Page -> select(id.section)
-                    DockId.More -> more = true
+                    is DockId.Page -> { more = false; select(id.section) }
+                    DockId.More -> more = !more
                 }
             },
+            onItemBounds = { id, bounds -> if (id == DockId.More) origin = bounds },
             backdrop = backdrop,
             description = { id -> when (id) {
                 is DockId.Page -> id.section.localizedTitle(s)
@@ -76,28 +133,87 @@ internal fun MobileNavigation(
             actionIcon = MindIcons.Search,
             actionDescription = if (en) "Search" else "Поиск", onActionClick = search,
         )
-        if (more) Popup(
-            alignment = Alignment.BottomStart,
-            offset = IntOffset(with(androidx.compose.ui.platform.LocalDensity.current) { 16.dp.roundToPx() },
-                with(androidx.compose.ui.platform.LocalDensity.current) { -68.dp.roundToPx() }),
-            properties = PopupProperties(focusable = true), onDismissRequest = { more = false },
+    }
+}
+
+internal class MoreRow(val icon: ImageVector, val text: String, val active: Boolean, val click: () -> Unit)
+
+/**
+ * The "..." menu grows out of its dock slot (Collection's TtmMenu): one glass shell expands from the slot's
+ * bounds to the menu rectangle on a spring while a scrim fades in, and the rows appear one after another,
+ * nearest-to-the-button first. Closing is the same motion backwards, without a bounce.
+ */
+@Composable
+private fun DockMoreMenu(
+    expanded: Boolean, origin: Rect?, container: Rect?, backdrop: VetroBackdropState,
+    rows: List<MoreRow>, onDismiss: () -> Unit,
+) {
+    val c = LocalVetroColors.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val shell by androidx.compose.animation.core.animateFloatAsState(
+        if (expanded) 1f else 0f,
+        if (expanded) MotionTokens.menuPop() else MotionTokens.sheetDismissForced(), label = "dockMore",
+    )
+    val scrim by androidx.compose.animation.core.animateFloatAsState(
+        if (expanded) (if (c.isDark) .42f else .22f) else 0f, MotionTokens.tweenStandard(), label = "dockMoreScrim",
+    )
+    if (!expanded && shell <= .01f) return
+    if (origin == null || container == null) return
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = scrim) }
+            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
+        val menuW = with(density) { 240.dp.toPx() }
+        val rowH = with(density) { 52.dp.toPx() }
+        val pad = with(density) { 8.dp.toPx() }
+        val menuH = rowH * rows.size + pad * 2
+        val gap = with(density) { 12.dp.toPx() }
+        val right = origin.right.coerceAtMost(container.right - with(density) { 12.dp.toPx() })
+        val target = Rect(right - menuW, origin.top - gap - menuH, right, origin.top - gap)
+        fun bounds(): Rect {
+            val p = shell
+            return Rect(
+                lerp(origin.left, target.left, p), lerp(origin.top, target.top, p),
+                lerp(origin.right, target.right, p), lerp(origin.bottom, target.bottom, p),
+            ).translate(-container.left, -container.top)
+        }
+        val shape = RoundedCornerShape(26.dp)
+        Box(
+            Modifier
+                .layout { measurable, _ ->
+                    val b = bounds()
+                    val w = b.width.roundToInt().coerceAtLeast(1)
+                    val h = b.height.roundToInt().coerceAtLeast(1)
+                    val placeable = measurable.measure(Constraints.fixed(w, h))
+                    layout(w, h) { placeable.place(b.left.roundToInt(), b.top.roundToInt()) }
+                }
+                .clip(shape).vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, c.isDark),
+            contentAlignment = Alignment.BottomEnd,
         ) {
-            val state = remember { androidx.compose.animation.core.MutableTransitionState(false).apply { targetState = true } }
-            AnimatedVisibility(visibleState = state, enter = scaleIn(MotionTokens.menuPop(), .8f,
-                androidx.compose.ui.graphics.TransformOrigin(.58f, 1f)) + fadeIn(MotionTokens.easeEnter())) {
-                Column(Modifier.widthIn(max = 268.dp).background(c.surfaceRaised, RoundedCornerShape(30.dp))
-                    .border(1.dp, c.rim, RoundedCornerShape(30.dp)).padding(10.dp)) {
-                    MenuAction(MindIcons.Edit, s.newChat) { more = false; newChat() }
-                    androidx.compose.material3.HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = c.separator)
-                    overflow.forEach { item ->
-                        MenuAction(item.icon, if (item == NavSection.Models && !en) "Магазин моделей" else item.localizedTitle(s),
-                            selected == item) { more = false; select(item) }
-                    }
+            Column(
+                Modifier.requiredSize(with(density) { menuW.toDp() }, with(density) { menuH.toDp() })
+                    .padding(vertical = 8.dp)
+                    .graphicsLayer {
+                        alpha = ((shell - .25f) / .45f).coerceIn(0f, 1f)
+                        val k = (.82f + .18f * shell.coerceIn(0f, 1f))
+                        scaleX = k; scaleY = k
+                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
+                    },
+            ) {
+                rows.forEachIndexed { index, row ->
+                    Box(Modifier.graphicsLayer {
+                        val fromBottom = rows.lastIndex - index
+                        val start = .45f + minOf(.07f, (.97f - .45f - .22f) / (rows.size - 1).coerceAtLeast(1)) * fromBottom
+                        val reveal = ((shell - start) / .22f).coerceIn(0f, 1f)
+                        alpha = reveal
+                        translationY = (1f - reveal) * 10.dp.toPx()
+                    }) { MenuAction(row.icon, row.text, row.active) { onDismiss(); row.click() } }
                 }
             }
         }
     }
 }
+
+private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
 @Composable
 internal fun MenuAction(icon: ImageVector, text: String, active: Boolean = false, click: () -> Unit) {
