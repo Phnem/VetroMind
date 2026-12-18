@@ -21,7 +21,7 @@ mod updater;
 mod voice;
 mod webfetch;
 
-use crate::api::{build_router, AppState, HostEvent};
+use crate::api::{build_router, sync_lan_listener, AppState, HostEvent};
 use crate::backends::BackendManager;
 use crate::cloud::Cloud;
 use crate::config::{default_data_dir, HostPaths};
@@ -80,10 +80,9 @@ async fn main() -> Result<()> {
     let db = Database::open(&paths.db_path)?;
     let settings = db.load_settings().unwrap_or_default();
 
-    // По умолчанию биндим только 127.0.0.1 (док. 01, раздел 12: не открывать незащищённый локальный API публично).
-    if settings.lan_remote_enabled && bind_host == "127.0.0.1" {
-        bind_host = "0.0.0.0".to_string();
-    }
+    // Primary listener stays on bind_host (default 127.0.0.1); LAN interface is managed live via sync_lan_listener
+    // so enabling/disabling LAN remote access takes effect immediately without restarting the daemon.
+    let primary_is_wildcard = bind_host == "0.0.0.0" || bind_host == "::";
 
     let http = Client::builder()
         .user_agent("VetroMind-Host/0.2-Alpha")
@@ -99,10 +98,11 @@ async fn main() -> Result<()> {
     let (events_tx, _) = broadcast::channel::<HostEvent>(128);
 
     let state = Arc::new(AppState {
-        cloud: Cloud::new(bind_host.parse::<std::net::IpAddr>()?.is_loopback())?,
+        cloud: Cloud::new(bind_host.parse::<std::net::IpAddr>()?.is_loopback() && !settings.lan_remote_enabled)?,
         backends: BackendManager::new(http.clone(), paths.engines_dir.clone()),
         paths,
         bind_port,
+        primary_is_wildcard,
         db,
         secrets: SecretStore::os_default(),
         http: http.clone(),
@@ -110,7 +110,12 @@ async fn main() -> Result<()> {
         hardware: RwLock::new(initial_hw),
         download_cancels: Mutex::new(HashMap::new()),
         events_tx,
+        lan_listener: tokio::sync::Mutex::new(None),
     });
+
+    if settings.lan_remote_enabled {
+        sync_lan_listener(&state, true).await;
+    }
 
     state.backends.scheduler.configure(
         settings.do_not_disturb,
@@ -185,6 +190,7 @@ async fn main() -> Result<()> {
             tracing::info!(
                 "Shutting down Vetro Mind Host daemon, stopping active inference backends..."
             );
+            sync_lan_listener(&state, false).await;
             if let Err(e) = state.cloud.tick(&state, true).await {
                 tracing::warn!("Cloud cleanup: {e}");
             }

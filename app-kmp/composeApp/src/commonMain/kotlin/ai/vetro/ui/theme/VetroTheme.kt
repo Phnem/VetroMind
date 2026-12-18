@@ -123,26 +123,26 @@ object VetroStack {
 
 val VetroDarkColors = VetroColors(
     isDark = true,
-    canvas = Color(0xFF191B1F),
-    surface = Color(0xFF1F2126),
-    surfaceRaised = Color(0xFF272A30),
-    surfaceElevated = Color(0xFF22242A),
+    canvas = Color(0xFF0D0E10),
+    surface = Color(0xFF151619),
+    surfaceRaised = Color(0xFF1E2025),
+    surfaceElevated = Color(0xFF17181C),
     field = Color(0x14FFFFFF),
-    bubbleUser = Color(0xFF333336),
-    bubbleAssistant = Color(0xD91E1E20),
-    textPrimary = Color(0xEBFFFFFF),
+    bubbleUser = Color(0xFF2B2C30),
+    bubbleAssistant = Color(0xE017181B),
+    textPrimary = Color(0xF5FFFFFF),
     textSecondary = Color(0xA6FFFFFF),
     textMuted = Color(0x80FFFFFF),
     textQuaternary = Color(0x4DFFFFFF),
-    accent = Color(0xFF00638E),
-    accentHover = Color(0xFF0A739F),
-    accentPressed = Color(0xFF074D6F),
-    accentDecorative = Color(0xFF0A739F),
+    accent = Color(0xFFFFFFFF),
+    accentHover = Color(0xFFE6E6EA),
+    accentPressed = Color(0xFFD0D0D6),
+    accentDecorative = Color(0xFF80C0E9),
     accentText = Color(0xFF80C0E9),
-    accentSoft = Color(0x3300638E),
-    textOnAccent = Color(0xFFFFFFFF),
-    actionFill = Color(0xFF00638E),
-    onActionFill = Color(0xFFFFFFFF),
+    accentSoft = Color(0x2680C0E9),
+    textOnAccent = Color(0xFF111214),
+    actionFill = Color(0xFFFFFFFF),
+    onActionFill = Color(0xFF111214),
     fillHover = Color(0x14FFFFFF),
     fillPressed = Color(0x1FFFFFFF),
     fillSelected = Color(0x1FFFFFFF),
@@ -174,25 +174,25 @@ val VetroDarkColors = VetroColors(
 
 val VetroLightColors = VetroColors(
     isDark = false,
-    canvas = Color(0xFFF3F0EC),
-    surface = Color(0xFFFAF8F5),
-    surfaceRaised = Color(0xFFEDE9E3),
+    canvas = Color(0xFFFFFFFF),
+    surface = Color(0xFFF7F7F8),
+    surfaceRaised = Color(0xFFEEEEF0),
     surfaceElevated = Color(0xFFFFFFFF),
-    field = Color(0x0F000000),
-    bubbleUser = Color(0xFFE4E0DB),
-    bubbleAssistant = Color(0xD9FFFFFF),
-    textPrimary = Color(0xFF141414),
-    textSecondary = Color(0xA6141414),
-    textMuted = Color(0x99141414),
-    textQuaternary = Color(0x4D141414),
-    accent = Color(0xFF00638E),
-    accentHover = Color(0xFF005579),
-    accentPressed = Color(0xFF074D6F),
+    field = Color(0x0D000000),
+    bubbleUser = Color(0xFFECECEE),
+    bubbleAssistant = Color(0xE8FFFFFF),
+    textPrimary = Color(0xFF141416),
+    textSecondary = Color(0xA6141416),
+    textMuted = Color(0x8C141416),
+    textQuaternary = Color(0x4D141416),
+    accent = Color(0xFF141416),
+    accentHover = Color(0xFF2A2A2E),
+    accentPressed = Color(0xFF000000),
     accentDecorative = Color(0xFF00638E),
     accentText = Color(0xFF00638E),
-    accentSoft = Color(0x1A00638E),
+    accentSoft = Color(0x1400638E),
     textOnAccent = Color(0xFFFFFFFF),
-    actionFill = Color(0xFF00638E),
+    actionFill = Color(0xFF141416),
     onActionFill = Color(0xFFFFFFFF),
     fillHover = Color(0x0F000000),
     fillPressed = Color(0x1A000000),
@@ -310,53 +310,45 @@ fun VetroAtmosphericCanvas(
             if (w <= 0f || h <= 0f) return@Canvas
 
             if (colors.isDark) {
-                // Cool slate top-left glow
+                // Warm amber-bronze top atmospheric glow (matching Vetro Mind onboarding & dark editorial style)
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x55283039), Color.Transparent),
-                        center = Offset(w * 0.04f, h * 0.08f),
+                        colors = listOf(Color(0x666F4023), Color(0x28422618), Color.Transparent),
+                        center = Offset(w * 0.36f, -h * 0.04f),
                         radius = maxOf(w, h) * 0.62f,
                     )
                 )
-                // Subtle warm ember upper-mid glow
+                // Cool slate subtle corner balance
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x66553B31), Color(0x3048322C), Color.Transparent),
-                        center = Offset(w * 0.30f, h * 0.05f),
+                        colors = listOf(Color(0x401E2636), Color.Transparent),
+                        center = Offset(w * 0.90f, h * 0.14f),
                         radius = maxOf(w, h) * 0.50f,
                     )
                 )
-                // Restrained warm pool lower-right
+                // Restrained warm glow lower-right
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x75B2765C), Color(0x3D6C5147), Color.Transparent),
-                        center = Offset(w * 0.96f, h * 0.95f),
-                        radius = maxOf(w, h) * 0.60f,
+                        colors = listOf(Color(0x408F5E46), Color.Transparent),
+                        center = Offset(w * 0.95f, h * 0.96f),
+                        radius = maxOf(w, h) * 0.48f,
                     )
                 )
             } else {
-                // Cool soft mist top-left
+                // Crisp pure white ground with soft warm peach top glow
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0xB8E1E4EE), Color.Transparent),
-                        center = Offset(w * 0.05f, h * 0.02f),
-                        radius = maxOf(w, h) * 0.60f,
+                        colors = listOf(Color(0xD9FDE1CE), Color(0x66FFF1E7), Color.Transparent),
+                        center = Offset(w * 0.48f, -h * 0.04f),
+                        radius = maxOf(w, h) * 0.58f,
                     )
                 )
-                // Petal-peach glow bottom-right
+                // Subtle cool mist lower-left
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0xCCF4CDAF), Color.Transparent),
-                        center = Offset(w * 0.92f, h * 0.98f),
-                        radius = maxOf(w, h) * 0.68f,
-                    )
-                )
-                // Soft warm linen bottom-left
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0xB3F1D9C7), Color.Transparent),
-                        center = Offset(w * 0.02f, h * 0.95f),
-                        radius = maxOf(w, h) * 0.48f,
+                        colors = listOf(Color(0x55E5EAF5), Color.Transparent),
+                        center = Offset(w * 0.05f, h * 0.96f),
+                        radius = maxOf(w, h) * 0.45f,
                     )
                 )
             }

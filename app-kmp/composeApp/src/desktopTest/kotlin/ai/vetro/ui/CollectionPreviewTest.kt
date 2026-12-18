@@ -57,23 +57,59 @@ class CollectionPreviewTest {
         )
 
         val cases = listOf(
-            Triple("language", 960, 700),
-            Triple("start", 1040, 740),
+            Triple("onboard-lang", 390, 844),
+            Triple("onboard-theme-dark", 390, 844),
+            Triple("onboard-theme-light", 390, 844),
+            Triple("onboard-connect-mobile", 390, 844),
+            Triple("onboard-connect-desktop", 1120, 740),
             Triple("chat-dark", 1180, 780),
-            Triple("chat-light", 1180, 780),
             Triple("compact-mobile", 390, 820),
             Triple("qr-modal", 960, 720),
         )
 
         for ((id, width, height) in cases) {
-            val isDark = id != "chat-light"
-            val strings = if (id == "chat-light") EnStrings else RuStrings
+            val isDark = id != "onboard-theme-light"
+            val strings = if (id == "onboard-lang") EnStrings else RuStrings
             val scene = ImageComposeScene(width = width, height = height) {
                 CompositionLocalProvider(LocalStrings provides strings) {
                     VetroTheme(darkTheme = isDark) {
                         when (id) {
-                            "language" -> LanguageOnboardingScreen(initialLanguage = "ru", onSelectLanguage = {})
-                            "start" -> RoleOnboardingScreen(null, "", {}, {}, onChangeLanguage = {})
+                            "onboard-lang" -> ai.vetro.ui.screens.VetroOnboardingFlow(
+                                initialStep = ai.vetro.ui.screens.OnboardingStep.Language,
+                                initialLanguage = "en",
+                                initialDarkTheme = true,
+                                onLanguagePicked = {},
+                                onThemePicked = {},
+                                onSelectInferenceHost = {},
+                                onConnectRemoteClient = {},
+                            )
+                            "onboard-theme-dark" -> ai.vetro.ui.screens.VetroOnboardingFlow(
+                                initialStep = ai.vetro.ui.screens.OnboardingStep.Theme,
+                                initialLanguage = "ru",
+                                initialDarkTheme = true,
+                                onLanguagePicked = {},
+                                onThemePicked = {},
+                                onSelectInferenceHost = {},
+                                onConnectRemoteClient = {},
+                            )
+                            "onboard-theme-light" -> ai.vetro.ui.screens.VetroOnboardingFlow(
+                                initialStep = ai.vetro.ui.screens.OnboardingStep.Theme,
+                                initialLanguage = "ru",
+                                initialDarkTheme = false,
+                                onLanguagePicked = {},
+                                onThemePicked = {},
+                                onSelectInferenceHost = {},
+                                onConnectRemoteClient = {},
+                            )
+                            "onboard-connect-mobile", "onboard-connect-desktop" -> ai.vetro.ui.screens.VetroOnboardingFlow(
+                                initialStep = ai.vetro.ui.screens.OnboardingStep.Connect,
+                                initialLanguage = "ru",
+                                initialDarkTheme = true,
+                                onLanguagePicked = {},
+                                onThemePicked = {},
+                                onSelectInferenceHost = {},
+                                onConnectRemoteClient = {},
+                            )
                             "qr-modal" -> VetroAtmosphericCanvas {
                                 val backdrop = rememberVetroBackdrop()
                                 PairingQrDialog(

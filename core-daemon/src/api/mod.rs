@@ -10,7 +10,7 @@ use crate::downloader::{download_verified_blob, DownloadSpec, DEFAULT_CHUNK_BYTE
 use crate::gguf::inspect_local_model;
 use crate::hardware::{probe_hardware, HardwareSnapshot};
 use crate::hf::{fetch_model_detail, search_models};
-use crate::pairing::PairingManager;
+use crate::pairing::{detect_lan_ip, PairingManager};
 use crate::pipelines::{compile_pipeline, execute_pipeline, PipelineGraph};
 use crate::scheduler::{JobError, Ticket};
 use crate::secrets::SecretStore;
@@ -55,6 +55,7 @@ pub struct AppState {
     pub cloud: Cloud,
     pub paths: HostPaths,
     pub bind_port: u16,
+    pub primary_is_wildcard: bool,
     pub db: Database,
     pub secrets: SecretStore,
     pub http: Client,
@@ -63,6 +64,56 @@ pub struct AppState {
     pub hardware: RwLock<HardwareSnapshot>,
     pub download_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub events_tx: broadcast::Sender<HostEvent>,
+    pub lan_listener: tokio::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
+}
+
+/// Dynamically starts or stops the non-loopback LAN HTTP listener without restarting `vetro-hostd`.
+pub async fn sync_lan_listener(state: &Arc<AppState>, enabled: bool) -> Option<String> {
+    if state.primary_is_wildcard {
+        return detect_lan_ip().map(|ip| format!("{ip}:{}", state.bind_port));
+    }
+    let mut guard = state.lan_listener.lock().await;
+    if !enabled {
+        if let Some((addr, tx)) = guard.take() {
+            let _ = tx.send(());
+            tracing::info!("Stopped live LAN listener on http://{addr}");
+        }
+        return None;
+    }
+    let Some(lan_ip) = detect_lan_ip() else {
+        return None;
+    };
+    let target = format!("{lan_ip}:{}", state.bind_port);
+    if let Some((ref existing, _)) = *guard {
+        if existing == &target {
+            return Some(target);
+        }
+    }
+    if let Some((old, tx)) = guard.take() {
+        let _ = tx.send(());
+        tracing::info!("Restarting LAN listener from {old} to {target}");
+    }
+    match tokio::net::TcpListener::bind(&target).await {
+        Ok(listener) => {
+            let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+            let app = build_router(state.clone());
+            let target_log = target.clone();
+            tokio::spawn(async move {
+                tracing::info!("Vetro Mind live LAN listener bound on http://{target_log}");
+                let _ = axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        let _ = rx.await;
+                    })
+                    .await;
+            });
+            *guard = Some((target.clone(), tx));
+            Some(target)
+        }
+        Err(e) => {
+            tracing::warn!("Could not bind live LAN listener on {target}: {e}");
+            None
+        }
+    }
 }
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -209,6 +260,7 @@ async fn put_settings(
                 settings.do_not_disturb,
                 st.hardware.read().unwrap().memory_pressure(),
             );
+            sync_lan_listener(&st, settings.lan_remote_enabled).await;
             Json(settings).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1573,6 +1625,9 @@ async fn voice_speak(
 
 async fn create_pairing_qr(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     let settings = st.db.load_settings().unwrap_or_default();
+    if settings.lan_remote_enabled {
+        sync_lan_listener(&st, true).await;
+    }
     Json(st.pairing.generate_qr(st.bind_port, &settings))
 }
 

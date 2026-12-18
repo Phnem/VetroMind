@@ -13,6 +13,8 @@ internal data class DeviceConnection(
     val language: String = "",
     /** Local theme preference cached before host connects. */
     val darkTheme: Boolean = true,
+    /** Whether the user completed the Theme selection onboarding step. */
+    val themeChosen: Boolean = false,
 ) {
     val local get() = role == "inference_host"
     val endpoint get() = if (local) LOCAL_HOST else address

@@ -550,7 +550,7 @@ internal fun ChatScreen(
                             Icon(
                                 imageVector = if (isStreaming) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.Send,
                                 contentDescription = if (isStreaming) strings.sendingStop else strings.composerPlaceholder,
-                                tint = Color.White.copy(alpha = if (isStreaming || canSend) 1f else 0.55f),
+                                tint = (if (isStreaming) Color.White else colors.textOnAccent).copy(alpha = if (isStreaming || canSend) 1f else 0.55f),
                                 modifier = Modifier.size(18.dp),
                             )
                         }
@@ -807,7 +807,7 @@ private fun VetroWelcomeCard(
                         .background(colors.accent),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
                 }
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
@@ -977,7 +977,7 @@ private fun VetroAssistantBubble(
                 .background(colors.accent),
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(15.dp))
+            Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
         }
 
         Column(

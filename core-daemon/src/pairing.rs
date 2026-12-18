@@ -184,9 +184,13 @@ impl PairingManager {
     }
 }
 
-fn detect_lan_ip() -> Option<String> {
+pub fn detect_lan_ip() -> Option<String> {
     let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
     sock.connect("8.8.8.8:80").ok()?;
     let addr = sock.local_addr().ok()?;
-    Some(addr.ip().to_string())
+    let ip = addr.ip();
+    if ip.is_loopback() {
+        return None;
+    }
+    Some(ip.to_string())
 }

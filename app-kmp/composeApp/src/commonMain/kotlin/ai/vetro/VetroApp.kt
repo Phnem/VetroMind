@@ -77,7 +77,6 @@ internal fun VetroApp(host: LocalHost? = null) {
     }
     var startNow by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
-    var pickingLanguage by remember { mutableStateOf(!profile.hasLanguage) }
 
     fun select(next: DeviceConnection) {
         saveError = runCatching { writeDeviceConnection(next) }.isFailure
@@ -87,53 +86,50 @@ internal fun VetroApp(host: LocalHost? = null) {
     val activeStrings = remember(profile.language) { stringsFor(profile.language) }
 
     CompositionLocalProvider(LocalStrings provides activeStrings) {
-        when {
-            pickingLanguage || !profile.hasLanguage -> {
-                VetroTheme(darkTheme = profile.darkTheme) {
-                    LanguageOnboardingScreen(
-                        initialLanguage = profile.language.ifEmpty { "ru" },
-                        onSelectLanguage = { lang ->
-                            select(profile.copy(language = lang))
-                            pickingLanguage = false
-                        },
-                    )
-                }
+        if (!profile.hasLanguage || !profile.themeChosen || profile.role == "unset") {
+            val initialStep = when {
+                !profile.hasLanguage -> OnboardingStep.Language
+                !profile.themeChosen -> OnboardingStep.Theme
+                else -> OnboardingStep.Connect
             }
-
-            profile.role == "unset" -> {
-                VetroTheme(darkTheme = profile.darkTheme) {
-                    RoleOnboardingScreen(
-                        hardware = null,
-                        currentHostUrl = "",
-                        onSelectInferenceHost = { auto ->
-                            startNow = true
-                            select(profile.copy(role = "inference_host", address = LOCAL_HOST, autoStart = auto))
-                        },
-                        onConnectRemoteClient = { address ->
-                            startNow = false
-                            select(profile.copy(role = "remote_client", address = address))
-                        },
-                        onChangeLanguage = { pickingLanguage = true },
-                    )
-                }
+            VetroTheme(darkTheme = profile.darkTheme) {
+                VetroOnboardingFlow(
+                    initialStep = initialStep,
+                    initialLanguage = profile.language.ifEmpty { "ru" },
+                    initialDarkTheme = profile.darkTheme,
+                    hardware = null,
+                    currentHostUrl = if (profile.address == LOCAL_HOST) "" else profile.address,
+                    onLanguagePicked = { lang ->
+                        select(profile.copy(language = lang))
+                    },
+                    onThemePicked = { dark ->
+                        select(profile.copy(darkTheme = dark, themeChosen = true))
+                    },
+                    onSelectInferenceHost = { auto ->
+                        startNow = true
+                        select(profile.copy(role = "inference_host", address = LOCAL_HOST, autoStart = auto, themeChosen = true))
+                    },
+                    onConnectRemoteClient = { address ->
+                        startNow = false
+                        select(profile.copy(role = "remote_client", address = address, themeChosen = true))
+                    },
+                )
             }
-
-            else -> {
-                key(profile.role, profile.address) {
-                    HostSession(
-                        profile = profile,
-                        host = host.takeIf { profile.local },
-                        startNow = startNow,
-                        saveError = saveError,
-                        onAutoStart = { select(profile.copy(autoStart = it)) },
-                        onLanguageChange = { select(profile.copy(language = it)) },
-                        onThemeCached = { select(profile.copy(darkTheme = it)) },
-                        onReset = {
-                            startNow = false
-                            select(profile.copy(role = "unset", address = LOCAL_HOST))
-                        },
-                    )
-                }
+        } else {
+            key(profile.role, profile.address) {
+                HostSession(
+                    profile = profile,
+                    host = host.takeIf { profile.local },
+                    startNow = startNow,
+                    saveError = saveError,
+                    onAutoStart = { select(profile.copy(autoStart = it)) },
+                    onLanguageChange = { select(profile.copy(language = it)) },
+                    onThemeCached = { select(profile.copy(darkTheme = it)) },
+                    onReset = {
+                        startNow = false
+                        select(profile.copy(role = "unset", address = LOCAL_HOST))
+                    },
+                )
             }
         }
     }
@@ -226,7 +222,11 @@ private fun HostSession(
             hostConnected = true
             hostError = null
             remoteSettings = client.getSettings()
-            settings = remoteSettings.copy(deviceRole = profile.role, autoStartHost = currentAutoStart)
+            settings = remoteSettings.copy(
+                deviceRole = profile.role,
+                autoStartHost = currentAutoStart,
+                darkTheme = profile.darkTheme,
+            )
             connecting = false
             hardware = client.hardware()
             backends = client.backends()
@@ -333,7 +333,7 @@ private fun HostSession(
                                 modifier = Modifier.size(38.dp).clip(RoundedCornerShape(12.dp)).background(colors.accent),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                                Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
                             }
                             Column {
                                 Text(
@@ -1083,15 +1083,15 @@ private fun VetroDesktopSidebarDock(
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(colors.accent),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Rounded.AutoAwesome, null, tint = Color.White, modifier = Modifier.size(16.dp))
-                }
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(colors.accent),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Icons.Rounded.AutoAwesome, null, tint = colors.textOnAccent, modifier = Modifier.size(16.dp))
+                    }
                 Column {
                     Text(
                         text = AppMeta.NAME,

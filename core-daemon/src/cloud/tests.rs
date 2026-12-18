@@ -251,6 +251,7 @@ pub(super) fn state(cloud: Cloud) -> (tempfile::TempDir, AppState) {
         cloud,
         db: Database::in_memory().unwrap(),
         bind_port: 0,
+        primary_is_wildcard: false,
         http: Client::new(),
         secrets: SecretStore::in_memory(),
         backends: BackendManager::new(Client::new(), paths.engines_dir.clone()),
@@ -259,6 +260,7 @@ pub(super) fn state(cloud: Cloud) -> (tempfile::TempDir, AppState) {
         hardware: std::sync::RwLock::new(hw),
         download_cancels: Default::default(),
         events_tx: tokio::sync::broadcast::channel(1).0,
+        lan_listener: tokio::sync::Mutex::new(None),
     };
     (dir, st)
 }
