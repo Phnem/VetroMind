@@ -7,10 +7,13 @@
         android:allowBackup="false"
         android:label="Vetro Mind"
         android:supportsRtl="true"
+        android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
         android:usesCleartextTraffic="true">
         <activity
             android:name="ai.vetro.MainActivity"
             android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|keyboardHidden">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
