@@ -77,3 +77,6 @@ internal actual fun writeDeviceConnection(connection: DeviceConnection) {
         temp.delete()
     }
 }
+
+// The desktop app is the host or talks to a LAN address directly; the native tunnel ships with the Android app.
+internal actual fun startVetroTunnel(configJson: String): Int = -1

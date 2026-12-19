@@ -1,0 +1,1030 @@
+//! Agent runs. A run lives on the host, not in the app that started it: a phone can go to sleep, a PC can open the
+//! same chat, and both attach to the same event stream. The loop streams the model, executes its tools in the
+//! chat's own folder and stops on every question or risky action until somebody answers the card. Text typed into
+//! the chat is never taken for an answer.
+
+pub mod context;
+pub mod tools;
+
+use crate::api::AppState;
+use crate::db::{ChatMessageRecord, ChatSession};
+use anyhow::{anyhow, bail, Result};
+use axum::extract::{Path as UrlPath, State};
+use axum::http::StatusCode;
+use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use futures_util::StreamExt;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use tokio::sync::{broadcast, oneshot, watch};
+
+const MAX_STEPS: usize = 48;
+const KEEP_FINISHED: Duration = Duration::from_secs(600);
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Step {
+    pub id: u32,
+    /// say | think | read | list | search | write | edit | delete | command | web | ask | compact | engine
+    pub kind: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub detail: String,
+    /// run | ok | fail | skip
+    pub status: String,
+    #[serde(default)]
+    pub ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Usage {
+    pub context: u32,
+    pub used: u32,
+    pub generated: u32,
+    pub tps: Option<f64>,
+    /// Share of the prompt already read, 0..1, while the model has not produced anything yet.
+    pub reading: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RunState {
+    pub id: String,
+    pub chat_id: String,
+    pub model_id: String,
+    pub agent: bool,
+    /// starting | reading | thinking | writing | tool | waiting | done | error | cancelled
+    pub status: String,
+    pub steps: Vec<Step>,
+    pub pending: Option<Value>,
+    pub usage: Usage,
+    pub error: Option<String>,
+    pub message: Option<ChatMessageRecord>,
+    pub started_at_ms: i64,
+}
+
+#[derive(Default)]
+struct Live {
+    state: RunState,
+    text: String,
+    think: String,
+}
+
+pub struct Run {
+    live: Mutex<Live>,
+    tx: broadcast::Sender<Value>,
+    waiting: Mutex<Option<(String, oneshot::Sender<Value>)>>,
+    /// Time spent on cards: the user's, not the model's.
+    waited: Mutex<Duration>,
+    /// Questions the user left to the model. They are never put on a card again.
+    declined: Mutex<Vec<String>>,
+    cancel: watch::Sender<bool>,
+    finished: Mutex<Option<Instant>>,
+}
+
+impl Run {
+    fn new(state: RunState) -> Arc<Self> {
+        Arc::new(Self {
+            live: Mutex::new(Live { state, ..Default::default() }),
+            tx: broadcast::channel(2048).0,
+            waiting: Mutex::new(None),
+            waited: Mutex::new(Duration::ZERO),
+            declined: Mutex::new(vec![]),
+            cancel: watch::channel(false).0,
+            finished: Mutex::new(None),
+        })
+    }
+
+    fn active(&self) -> bool {
+        self.finished.lock().unwrap().is_none()
+    }
+
+    // Events are sent while `live` is locked, so a subscriber that takes a snapshot under the same lock can
+    // neither miss an event nor see one twice.
+    fn change(&self, f: impl FnOnce(&mut RunState)) {
+        let mut live = self.live.lock().unwrap();
+        f(&mut live.state);
+        let _ = self.tx.send(json!({ "t": "state", "state": live.state }));
+    }
+
+    fn status(&self, status: &str) {
+        if self.live.lock().unwrap().state.status != status {
+            self.change(|s| s.status = status.into());
+        }
+    }
+
+    fn push_text(&self, d: &str) {
+        if d.is_empty() { return }
+        let mut live = self.live.lock().unwrap();
+        live.text.push_str(d);
+        let _ = self.tx.send(json!({ "t": "text", "d": d }));
+    }
+
+    fn push_think(&self, d: &str) {
+        if d.is_empty() { return }
+        let mut live = self.live.lock().unwrap();
+        live.think.push_str(d);
+        let _ = self.tx.send(json!({ "t": "think", "d": d }));
+    }
+
+    fn clear(&self) {
+        let mut live = self.live.lock().unwrap();
+        live.text.clear();
+        live.think.clear();
+        let _ = self.tx.send(json!({ "t": "clear" }));
+    }
+
+    fn usage(&self, f: impl FnOnce(&mut Usage)) {
+        let mut live = self.live.lock().unwrap();
+        f(&mut live.state.usage);
+        let _ = self.tx.send(json!({ "t": "usage", "usage": live.state.usage }));
+    }
+
+    pub fn step(&self, kind: &str, title: impl Into<String>) -> u32 {
+        let mut id = 0;
+        self.change(|s| {
+            id = s.steps.last().map_or(1, |x| x.id + 1);
+            s.steps.push(Step { id, kind: kind.into(), title: title.into(), status: "run".into(), ..Default::default() });
+        });
+        id
+    }
+
+    pub fn update(&self, id: u32, f: impl FnOnce(&mut Step)) {
+        self.change(|s| {
+            if let Some(step) = s.steps.iter_mut().find(|x| x.id == id) {
+                f(step);
+            }
+        });
+    }
+
+    fn subscribe(&self) -> (Value, broadcast::Receiver<Value>) {
+        let live = self.live.lock().unwrap();
+        let rx = self.tx.subscribe();
+        (json!({ "t": "snap", "state": live.state, "text": live.text, "think": live.think }), rx)
+    }
+
+    /// Puts a card in front of the user and waits for an answer to that very card.
+    pub async fn ask(&self, mut card: Value) -> Value {
+        let id = uuid::Uuid::new_v4().to_string();
+        card["id"] = id.clone().into();
+        let (tx, rx) = oneshot::channel();
+        *self.waiting.lock().unwrap() = Some((id, tx));
+        self.change(|s| {
+            s.pending = Some(card);
+            s.status = "waiting".into();
+        });
+        let asked = Instant::now();
+        let answer = rx.await.unwrap_or_else(|_| json!({ "decision": "reject", "skipped": true }));
+        *self.waited.lock().unwrap() += asked.elapsed();
+        self.change(|s| {
+            s.pending = None;
+            s.status = "tool".into();
+        });
+        answer
+    }
+}
+
+#[derive(Default)]
+pub struct AgentHub {
+    runs: Mutex<HashMap<String, Arc<Run>>>,
+}
+
+impl AgentHub {
+    fn get(&self, id: &str) -> Option<Arc<Run>> {
+        self.runs.lock().unwrap().get(id).cloned()
+    }
+
+    fn active_in(&self, chat_id: &str) -> bool {
+        self.runs.lock().unwrap().values().any(|r| r.active() && r.live.lock().unwrap().state.chat_id == chat_id)
+    }
+
+    fn insert(&self, id: &str, run: Arc<Run>) {
+        let mut runs = self.runs.lock().unwrap();
+        runs.retain(|_, r| r.finished.lock().unwrap().is_none_or(|t| t.elapsed() < KEEP_FINISHED));
+        runs.insert(id.into(), run);
+    }
+}
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/api/v1/agent/runs", get(list_runs).post(start_run))
+        .route("/api/v1/agent/runs/{id}", axum::routing::delete(cancel_run))
+        .route("/api/v1/agent/runs/{id}/events", get(run_events))
+        .route("/api/v1/agent/runs/{id}/answer", post(answer_run))
+}
+
+fn fail(status: StatusCode, msg: impl Into<String>) -> Response {
+    (status, Json(json!({ "error": msg.into() }))).into_response()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct StartRun {
+    #[serde(default)]
+    pub chat_id: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    pub model: String,
+    #[serde(default)]
+    pub agent: bool,
+    /// Runs the last user message again after an error, without adding a new one.
+    #[serde(default)]
+    pub retry: bool,
+    #[serde(default)]
+    pub temperature: Option<f32>,
+    #[serde(default)]
+    pub top_p: Option<f32>,
+    #[serde(default)]
+    pub max_tokens: Option<u32>,
+    #[serde(default)]
+    pub reasoning_effort: Option<String>,
+}
+
+async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -> Response {
+    if req.text.trim().is_empty() && !req.retry {
+        return fail(StatusCode::BAD_REQUEST, "Пустое сообщение");
+    }
+    let now = chrono::Utc::now().timestamp_millis();
+    let chats = st.db.list_chats().unwrap_or_default();
+    let chat = match req.chat_id.as_ref().and_then(|id| chats.iter().find(|c| &c.id == id)) {
+        Some(c) => c.clone(),
+        None if req.retry => return fail(StatusCode::NOT_FOUND, "Чат не найден"),
+        None => {
+            let chat = ChatSession {
+                id: uuid::Uuid::new_v4().to_string(),
+                title: context::chat_title(&req.text),
+                model_id: Some(req.model.clone()),
+                created_at_ms: now,
+                updated_at_ms: now,
+                pinned: false,
+            };
+            if let Err(e) = st.db.upsert_chat(&chat) {
+                return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+            }
+            chat
+        }
+    };
+    if st.agent.active_in(&chat.id) {
+        return fail(StatusCode::CONFLICT, "В этом чате уже идёт работа. Ответьте в карточке или остановите её");
+    }
+    let mut message = None;
+    if req.retry {
+        if let Err(e) = st.db.drop_failed_tail(&chat.id) {
+            return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+    } else {
+        let msg = ChatMessageRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat_id: chat.id.clone(),
+            role: "user".into(),
+            content: req.text.clone(),
+            model_id: Some(req.model.clone()),
+            created_at_ms: now,
+        };
+        if let Err(e) = st.db.add_message(&msg) {
+            return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        message = Some(msg);
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let run = Run::new(RunState {
+        id: id.clone(),
+        chat_id: chat.id.clone(),
+        model_id: req.model.clone(),
+        agent: req.agent,
+        status: "starting".into(),
+        started_at_ms: now,
+        ..Default::default()
+    });
+    st.agent.insert(&id, run.clone());
+    let chat_out = chat.clone();
+    tokio::spawn(async move {
+        let mut cancelled = run.cancel.subscribe();
+        let mut worker = Worker::new(st.clone(), run.clone(), req, chat);
+        let outcome = tokio::select! {
+            _ = cancelled.wait_for(|c| *c) => None,
+            r = worker.drive() => Some(r),
+        };
+        worker.finish(outcome).await;
+    });
+    Json(json!({ "run_id": id, "chat": chat_out, "message": message })).into_response()
+}
+
+async fn list_runs(State(st): State<Arc<AppState>>) -> Response {
+    let runs = st.agent.runs.lock().unwrap();
+    let list: Vec<Value> = runs
+        .values()
+        .filter(|r| r.active())
+        .map(|r| {
+            let live = r.live.lock().unwrap();
+            json!({ "id": live.state.id, "chat_id": live.state.chat_id, "status": live.state.status, "waiting": live.state.pending.is_some() })
+        })
+        .collect();
+    Json(list).into_response()
+}
+
+async fn cancel_run(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
+    match st.agent.get(&id) {
+        Some(run) => {
+            run.cancel.send_replace(true);
+            Json(json!({ "cancelled": true })).into_response()
+        }
+        None => fail(StatusCode::NOT_FOUND, "Запуск не найден"),
+    }
+}
+
+async fn answer_run(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>, Json(body): Json<Value>) -> Response {
+    let Some(run) = st.agent.get(&id) else { return fail(StatusCode::NOT_FOUND, "Запуск не найден") };
+    let mut waiting = run.waiting.lock().unwrap();
+    let asked = body["request_id"].as_str().unwrap_or_default();
+    if waiting.as_ref().is_none_or(|(id, _)| id != asked) {
+        return fail(StatusCode::CONFLICT, "На этот вопрос уже ответили");
+    }
+    let (_, tx) = waiting.take().unwrap();
+    let _ = tx.send(body);
+    Json(json!({ "ok": true })).into_response()
+}
+
+async fn run_events(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
+    let Some(run) = st.agent.get(&id) else { return fail(StatusCode::NOT_FOUND, "Запуск не найден") };
+    let (snap, rx) = run.subscribe();
+    fn terminal(v: &Value) -> bool {
+        matches!(v["state"]["status"].as_str(), Some("done" | "error" | "cancelled"))
+    }
+    let stream = futures_util::stream::unfold((Some(snap), rx, run, false), |(first, mut rx, run, over)| async move {
+        if over {
+            return None;
+        }
+        let event = match first {
+            Some(snap) => snap,
+            None => match rx.recv().await {
+                Ok(v) => v,
+                // A slow client lost events: start over from a fresh snapshot.
+                Err(broadcast::error::RecvError::Lagged(_)) => {
+                    let (snap, fresh) = run.subscribe();
+                    rx = fresh;
+                    snap
+                }
+                Err(_) => return None,
+            },
+        };
+        let over = terminal(&event);
+        let out = Ok::<_, std::convert::Infallible>(Event::default().data(event.to_string()));
+        Some((out, (None, rx, run, over)))
+    });
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))).into_response()
+}
+
+#[derive(Debug, Default, Clone)]
+struct CallBuf {
+    id: String,
+    name: String,
+    args: String,
+    step: Option<u32>,
+    shown: usize,
+}
+
+#[derive(Debug, Default)]
+struct Reply {
+    text: String,
+    calls: Vec<CallBuf>,
+    finish: String,
+}
+
+/// Collects deltas and forwards them in small batches, so a fast model does not flood a phone with events.
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) { self.0.abort() }
+}
+
+struct Pacer {
+    text: String,
+    think: String,
+    last: Instant,
+}
+
+impl Pacer {
+    fn flush(&mut self, run: &Run, force: bool) {
+        if force || self.last.elapsed() > Duration::from_millis(70) {
+            run.push_think(&std::mem::take(&mut self.think));
+            run.push_text(&std::mem::take(&mut self.text));
+            self.last = Instant::now();
+        }
+    }
+}
+
+pub struct Worker {
+    pub st: Arc<AppState>,
+    pub run: Arc<Run>,
+    req: StartRun,
+    chat: ChatSession,
+    pub space: tools::Workspace,
+    history: Vec<Value>,
+    /// Everything since the user's latest message: assistant tool calls and tool results.
+    tail: Vec<Value>,
+    summary: String,
+    run_summary: String,
+    native_tools: bool,
+    /// Real tokens per estimated token, learned from the server's own counts.
+    ratio: f64,
+    ctx: u32,
+    /// Thinking level when the user left it on Auto.
+    default_effort: Option<&'static str>,
+    generated: u32,
+    started: Instant,
+    before: HashMap<String, (u64, u128)>,
+    compactions: u32,
+}
+
+impl Worker {
+    fn new(st: Arc<AppState>, run: Arc<Run>, req: StartRun, chat: ChatSession) -> Self {
+        let space = tools::Workspace::open(&st.paths.data_dir, &chat.id);
+        let before = space.listing().into_iter().map(|f| (f.path, (f.size, f.modified))).collect();
+        Self {
+            st, run, req, chat, space, before,
+            history: vec![], tail: vec![], summary: String::new(), run_summary: String::new(),
+            native_tools: true, ratio: 1.0, ctx: 8192, default_effort: None, generated: 0, started: Instant::now(), compactions: 0,
+        }
+    }
+
+    async fn ensure_model(&mut self) -> Result<()> {
+        if self.req.model.is_empty() || self.req.model == "auto" {
+            let running = self.st.backends.list_running().await;
+            self.req.model = running.first().map(|m| m.model_id.clone()).ok_or_else(|| anyhow!("Нет запущенной модели"))?;
+        }
+        let info = match self.st.backends.get_running(&self.req.model).await {
+            Some(info) => info,
+            None => {
+                let step = self.run.step("engine", "Запускаю модель");
+                let t = Instant::now();
+                let started = crate::api::launch_model(&self.st, &self.req.model).await;
+                self.run.update(step, |s| {
+                    s.ms = t.elapsed().as_millis() as u64;
+                    s.status = if started.is_ok() { "ok" } else { "fail" }.into();
+                });
+                started.map_err(|(_, msg)| anyhow!(msg))?
+            }
+        };
+        // PolyStrata starts Qwen4 at "high": a minute of thinking before a simple answer. Auto means quick here.
+        self.default_effort = (info.backend == crate::backends::polystrata::ID).then_some("low");
+        self.ctx = info.context_length.max(2048);
+        self.run.usage(|u| u.context = info.context_length);
+        Ok(())
+    }
+
+    async fn drive(&mut self) -> Result<String> {
+        self.ensure_model().await?;
+        self.load_history()?;
+        let tool_defs = tools::definitions(&self.st, self.req.agent);
+        let mut nudged = false;
+        let mut repeats: HashMap<String, u32> = HashMap::new();
+        let mut overflow_retries = 0;
+        for turn in 0..MAX_STEPS {
+            self.make_room(&tool_defs, false).await?;
+            let last_chance = turn + 1 == MAX_STEPS;
+            let reply = match self.stream(if last_chance { &[] } else { &tool_defs }).await {
+                Ok(r) => r,
+                Err(e) if overflow_retries < 2 && context::is_overflow(&e.to_string()) => {
+                    overflow_retries += 1;
+                    self.make_room(&tool_defs, true).await?;
+                    continue;
+                }
+                Err(e) => return Err(e),
+            };
+            if reply.calls.is_empty() {
+                if !nudged && self.req.agent && context::asks_in_text(&reply.text) {
+                    nudged = true;
+                    self.park_text("say");
+                    self.tail.push(json!({ "role": "assistant", "content": reply.text }));
+                    self.tail.push(json!({ "role": "user", "content": context::NUDGE_CARD }));
+                    continue;
+                }
+                if reply.text.trim().is_empty() {
+                    if nudged || last_chance {
+                        bail!(if reply.finish == "length" { "Модель исчерпала лимит токенов на размышления и не дала ответа. Увеличьте Max tokens или контекст" } else { "Модель вернула пустой ответ" });
+                    }
+                    nudged = true;
+                    self.tail.push(json!({ "role": "user", "content": context::NUDGE_REPORT }));
+                    continue;
+                }
+                return Ok(reply.text);
+            }
+            self.record_calls(&reply);
+            for call in reply.calls {
+                let key = format!("{}\u{0}{}", call.name, call.args);
+                let count = repeats.entry(key).or_default();
+                *count += 1;
+                let step = call.step.unwrap_or_else(|| self.run.step(tools::kind_of(&call.name), tools::live_title(&call.name, &call.args)));
+                let t = Instant::now();
+                let waited = *self.run.waited.lock().unwrap();
+                self.run.status("tool");
+                let out = if *count > 2 {
+                    tools::ToolOut::fail("Этот же вызов с теми же аргументами уже выполнялся дважды. Измени подход или заверши работу отчётом.")
+                } else {
+                    tools::execute(self, step, &call.name, &call.args).await
+                };
+                let waited = *self.run.waited.lock().unwrap() - waited;
+                self.run.update(step, |s| {
+                    s.ms = t.elapsed().saturating_sub(waited).as_millis() as u64;
+                    s.status = out.status.into();
+                    if let Some(title) = &out.title { s.title = title.clone() }
+                    if let Some(path) = &out.path { s.path = Some(path.clone()) }
+                    if out.diff.is_some() { s.diff = out.diff.clone() }
+                    if !out.detail.is_empty() { s.detail = out.detail.clone() }
+                });
+                let limit = (self.ctx as usize * 3 / 4).clamp(2500, 16_000);
+                self.record_result(&call, context::clip(&out.text, limit));
+            }
+        }
+        bail!("Достигнут предел в {MAX_STEPS} шагов")
+    }
+
+    fn load_history(&mut self) -> Result<()> {
+        let rows = self.st.db.list_messages(&self.chat.id)?;
+        let saved = self.st.db.chat_summary(&self.chat.id)?;
+        let cut = saved.as_ref().map_or(0, |s| s.0);
+        self.summary = saved.map(|s| s.1).unwrap_or_default();
+        let space = &self.space;
+        let agent = self.req.agent;
+        self.history = context::history(rows.iter().filter(|r| r.created_at_ms > cut), |text| {
+            if agent { tools::materialize(space, text) } else { text.to_string() }
+        });
+        if self.history.is_empty() {
+            bail!("Нет сообщения для ответа");
+        }
+        Ok(())
+    }
+
+    fn messages(&self, tool_defs: &[Value]) -> Vec<Value> {
+        let mut system = context::system_prompt(self.req.agent, &self.space, &self.st);
+        if !self.native_tools && !tool_defs.is_empty() {
+            system.push_str(&context::textual_tools(tool_defs));
+        }
+        if !self.summary.is_empty() {
+            system.push_str(&format!("\n\n## Краткое содержание более ранней переписки\n{}", self.summary));
+        }
+        if !self.run_summary.is_empty() {
+            system.push_str(&format!("\n\n## Что уже сделано в текущей задаче\n{}", self.run_summary));
+        }
+        let mut out = vec![json!({ "role": "system", "content": system })];
+        out.extend(self.history.iter().cloned());
+        out.extend(self.tail.iter().cloned());
+        out
+    }
+
+    fn estimate(&self, tool_defs: &[Value]) -> u32 {
+        let tools: usize = if self.native_tools { tool_defs.iter().map(context::tokens_of).sum() } else { 0 };
+        let total: usize = self.messages(tool_defs).iter().map(context::tokens_of).sum::<usize>() + tools;
+        (total as f64 * self.ratio) as u32
+    }
+
+    /// Auto-compaction. Old tool output goes first because it costs nothing to drop; then the model itself
+    /// summarises earlier turns (kept in the database for the next message) and earlier steps of this run.
+    async fn make_room(&mut self, tool_defs: &[Value], force: bool) -> Result<()> {
+        let settings = self.st.db.load_settings().unwrap_or_default();
+        let used = self.estimate(tool_defs);
+        self.run.usage(|u| u.used = used);
+        if !settings.auto_compact_enabled && !force {
+            return Ok(());
+        }
+        let limit = self.ctx * u32::from(settings.auto_compact_percent.clamp(40, 95)) / 100;
+        if used < limit && !force {
+            return Ok(());
+        }
+        let step = self.run.step("compact", "Сжимаю контекст");
+        let t = Instant::now();
+        let target = self.ctx * 55 / 100;
+        context::shrink_results(&mut self.tail, 2);
+        let mut after = self.estimate(tool_defs);
+        let mut failed = None;
+        if after > target && self.history.len() > 1 {
+            let old: Vec<Value> = self.history.drain(..self.history.len() - 1).collect();
+            match self.summarise(&self.summary.clone(), &old).await {
+                Ok(text) => {
+                    self.summary = text;
+                    // The newest message stays verbatim; everything before it now lives in the summary.
+                    let rows = self.st.db.list_messages(&self.chat.id)?;
+                    let last_user = rows.iter().rposition(|r| r.role == "user").unwrap_or(0);
+                    if let Some(prev) = last_user.checked_sub(1).and_then(|i| rows.get(i)) {
+                        self.st.db.save_chat_summary(&self.chat.id, prev.created_at_ms, &self.summary)?;
+                    }
+                }
+                Err(e) => {
+                    failed = Some(e.to_string());
+                    let keep = old.len().saturating_sub(2);
+                    self.history.splice(0..0, old.into_iter().skip(keep));
+                }
+            }
+            after = self.estimate(tool_defs);
+        }
+        if after > target && self.tail.len() > 4 {
+            let cut = context::safe_cut(&self.tail, 4);
+            if cut > 0 {
+                let old: Vec<Value> = self.tail.drain(..cut).collect();
+                match self.summarise(&self.run_summary.clone(), &old).await {
+                    Ok(text) => self.run_summary = text,
+                    Err(e) => {
+                        failed = Some(e.to_string());
+                        self.run_summary = context::mechanical_summary(&self.run_summary, &old);
+                    }
+                }
+            }
+            after = self.estimate(tool_defs);
+        }
+        self.compactions += 1;
+        self.run.usage(|u| u.used = after);
+        self.run.update(step, |s| {
+            s.ms = t.elapsed().as_millis() as u64;
+            s.status = if failed.is_some() { "fail" } else { "ok" }.into();
+            s.title = format!("Контекст сжат: {used} → {after} токенов");
+            s.detail = failed.unwrap_or_default();
+        });
+        Ok(())
+    }
+
+    async fn summarise(&self, previous: &str, old: &[Value]) -> Result<String> {
+        let room = (self.ctx as usize).saturating_sub(1400);
+        let body = json!({
+            "model": self.req.model,
+            "messages": [
+                { "role": "system", "content": context::SUMMARY_PROMPT },
+                { "role": "user", "content": context::transcript(previous, old, room) }
+            ],
+            "stream": false, "temperature": 0.2, "max_tokens": 900,
+            "chat_template_kwargs": { "enable_thinking": false },
+        });
+        let (resp, _ticket) = self.st.backends.forward_raw(&self.req.model, body).await?;
+        let ok = resp.status().is_success();
+        let value: Value = resp.json().await?;
+        let text = context::split_think(value["choices"][0]["message"]["content"].as_str().unwrap_or_default()).1;
+        if !ok || text.trim().is_empty() {
+            bail!("Модель не составила краткое содержание");
+        }
+        Ok(context::clip(text.trim(), 5000))
+    }
+
+    fn park_text(&self, kind: &str) {
+        let text = self.run.live.lock().unwrap().text.trim().to_string();
+        if !text.is_empty() {
+            let id = self.run.step(kind, context::clip(&text, 600));
+            self.run.update(id, |s| s.status = "ok".into());
+        }
+        self.run.clear();
+    }
+
+    fn record_calls(&mut self, reply: &Reply) {
+        if !self.native_tools {
+            let calls: String = reply.calls.iter().map(|c| format!("\n<tool_call>{{\"name\":\"{}\",\"arguments\":{}}}</tool_call>", c.name, if c.args.is_empty() { "{}" } else { &c.args })).collect();
+            self.tail.push(json!({ "role": "assistant", "content": format!("{}{calls}", reply.text) }));
+            return;
+        }
+        let calls: Vec<Value> = reply.calls.iter().map(|c| {
+            // Templates re-parse the arguments, so broken JSON must not travel back to the model.
+            let args = if serde_json::from_str::<Value>(&c.args).is_ok_and(|v| v.is_object()) { c.args.clone() } else { "{}".into() };
+            json!({ "id": c.id, "type": "function", "function": { "name": c.name, "arguments": args } })
+        }).collect();
+        self.tail.push(json!({ "role": "assistant", "content": reply.text, "tool_calls": calls }));
+    }
+
+    fn record_result(&mut self, call: &CallBuf, text: String) {
+        self.tail.push(if self.native_tools {
+            json!({ "role": "tool", "tool_call_id": call.id, "name": call.name, "content": text })
+        } else {
+            json!({ "role": "user", "content": format!("<tool_response name=\"{}\">\n{text}\n</tool_response>", call.name) })
+        });
+    }
+
+    async fn stream(&mut self, tool_defs: &[Value]) -> Result<Reply> {
+        self.run.clear();
+        self.run.status("reading");
+        let mut attempt = 0;
+        let (resp, ticket) = loop {
+            let messages = self.messages(tool_defs);
+            let used = self.estimate(tool_defs);
+            let room = self.ctx.saturating_sub(used).saturating_sub(64).max(256);
+            let max_tokens = if self.req.agent { room } else { self.req.max_tokens.unwrap_or(2048).min(room) };
+            let mut body = json!({
+                "model": self.req.model, "messages": messages, "stream": true,
+                "stream_options": { "include_usage": true },
+                "temperature": self.req.temperature.unwrap_or(0.7), "top_p": self.req.top_p.unwrap_or(0.9),
+                "max_tokens": max_tokens, "chat_id": self.chat.id,
+                "timings_per_token": true, "return_progress": true,
+            });
+            if let Some(effort) = self.req.reasoning_effort.as_deref().or(self.default_effort) { body["reasoning_effort"] = effort.into() }
+            if self.native_tools && !tool_defs.is_empty() { body["tools"] = tool_defs.into() }
+            match self.st.backends.forward_raw(&self.req.model, body).await {
+                Ok((resp, ticket)) if resp.status().is_success() => break (resp, ticket),
+                Ok((resp, _)) => {
+                    let status = resp.status();
+                    let text = resp.text().await.unwrap_or_default();
+                    let low = text.to_lowercase();
+                    if self.native_tools && !context::is_overflow(&low) && (low.contains("tool") || low.contains("jinja") || low.contains("template")) {
+                        // This server or chat template has no tool support: describe the tools in the prompt instead.
+                        self.native_tools = false;
+                        continue;
+                    }
+                    let msg = serde_json::from_str::<Value>(&text).ok()
+                        .and_then(|v| v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string)).unwrap_or(text);
+                    bail!("Движок ответил {status}: {}", context::clip(&msg, 400));
+                }
+                Err(e) if attempt < 1 => {
+                    attempt += 1;
+                    tracing::warn!("Model request failed, trying once more: {e}");
+                    // The model may have been unloaded while a card was waiting for its answer.
+                    tokio::time::sleep(Duration::from_millis(700)).await;
+                    self.ensure_model().await?;
+                }
+                Err(e) => return Err(e),
+            }
+        };
+        let estimated = self.estimate(tool_defs).max(1) as f64 / self.ratio;
+        self.consume(resp, ticket, estimated).await
+    }
+
+    async fn consume(&mut self, resp: reqwest::Response, mut ticket: crate::scheduler::Ticket, estimated: f64) -> Result<Reply> {
+        let run = self.run.clone();
+        let mut meter = if crate::cloud::cloud_model(&self.req.model) {
+            crate::cloud::metrics::Meter::new(self.st.clone(), &self.req.model).await
+        } else { None };
+        // PolyStrata reports its speed in the last chunk only, and to its monitor all the time.
+        let speed = {
+            let base = self.st.backends.list_running().await.into_iter()
+                .find(|m| m.model_id == self.req.model && m.backend == crate::backends::polystrata::ID).map(|m| m.endpoint_url);
+            base.map(|base| {
+                let (run, http, before) = (self.run.clone(), self.st.http.clone(), self.generated);
+                AbortOnDrop(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(1200)).await;
+                        let Ok(r) = http.get(format!("{base}/metrics")).timeout(Duration::from_secs(3)).send().await else { continue };
+                        let Ok(v) = r.json::<Value>().await else { continue };
+                        let n = v["live"]["generated"].as_u64().unwrap_or(0) as u32;
+                        if let Some(tps) = v["live"]["tok_s"].as_f64().filter(|t| *t > 0.0 && n >= 6) {
+                            run.usage(|u| { u.tps = Some(tps); u.generated = before + n; u.reading = None });
+                        }
+                    }
+                }))
+            })
+        };
+        let mut bytes = resp.bytes_stream();
+        let mut buf: Vec<u8> = Vec::new();
+        let mut raw = String::new();
+        let (mut shown_text, mut shown_think) = (0usize, 0usize);
+        let mut pace = Pacer { text: String::new(), think: String::new(), last: Instant::now() };
+        let mut reply = Reply::default();
+        let mut think_from: Option<Instant> = None;
+        let mut first: Option<Instant> = None;
+        let mut chunks = 0u32;
+        let mut call_usage = 0u32;
+        let mut last_usage = Instant::now();
+        let mut last_live = Instant::now();
+        let mut timed = false;
+        let mut done = false;
+        while !done {
+            let chunk = tokio::select! {
+                biased;
+                err = ticket.cancelled() => return Err(err.into()),
+                c = tokio::time::timeout(Duration::from_secs(1800), bytes.next()) => match c {
+                    Ok(Some(Ok(c))) => c,
+                    Ok(Some(Err(e))) => bail!("Связь с движком прервалась: {e}"),
+                    Ok(None) => break,
+                    Err(_) => bail!("Движок не отвечает 30 минут"),
+                },
+            };
+            if let Some(m) = &mut meter { m.push(&chunk, true) }
+            ticket.progress(chunk.len());
+            buf.extend_from_slice(&chunk);
+            while let Some(end) = buf.iter().position(|b| *b == b'\n') {
+                let line: Vec<u8> = buf.drain(..=end).collect();
+                let Some(payload) = line.strip_prefix(b"data:") else { continue };
+                let payload = payload.trim_ascii();
+                if payload == b"[DONE]" { done = true; break }
+                let Ok(v) = serde_json::from_slice::<Value>(payload) else { continue };
+                if !v["error"].is_null() {
+                    bail!("{}", v["error"]["message"].as_str().unwrap_or("Ошибка генерации"));
+                }
+                if let Some(p) = v.get("prompt_progress").filter(|p| p.is_object()) {
+                    let (total, processed) = (p["total"].as_f64().unwrap_or(0.0), p["processed"].as_f64().unwrap_or(0.0));
+                    if total > 0.0 { run.usage(|u| u.reading = Some((processed / total) as f32)) }
+                }
+                if let Some(prompt) = v["usage"]["prompt_tokens"].as_u64() {
+                    self.ratio = (prompt as f64 / estimated).clamp(0.4, 2.5);
+                    let completion = v["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
+                    call_usage = completion;
+                    run.usage(|u| u.used = prompt as u32 + completion);
+                }
+                if let Some(tps) = v["timings"]["predicted_per_second"].as_f64().filter(|t| t.is_finite() && *t > 0.0) {
+                    let n = v["timings"]["predicted_n"].as_u64().unwrap_or(0) as u32;
+                    call_usage = n;
+                    timed = true;
+                    // The first few tokens say nothing about speed.
+                    if n >= 6 && last_usage.elapsed() > Duration::from_millis(500) {
+                        last_usage = Instant::now();
+                        let total = self.generated + n;
+                        run.usage(|u| { u.tps = Some(tps); u.generated = total; u.reading = None });
+                    }
+                }
+                let choice = &v["choices"][0];
+                if let Some(f) = choice["finish_reason"].as_str() { reply.finish = f.into() }
+                let delta = &choice["delta"];
+                let reasoning = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or_default();
+                let content = delta["content"].as_str().unwrap_or_default();
+                if !reasoning.is_empty() || !content.is_empty() || delta["tool_calls"].is_array() {
+                    chunks += 1;
+                    let since = *first.get_or_insert_with(Instant::now);
+                    // Engines that send no timings: one chunk is about one token.
+                    if !timed && speed.is_none() && chunks >= 12 && last_usage.elapsed() > Duration::from_millis(700) && since.elapsed() > Duration::from_secs(1) {
+                        last_usage = Instant::now();
+                        let (tps, total) = (f64::from(chunks) / since.elapsed().as_secs_f64(), self.generated + chunks);
+                        run.usage(|u| { u.tps = Some(tps); u.generated = total; u.reading = None });
+                    }
+                }
+                if !reasoning.is_empty() {
+                    think_from.get_or_insert_with(Instant::now);
+                    run.status("thinking");
+                    pace.think.push_str(reasoning);
+                }
+                if !content.is_empty() {
+                    raw.push_str(content);
+                    let (think, text, open) = context::live_split(&raw, !self.native_tools);
+                    if think.len() > shown_think {
+                        think_from.get_or_insert_with(Instant::now);
+                        run.status("thinking");
+                        pace.think.push_str(&think[shown_think..]);
+                        shown_think = think.len();
+                    }
+                    if text.len() > shown_text && !open {
+                        if let Some(t) = think_from.take() { pace.flush(&run, true); park_think(&run, t) }
+                        run.status("writing");
+                        pace.text.push_str(&text[shown_text..]);
+                        shown_text = text.len();
+                    }
+                }
+                for part in delta["tool_calls"].as_array().into_iter().flatten() {
+                    let index = part["index"].as_u64().unwrap_or(0) as usize;
+                    if index > 31 { continue }
+                    if reply.calls.len() <= index {
+                        pace.flush(&run, true);
+                        if let Some(t) = think_from.take() { park_think(&run, t) }
+                        self.park_text("say");
+                        reply.calls.resize(index + 1, CallBuf::default());
+                    }
+                    let call = &mut reply.calls[index];
+                    if let Some(id) = part["id"].as_str().filter(|s| !s.is_empty()) { call.id = id.into() }
+                    if let Some(name) = part["function"]["name"].as_str() { call.name.push_str(name) }
+                    if let Some(args) = part["function"]["arguments"].as_str() { call.args.push_str(args) }
+                    if call.step.is_none() && !call.name.is_empty() {
+                        run.status("tool");
+                        call.step = Some(run.step(tools::kind_of(&call.name), tools::live_title(&call.name, &call.args)));
+                    } else if let Some(step) = call.step.filter(|_| call.args.len() > call.shown + 24 && last_live.elapsed() > Duration::from_millis(400)) {
+                        last_live = Instant::now();
+                        call.shown = call.args.len();
+                        let title = tools::live_title(&call.name, &call.args);
+                        run.update(step, |s| s.title = title);
+                    }
+                }
+                pace.flush(&run, false);
+            }
+        }
+        pace.flush(&run, true);
+        if let Some(t) = think_from.take() { park_think(&run, t) }
+        if call_usage == 0 { call_usage = chunks }
+        self.generated += call_usage;
+        let seconds = first.map_or(0.0, |t| t.elapsed().as_secs_f64());
+        let total = self.generated;
+        run.usage(|u| {
+            u.generated = total;
+            u.reading = None;
+            if u.tps.is_none() && seconds > 0.2 { u.tps = Some(f64::from(chunks) / seconds) }
+        });
+        let (_, text) = context::split_think(&raw);
+        reply.text = text;
+        if reply.calls.is_empty() {
+            let (text, calls) = context::textual_calls(&reply.text);
+            if !calls.is_empty() {
+                self.run.clear();
+                if !text.trim().is_empty() {
+                    let id = run.step("say", context::clip(text.trim(), 600));
+                    run.update(id, |s| s.status = "ok".into());
+                }
+                reply.text = text;
+                reply.calls = calls.into_iter().map(|(name, args)| CallBuf { name, args, ..Default::default() }).collect();
+            }
+        }
+        reply.calls.retain(|c| !c.name.is_empty());
+        for call in &mut reply.calls {
+            if call.id.is_empty() { call.id = format!("call_{}", &uuid::Uuid::new_v4().simple().to_string()[..12]) }
+        }
+        Ok(reply)
+    }
+
+    /// Writes the report that replaces the live steps: steps and files travel inside the message as fenced
+    /// blocks, so any device that opens the chat later sees the same thing.
+    async fn finish(self, outcome: Option<Result<String>>) {
+        self.run.waiting.lock().unwrap().take();
+        let (status, body, error) = match outcome {
+            Some(Ok(text)) => ("done", text, None),
+            Some(Err(e)) if e.downcast_ref::<crate::scheduler::JobError>().is_some_and(|j| matches!(j, crate::scheduler::JobError::Cancelled)) => ("cancelled", self.partial(), None),
+            Some(Err(e)) => ("error", self.partial(), Some(e.to_string())),
+            None => ("cancelled", self.partial(), None),
+        };
+        let mut state = self.run.live.lock().unwrap().state.clone();
+        for s in &mut state.steps {
+            if s.status == "run" { s.status = "skip".into() }
+        }
+        let files = self.space.changed(&self.before);
+        let mut out = String::new();
+        // A plain answer without any work needs no steps header.
+        let worked = state.steps.iter().any(|s| s.kind != "think") || self.generated > 0;
+        if worked {
+            let head = json!({
+                "steps": state.steps, "ms": self.started.elapsed().saturating_sub(*self.run.waited.lock().unwrap()).as_millis() as u64,
+                "tokens": self.generated, "tps": state.usage.tps, "compactions": self.compactions, "status": status,
+            });
+            out.push_str(&format!("```vetro-steps\n{head}\n```\n\n"));
+        }
+        out.push_str(body.trim());
+        if status == "cancelled" { out.push_str("\n\n_Остановлено_") }
+        if let Some(e) = &error {
+            out.push_str(&format!("\n\n```vetro-error\n{}\n```", json!({ "message": e })));
+        }
+        if !files.is_empty() {
+            out.push_str(&format!("\n\n```vetro-files\n{}\n```", json!({ "chat": self.chat.id, "files": files })));
+        }
+        let record = ChatMessageRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            chat_id: self.chat.id.clone(),
+            role: "assistant".into(),
+            content: out.trim().to_string(),
+            model_id: Some(self.req.model.clone()),
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        // The chat may have been deleted while the run was going: nothing to save then.
+        let saved = self.st.db.add_message(&record);
+        if let Err(e) = &saved { tracing::warn!("Could not save the answer: {e}") }
+        self.space.drop_if_empty();
+        *self.run.finished.lock().unwrap() = Some(Instant::now());
+        self.run.change(|s| {
+            s.steps = state.steps;
+            s.pending = None;
+            s.error = error;
+            s.status = status.into();
+            s.message = saved.is_ok().then_some(record);
+        });
+    }
+
+    fn partial(&self) -> String {
+        self.run.live.lock().unwrap().text.clone()
+    }
+}
+
+fn park_think(run: &Run, since: Instant) {
+    let think = std::mem::take(&mut run.live.lock().unwrap().think);
+    let ms = since.elapsed().as_millis() as u64;
+    if think.trim().is_empty() { return }
+    let id = run.step("think", "Размышление");
+    run.update(id, |s| {
+        s.status = "ok".into();
+        s.ms = ms;
+        s.detail = context::clip(think.trim(), 1500);
+    });
+    let _ = run.tx.send(json!({ "t": "clear" }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_card_accepts_one_answer_and_only_its_own() {
+        let run = Run::new(RunState::default());
+        let asking = { let run = run.clone(); tokio::spawn(async move { run.ask(json!({ "type": "approval" })).await }) };
+        let id = loop {
+            if let Some(p) = run.live.lock().unwrap().state.pending.clone() { break p["id"].as_str().unwrap().to_string() }
+            tokio::task::yield_now().await;
+        };
+        assert!(run.waiting.lock().unwrap().as_ref().is_some_and(|(x, _)| *x == id));
+        assert!(!asking.is_finished(), "the run must block until the card is answered");
+        let (_, tx) = run.waiting.lock().unwrap().take().unwrap();
+        tx.send(json!({ "decision": "approve" })).unwrap();
+        assert_eq!(asking.await.unwrap()["decision"], "approve");
+        assert!(run.live.lock().unwrap().state.pending.is_none());
+    }
+
+    #[test]
+    fn a_late_subscriber_sees_everything_once() {
+        let run = Run::new(RunState::default());
+        run.push_text("при");
+        let (snap, mut rx) = run.subscribe();
+        run.push_text("вет");
+        assert_eq!(snap["text"], "при");
+        assert_eq!(rx.try_recv().unwrap()["d"], "вет");
+        assert!(rx.try_recv().is_err());
+    }
+}

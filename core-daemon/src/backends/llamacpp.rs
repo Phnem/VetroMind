@@ -49,8 +49,8 @@ pub fn find_llama_server_binary() -> Option<PathBuf> {
 
 pub fn detect_llama_cpp(root: &Path) -> BackendStatus {
     if let Some(bin) = find_llama_server_binary()
-        .or_else(|| super::install::installed(root, true))
-        .or_else(|| super::install::installed(root, false))
+        .or_else(|| super::install::installed(root, super::install::Variant::Gpu))
+        .or_else(|| super::install::installed(root, super::install::Variant::Cpu))
     {
         let mut command = Command::new(&bin);
         #[cfg(windows)]
@@ -99,6 +99,7 @@ pub fn spawn_llama_server(
     threads: u32,
     slot_save_path: Option<&Path>,
     extra_args: &[String],
+    log: &Path,
 ) -> Result<Child> {
     let ngl = if gpu_layers < 0 {
         "999".to_string()
@@ -141,14 +142,31 @@ pub fn spawn_llama_server(
 
     args.extend(extra_args.iter().cloned());
 
+    // The server explains a failed start only in its log.
+    let output = log.parent().map(std::fs::create_dir_all).and_then(|_| std::fs::File::create(log).ok());
+    let (out, err) = match output.and_then(|f| f.try_clone().ok().map(|c| (f, c))) {
+        Some((a, b)) => (Stdio::from(a), Stdio::from(b)),
+        None => (Stdio::null(), Stdio::null()),
+    };
     let child = command
         .args(&args)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdin(Stdio::null())
+        .stdout(out)
+        .stderr(err)
         .kill_on_drop(true)
         .spawn()?;
 
     Ok(child)
+}
+
+/// The last lines of the log that look like a reason.
+pub fn failure_reason(log: &Path) -> String {
+    let text = std::fs::read(log).map(|b| String::from_utf8_lossy(&b).into_owned()).unwrap_or_default();
+    let lines: Vec<&str> = text.lines().rev().take(80).filter(|l| {
+        let l = l.to_lowercase();
+        l.contains("error") || l.contains("failed") || l.contains("unable") || l.contains("out of memory")
+    }).take(3).collect();
+    lines.into_iter().rev().map(str::trim).collect::<Vec<_>>().join(" ").chars().take(500).collect()
 }
 
 pub async fn wait_until_ready(

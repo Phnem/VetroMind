@@ -1,4 +1,4 @@
-//! One-click deployment of the Vetro Mind media relay to the user's own Cloudflare account.
+//! One-click deployment of the Vetro Mind relay (media hand-off and the encrypted tunnel) to the user's own Cloudflare account.
 //!
 //! Cloudflare offers no third-party OAuth for Workers, so the user brings an API token (template
 //! "Edit Cloudflare Workers") and their Account ID. The host uploads `relay/cloudflare/worker.js` as a
@@ -57,19 +57,48 @@ pub fn multipart_body(boundary: &str, metadata: &Value, script: &str) -> Vec<u8>
     body
 }
 
-pub fn worker_metadata(relay_secret: &str, first_deploy: bool) -> Value {
+/// Which Durable Object migration the upload carries. Workers made by 0.4 hold only `MediaObject` (tag v1);
+/// 0.5 adds `TunnelRoom` (tag v2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Migration {
+    /// Nothing deployed yet: create both classes.
+    Fresh,
+    /// A 0.4 relay is live: add the tunnel class on top of it.
+    FromV1,
+    /// Already at the current tag: upload code only.
+    Current,
+}
+
+pub fn worker_metadata(relay_secret: &str, migration: Migration) -> Value {
     let mut meta = json!({
         "main_module": "worker.js",
         "compatibility_date": "2025-01-01",
         "bindings": [
             { "type": "durable_object_namespace", "name": "MEDIA", "class_name": "MediaObject" },
+            { "type": "durable_object_namespace", "name": "TUNNEL", "class_name": "TunnelRoom" },
             { "type": "secret_text", "name": "RELAY_TOKEN", "text": relay_secret },
         ],
     });
-    if first_deploy {
-        meta["migrations"] = json!({ "new_tag": "v1", "new_sqlite_classes": ["MediaObject"] });
+    match migration {
+        Migration::Fresh => {
+            meta["migrations"] = json!({ "new_tag": "v2", "new_sqlite_classes": ["MediaObject", "TunnelRoom"] });
+        }
+        Migration::FromV1 => {
+            meta["migrations"] = json!({ "old_tag": "v1", "new_tag": "v2", "new_sqlite_classes": ["TunnelRoom"] });
+        }
+        Migration::Current => {}
     }
     meta
+}
+
+/// The migration tag Cloudflare has on record for an existing Worker, if it reports one.
+async fn migration_tag(http: &Client, account: &str, token: &str, worker: &str) -> Option<String> {
+    let list = call(http.get(format!("{API}/accounts/{account}/workers/scripts")).bearer_auth(token)).await.ok()?;
+    list["result"]
+        .as_array()?
+        .iter()
+        .find(|w| w["id"].as_str() == Some(worker))
+        .and_then(|w| w["migration_tag"].as_str().map(str::to_string))
 }
 
 /// Cloudflare's errors are `{ "errors": [{ "code", "message" }] }`; surface them without the token.
@@ -136,7 +165,7 @@ pub async fn deploy(
         bail!("Имя Worker: строчные латинские буквы, цифры и дефис");
     }
     let script_url = format!("{API}/accounts/{account}/workers/scripts/{worker}");
-    // A redeploy must not repeat the Durable Object migration.
+    // A redeploy must not repeat a Durable Object migration that already ran.
     let exists = http.get(&script_url).bearer_auth(token).send().await.context("Cloudflare недоступен")?;
     if matches!(exists.status().as_u16(), 401 | 403) {
         let body: Value = exists.json().await.unwrap_or(Value::Null);
@@ -145,15 +174,33 @@ pub async fn deploy(
     let redeployed = exists.status().is_success();
     let secret = reuse_secret.filter(|s| s.len() >= 32).unwrap_or_else(new_relay_secret);
 
-    let boundary = format!("vetro{}", new_relay_secret());
-    let body = multipart_body(&boundary, &worker_metadata(&secret, !redeployed), WORKER_SOURCE);
-    call(
-        http.put(&script_url)
-            .bearer_auth(token)
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
-            .body(body),
-    )
-    .await?;
+    let first = if !redeployed {
+        Migration::Fresh
+    } else if migration_tag(http, account, token, worker).await.as_deref() == Some("v2") {
+        Migration::Current
+    } else {
+        Migration::FromV1
+    };
+    let upload = |migration: Migration| {
+        let boundary = format!("vetro{}", new_relay_secret());
+        let body = multipart_body(&boundary, &worker_metadata(&secret, migration), WORKER_SOURCE);
+        call(
+            http.put(&script_url)
+                .bearer_auth(token)
+                .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+                .body(body),
+        )
+    };
+    if let Err(e) = upload(first).await {
+        // Cloudflare did not report a tag we could read and our guess was wrong: try the other redeploy form once.
+        let text = format!("{e:#}").to_lowercase();
+        let other = match first {
+            Migration::FromV1 if text.contains("migration") || text.contains("tag") => Migration::Current,
+            Migration::Current if text.contains("migration") || text.contains("class") => Migration::FromV1,
+            _ => return Err(e),
+        };
+        upload(other).await?;
+    }
 
     call(
         http.post(format!("{script_url}/subdomain"))
@@ -199,7 +246,7 @@ mod tests {
 
     #[test]
     fn multipart_has_both_parts_and_closing_boundary() {
-        let meta = worker_metadata("s".repeat(64).as_str(), true);
+        let meta = worker_metadata("s".repeat(64).as_str(), Migration::Fresh);
         let body = String::from_utf8(multipart_body("B", &meta, "export default {};")).unwrap();
         assert!(body.contains("name=\"metadata\""));
         assert!(body.contains("name=\"worker.js\"; filename=\"worker.js\""));
@@ -209,15 +256,22 @@ mod tests {
     }
 
     #[test]
-    fn redeploy_omits_migration_and_keeps_binding() {
-        let meta = worker_metadata("secret", false);
-        assert!(meta.get("migrations").is_none());
-        assert_eq!(meta["bindings"][1]["name"], "RELAY_TOKEN");
+    fn migrations_follow_what_is_already_deployed() {
+        let fresh = worker_metadata("secret", Migration::Fresh);
+        assert_eq!(fresh["migrations"]["new_sqlite_classes"], json!(["MediaObject", "TunnelRoom"]));
+        let upgrade = worker_metadata("secret", Migration::FromV1);
+        assert_eq!(upgrade["migrations"]["old_tag"], "v1");
+        assert_eq!(upgrade["migrations"]["new_sqlite_classes"], json!(["TunnelRoom"]));
+        let current = worker_metadata("secret", Migration::Current);
+        assert!(current.get("migrations").is_none());
+        assert_eq!(current["bindings"][2]["name"], "RELAY_TOKEN");
+        assert_eq!(current["bindings"][1]["name"], "TUNNEL");
     }
 
     #[test]
     fn worker_source_is_embedded_and_exports_durable_object() {
         assert!(WORKER_SOURCE.contains("export class MediaObject"));
+        assert!(WORKER_SOURCE.contains("export class TunnelRoom"));
         assert_eq!(new_relay_secret().len(), 64);
     }
 }

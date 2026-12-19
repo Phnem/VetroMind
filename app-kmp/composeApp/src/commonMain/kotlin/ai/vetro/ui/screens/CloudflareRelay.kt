@@ -69,10 +69,10 @@ internal fun CloudflareRelaySheet(
     CollectionSheet(if (en) "Cloudflare relay" else "Cloudflare relay", onDismiss) {
         val dismiss = LocalSheetDismiss.current
         Text(
-            if (en) "Your own free relay for photos and files when the phone and the PC are not on the same network. " +
-                "Text chat does not go through it. Free plan: 100 MB per file, files are deleted after the first download or in 10 minutes."
-            else "Ваш собственный бесплатный relay для фото и файлов, когда телефон и ПК не в одной сети. " +
-                "Текстовый чат через него не идёт. Бесплатный план: до 100 МБ на файл, файл удаляется после первой загрузки или через 10 минут.",
+            if (en) "Your own free relay: the phone reaches this PC through it from any network, end to end encrypted with a key " +
+                "that only the pairing QR carries. Cloudflare only sees encrypted bytes. It also keeps photos and files for up to 10 minutes (100 MB each)."
+            else "Ваш собственный бесплатный relay: через него телефон достаёт до этого ПК из любой сети. Трафик шифруется сквозным ключом, " +
+                "который есть только в QR-коде сопряжения, Cloudflare видит лишь шифрованные байты. Также хранит фото и файлы до 10 минут (до 100 МБ на файл).",
             color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp,
         )
         if (status?.connected == true) {

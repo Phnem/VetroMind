@@ -37,3 +37,8 @@ Thumbs.db
 
 # graft's local graph cache — regenerable, not committed (run `graft build`).
 /graft/
+
+# Tunnel crate and its Android libraries (built by tunnel/build-android.ps1)
+tunnel/target/
+app-kmp/composeApp/src/androidMain/jniLibs/
+relay/cloudflare/.wrangler/

@@ -98,6 +98,45 @@ fn split_attachment(content: &str) -> (Option<&str>, &str) {
     (None, content)
 }
 
+/// Sets the mark of the n-th `- [ ]` line outside code blocks.
+fn tick(content: &str, index: usize, checked: bool) -> Option<String> {
+    let mut fenced = false;
+    let mut seen = 0;
+    let mut done = false;
+    let lines: Vec<String> = content
+        .split('\n')
+        .map(|line| {
+            let body = line.trim_start();
+            if body.starts_with("```") {
+                fenced = !fenced;
+            }
+            let item = !fenced && ["- [ ]", "- [x]", "- [X]", "* [ ]", "* [x]"].iter().any(|m| body.starts_with(m));
+            if !item {
+                return line.to_string();
+            }
+            seen += 1;
+            if seen != index + 1 {
+                return line.to_string();
+            }
+            done = true;
+            let pad = line.len() - body.len();
+            format!("{}{}[{}]{}", &line[..pad], &body[..2], if checked { "x" } else { " " }, &body[5..])
+        })
+        .collect();
+    done.then(|| lines.join("\n"))
+}
+
+#[cfg(test)]
+mod checklist_tests {
+    #[test]
+    fn ticks_only_the_chosen_item() {
+        let text = "План\n```\n- [ ] код\n```\n- [ ] один\n  - [x] два";
+        assert_eq!(super::tick(text, 0, true).unwrap(), "План\n```\n- [ ] код\n```\n- [x] один\n  - [x] два");
+        assert_eq!(super::tick(text, 1, false).unwrap(), "План\n```\n- [ ] код\n```\n- [ ] один\n  - [ ] два");
+        assert!(super::tick(text, 2, true).is_none());
+    }
+}
+
 fn snippet_around(text: &str, pos_in_lower: usize) -> String {
     // `pos_in_lower` is a byte offset into the lowercased text, which can differ from `text`;
     // clamp to a char boundary and show a window of about 110 characters.
@@ -258,6 +297,28 @@ impl Database {
                 model_id TEXT,
                 created_at_ms INTEGER NOT NULL,
                 FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS chat_summaries (
+                chat_id TEXT PRIMARY KEY,
+                upto_ms INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS model_companions (
+                hf_repo_id TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                filename TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                PRIMARY KEY (hf_repo_id, filename)
+            );
+
+            CREATE TABLE IF NOT EXISTS model_engines (
+                model_id TEXT PRIMARY KEY,
+                engine TEXT NOT NULL,
+                config TEXT NOT NULL DEFAULT ''
             );
 
             CREATE TABLE IF NOT EXISTS pipelines (
@@ -489,6 +550,7 @@ impl Database {
         };
 
         tx.execute("DELETE FROM models WHERE id = ?1", params![id])?;
+        tx.execute("DELETE FROM model_engines WHERE model_id = ?1", params![id])?;
 
         let blob: Option<(String, i64)> = tx
             .query_row(
@@ -649,6 +711,102 @@ impl Database {
         let conn = self.conn.lock().unwrap();
         conn.execute("DELETE FROM chats WHERE id = ?1", params![chat_id])?;
         Ok(())
+    }
+
+    /// Compacted part of a chat: messages up to the returned time are represented by the text.
+    pub fn chat_summary(&self, chat_id: &str) -> Result<Option<(i64, String)>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn
+            .query_row("SELECT upto_ms, text FROM chat_summaries WHERE chat_id = ?1", params![chat_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()?)
+    }
+
+    pub fn save_chat_summary(&self, chat_id: &str, upto_ms: i64, text: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT OR REPLACE INTO chat_summaries (chat_id, upto_ms, text) VALUES (?1,?2,?3)", params![chat_id, upto_ms, text])?;
+        Ok(())
+    }
+
+    /// Before a retry: answers that came after the last user message are replaced by the new attempt.
+    pub fn drop_failed_tail(&self, chat_id: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "DELETE FROM chat_messages WHERE chat_id = ?1 AND role = 'assistant' AND created_at_ms >
+                COALESCE((SELECT MAX(created_at_ms) FROM chat_messages WHERE chat_id = ?1 AND role = 'user'), 0)",
+            params![chat_id],
+        )?;
+        Ok(())
+    }
+
+    /// Ticks the n-th checklist item of a message, so every device sees the same list.
+    pub fn set_check(&self, message_id: &str, index: usize, checked: bool) -> Result<Option<String>> {
+        let conn = self.conn.lock().unwrap();
+        let Some(content) = conn
+            .query_row("SELECT content FROM chat_messages WHERE id = ?1", params![message_id], |r| r.get::<_, String>(0))
+            .optional()?
+        else {
+            return Ok(None);
+        };
+        let Some(next) = tick(&content, index, checked) else { return Ok(None) };
+        conn.execute("UPDATE chat_messages SET content = ?1 WHERE id = ?2", params![next, message_id])?;
+        Ok(Some(next))
+    }
+
+    // ---- Companion files (vision projector, speculative drafters) of downloaded models ----
+    pub fn add_companion(&self, repo: &str, kind: &str, filename: &str, path: &str, size: u64) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO model_companions (hf_repo_id, kind, filename, path, size_bytes) VALUES (?1,?2,?3,?4,?5)",
+            params![repo, kind, filename, path, size as i64],
+        )?;
+        Ok(())
+    }
+
+    /// (kind, filename, path) of the companions that are still on disk.
+    pub fn companions(&self, repo: &str) -> Result<Vec<(String, String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        let mut stmt = conn.prepare("SELECT kind, filename, path FROM model_companions WHERE hf_repo_id = ?1 ORDER BY filename")?;
+        let rows = stmt.query_map(params![repo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        Ok(rows.filter_map(|r| r.ok()).filter(|r: &(String, String, String)| Path::new(&r.2).is_file()).collect())
+    }
+
+    /// The engine chosen for one model and the path of its prepared configuration.
+    pub fn model_engine(&self, model_id: &str) -> Result<Option<(String, String)>> {
+        let conn = self.conn.lock().unwrap();
+        Ok(conn.query_row("SELECT engine, config FROM model_engines WHERE model_id = ?1", params![model_id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?)
+    }
+
+    pub fn set_model_engine(&self, model_id: &str, engine: &str, config: &str) -> Result<()> {
+        let conn = self.conn.lock().unwrap();
+        conn.execute("INSERT OR REPLACE INTO model_engines (model_id, engine, config) VALUES (?1,?2,?3)", params![model_id, engine, config])?;
+        Ok(())
+    }
+
+    /// Forgets the companions of a repository that has no models left and returns files nobody else uses.
+    pub fn release_companions(&self, repo: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let used: i64 = conn.query_row("SELECT COUNT(*) FROM models WHERE hf_repo_id = ?1", params![repo], |r| r.get(0))?;
+        if used > 0 {
+            return Ok(vec![]);
+        }
+        let paths: Vec<String> = {
+            let mut stmt = conn.prepare("SELECT path FROM model_companions WHERE hf_repo_id = ?1")?;
+            let rows = stmt.query_map(params![repo], |r| r.get(0))?;
+            rows.filter_map(|r| r.ok()).collect()
+        };
+        conn.execute("DELETE FROM model_companions WHERE hf_repo_id = ?1", params![repo])?;
+        let mut free = Vec::new();
+        for path in paths {
+            let shared: i64 = conn.query_row(
+                "SELECT (SELECT COUNT(*) FROM model_companions WHERE path = ?1) + (SELECT COUNT(*) FROM models WHERE local_path = ?1)",
+                params![path],
+                |r| r.get(0),
+            )?;
+            if shared == 0 {
+                free.push(path);
+            }
+        }
+        Ok(free)
     }
 
     pub fn add_message(&self, msg: &ChatMessageRecord) -> Result<()> {

@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.sp
  * Vetro Fixik–styled Settings screen:
  * Centered 680dp editorial column with grouped Vetro cards, live EN/RU & Dark/Light segmented controls,
  * real scannable QR pairing preview + modal trigger, native modules switchboard, OS Keychain secrets,
- * updates, and Vetro Mind 0.4-Alpha info.
+ * updates, and Vetro Mind 0.5-Alpha info.
  */
 @Composable
 fun SettingsScreen(
@@ -189,6 +189,22 @@ fun SettingsScreen(
                                 checked = settings.lanRemoteEnabled,
                                 onCheckedChange = { onUpdateSettings(settings.copy(lanRemoteEnabled = it)) },
                             )
+                        }
+
+                        val en = strings.langCode == "en"
+                        VetroSwitchRow(
+                            title = if (en) "Compact context automatically" else "Автосжатие контекста",
+                            subtitle = if (en) "A nearly full chat is summarised, so long tasks can go on" else "Почти заполненный чат сжимается в краткое изложение, и длинная задача продолжается",
+                            checked = settings.autoCompactEnabled,
+                            onCheckedChange = { onUpdateSettings(settings.copy(autoCompactEnabled = it)) },
+                        )
+                        if (settings.autoCompactEnabled) Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text(if (en) "Compact when filled to" else "Сжимать при заполнении", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text("${settings.autoCompactPercent}%", color = colors.accentText, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, style = TextStyle(fontFeatureSettings = "tnum"))
+                            }
+                            ReaderSlider(label = if (en) "Compact at" else "Порог сжатия", value = settings.autoCompactPercent.toFloat(),
+                                onValueChange = { onUpdateSettings(settings.copy(autoCompactPercent = it.toInt() / 5 * 5)) }, valueRange = 50f..95f)
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {

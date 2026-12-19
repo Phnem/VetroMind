@@ -45,6 +45,32 @@ class PairingAndLocalizationTest {
     }
 
     @Test
+    fun parsesTheSingleV2QrWithEveryRoute() {
+        fun qr(json: String) =
+            "vetromind://pair?v=2&d=" + java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(json.toByteArray())
+        val full = parsePairingInput(
+            qr(
+                """{"v":2,"host_id":"vetro-host-PC","host_name":"PC","token":"tok","exp":1,"tunnel":{"host_id":"vetro-host-PC",""" +
+                    """"lan":["192.168.1.50:11435"],"iroh":{"id":"abc","addrs":["192.168.1.50:5555"]},"cf":{"url":"https://r.workers.dev","psk":"k"}}}""",
+            ),
+        )
+        assertNotNull(full)
+        assertEquals("http://192.168.1.50:11435", full.lanUrl)
+        assertEquals("tok", full.oneTimeToken)
+        assertEquals("PC", full.hostName)
+        assertEquals(true, full.tunnelJson.contains("\"iroh\"") && full.tunnelJson.contains("\"cf\""))
+
+        // Away from home the QR may have no LAN address: the tunnel still carries it.
+        val remoteOnly = parsePairingInput(qr("""{"v":2,"host_id":"h","token":"t","tunnel":{"cf":{"url":"https://r.workers.dev","psk":"k"}}}"""))
+        assertNotNull(remoteOnly)
+        assertEquals(ai.vetro.TUNNEL_ONLY_ADDRESS, remoteOnly.lanUrl)
+
+        assertNull(parsePairingInput(qr("""{"v":2,"host_id":"h","token":"t","tunnel":{}}""")), "a code with no route is useless")
+        assertNull(parsePairingInput(qr("""{"v":2,"host_id":"h","tunnel":{"lan":["10.0.0.2:1"]}}""")), "no token")
+        assertNull(parsePairingInput("vetromind://pair?v=2&d=%%%"))
+    }
+
+    @Test
     fun resolvesEnAndRuStringTables() {
         assertEquals(EnStrings, stringsFor("en"))
         assertEquals(EnStrings, stringsFor("EN"))

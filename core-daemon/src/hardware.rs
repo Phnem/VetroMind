@@ -56,6 +56,17 @@ impl HardwareSnapshot {
         })
     }
 
+    /// The same machine once the models loaded now are gone: what the next launch can count on.
+    /// 900 MB of video memory and 8 GB of RAM stay with the desktop.
+    pub fn without_models(&self) -> HardwareSnapshot {
+        let mut hw = self.clone();
+        for gpu in &mut hw.gpus {
+            gpu.vram_free_mb = gpu.vram_free_mb.max(gpu.vram_total_mb.saturating_sub(900));
+        }
+        hw.ram_available_mb = hw.ram_available_mb.max(hw.ram_total_mb.saturating_sub(8192));
+        hw
+    }
+
     pub fn primary_gpu(&self) -> Option<&GpuInfo> {
         self.gpus.iter().max_by_key(|g| g.vram_total_mb)
     }

@@ -47,7 +47,7 @@ pub fn valid_id(id: &str) -> bool {
     id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
 }
 
-fn data_path(id: &str) -> Result<PathBuf> {
+pub fn data_path(id: &str) -> Result<PathBuf> {
     if !valid_id(id) {
         bail!("Некорректный идентификатор вложения");
     }

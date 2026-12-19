@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ai.vetro.AppMeta
 import ai.vetro.ToolKind
@@ -78,7 +79,11 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -128,7 +133,21 @@ internal fun ChatScreen(
     backdrop: VetroBackdropState = rememberVetroBackdrop(),
     compactMode: Boolean = false,
     onOpenModels: (() -> Unit)? = null,
+    run: ai.vetro.model.AgentRun? = null,
+    runText: String = "",
+    runThink: String = "",
+    usage: ai.vetro.model.AgentUsage? = null,
+    agentMode: Boolean = false,
+    onAgentMode: (Boolean) -> Unit = {},
+    onRetry: () -> Unit = {},
+    onAnswer: (kotlinx.serialization.json.JsonObject) -> Unit = {},
+    onCheck: (String, Int, Boolean) -> Unit = { _, _, _ -> },
+    installedModels: List<ai.vetro.model.ModelRecord> = emptyList(),
+    activeRuns: List<ai.vetro.model.AgentRunBrief> = emptyList(),
+    /** Text of a message that could not be sent. It goes back into the field. */
+    unsent: String? = null,
 ) {
+    val working = isStreaming || run != null
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
     val density = LocalDensity.current
@@ -142,7 +161,8 @@ internal fun ChatScreen(
     var inputText by remember { mutableStateOf("") }
     var temperature by remember(selectedModelId) { mutableStateOf(0.7f) }
     var topP by remember(selectedModelId) { mutableStateOf(0.9f) }
-    var maxTokens by remember(selectedModelId) { mutableIntStateOf(2048) }
+    // 0 leaves the length to the model and its context.
+    var maxTokens by remember(selectedModelId) { mutableIntStateOf(0) }
 
     var showModelPopover by remember { mutableStateOf(false) }
     val en = strings.langCode == "en"
@@ -153,14 +173,16 @@ internal fun ChatScreen(
     var showContext by remember { mutableStateOf(false) }
     var plus by remember { mutableStateOf(false) }
     var composerHeight by remember { mutableStateOf(66.dp) }
-    val capacity = runningModels.firstOrNull { it.modelId == selectedModelId }?.contextLength?.takeIf { it > 0 }
-    val historySize = remember(messages) { messages.filter { it.role != "tool" }.sumOf { estimateTokens(it.content) + 4 } }
-    val used = historySize + estimateTokens(inputText) + estimateTokens(streamingReply)
+    val capacity = usage?.context?.takeIf { it > 0 } ?: runningModels.firstOrNull { it.modelId == selectedModelId }?.contextLength?.takeIf { it > 0 }
+    val historySize = remember(messages) { messages.filter { it.role != "tool" }.sumOf { estimateTokens(readable(it.content)) + 4 } }
+    val measured = usage?.used?.takeIf { it > 0 }
+    val used = (measured ?: (historySize + estimateTokens(streamingReply))) + estimateTokens(inputText)
     val percent = contextPercent(used, capacity)
     var recording by remember { mutableStateOf(false) }
     var finishRecording by remember { mutableStateOf(false) }
     var busyVoice by remember { mutableStateOf(false) }
     var installVoice by remember { mutableStateOf<Boolean?>(null) }
+    LaunchedEffect(unsent) { if (unsent != null && inputText.isBlank()) inputText = unsent }
     fun insert(text: String) { inputText = if (inputText.isBlank()) text else "$inputText\n$text" }
     val pending = remember { mutableStateListOf<PendingAttachment>() }
     fun attachFile(file: PickedFile) {
@@ -237,12 +259,16 @@ internal fun ChatScreen(
     if (showContext) CollectionSheet(if (en) "Context" else "Контекст", { showContext = false }) {
         Text("≈ $used / " + (capacity?.toString() ?: "—") + (percent?.let { "   ·   $it%" } ?: ""), color = colors.textPrimary)
         Text(if (capacity == null) "Выберите запущенную модель с заданным размером контекста."
-            else "Оценка по тексту диалога и черновика. Точное число зависит от токенизатора модели.",
+            else if (measured != null) "Число от движка. Когда контекст почти заполнен, старые сообщения сжимаются в краткое изложение."
+            else "Оценка по тексту диалога и черновика. Точное число придёт от движка после первого ответа.",
             color = colors.textSecondary)
     }
     if (showModelPopover) CollectionSheet(strings.selectModel, { showModelPopover = false }) {
         runningModels.forEach { model ->
-            MenuAction(MindIcons.Models, model.modelName, selectedModelId == model.modelId) { onSelectModel(model.modelId) }
+            MenuAction(MindIcons.Models, model.modelName + if (en) " · running" else " · запущена", selectedModelId == model.modelId) { onSelectModel(model.modelId) }
+        }
+        installedModels.filter { m -> runningModels.none { it.modelId == m.id } }.forEach { model ->
+            MenuAction(MindIcons.Models, model.displayName, selectedModelId == model.id) { onSelectModel(model.id) }
         }
         if (onOpenModels != null) MenuAction(MindIcons.Add, if (en) "Model store" else "Магазин моделей") {
             showModelPopover = false; onOpenModels()
@@ -257,8 +283,8 @@ internal fun ChatScreen(
             ReaderSlider(temperature, { temperature = it }, 0f..1.5f, label = "Temperature")
             Text("Top-P   ·   %.2f".format(topP), color = colors.textPrimary)
             ReaderSlider(topP, { topP = it }, .1f..1f, label = "Top-P")
-            Text("Max tokens   ·   $maxTokens", color = colors.textPrimary)
-            ReaderSlider(maxTokens.toFloat(), { maxTokens = it.toInt() }, 64f..8192f, label = "Max tokens")
+            Text("Max tokens   ·   " + if (maxTokens == 0) "Auto" else "$maxTokens", color = colors.textPrimary)
+            ReaderSlider(maxTokens.toFloat(), { maxTokens = it.toInt().let { n -> if (n < 256) 0 else n / 64 * 64 } }, 0f..16384f, label = "Max tokens")
         }
     }
     var showHistorySheet by remember { mutableStateOf(false) }
@@ -268,17 +294,26 @@ internal fun ChatScreen(
     var activeTool by remember { mutableStateOf<ToolKind?>(null) }
 
     val listState = rememberLazyListState()
-    LaunchedEffect(messages.size, streamingReply.length) {
-        val target = messages.size + if (streamingReply.isNotEmpty() || isStreaming) 1 else 0
-        if (target > 0) {
-            runCatching { listState.animateScrollToItem(target - 1) }
+    // The end stays in view until the reader scrolls up, and again once they come back to it.
+    var stick by remember(selectedChatId) { mutableStateOf(true) }
+    // A card was on screen: once it is answered the chat follows the work again.
+    var hadCard by remember(selectedChatId) { mutableStateOf(false) }
+    LaunchedEffect(listState, selectedChatId) {
+        snapshotFlow { Triple(listState.isScrollInProgress, listState.canScrollForward, listState.lastScrolledBackward) }.collect { (moving, more, back) ->
+            if (!more) stick = true else if (moving && back) stick = false
         }
     }
+    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, selectedChatId) {
+        val target = messages.size + if (streamingReply.isNotEmpty() || working) 1 else 0
+        if (run?.pending == null && hadCard) { stick = true; hadCard = false } else if (run?.pending != null) hadCard = true
+        if (target > 0 && stick) runCatching { listState.scrollToItem(target - 1, 1_000_000) }
+    }
 
-    val activeModelLabel = remember(selectedModelId, runningModels, cloudProvider) {
+    val activeModelLabel = remember(selectedModelId, runningModels, installedModels, cloudProvider) {
         val running = runningModels.firstOrNull { it.modelId == selectedModelId }
         when {
             running != null -> running.modelName
+            selectedModelId != null && installedModels.any { it.id == selectedModelId } -> installedModels.first { it.id == selectedModelId }.displayName
             cloudProvider != null -> "$cloudProvider · ${selectedModelId.substringAfter(':')}"
             selectedModelId != null -> selectedModelId
             else -> null
@@ -288,12 +323,15 @@ internal fun ChatScreen(
     fun submitInput() {
         val typed = inputText.trim()
         val ready = pending.filter { it.ref != null }
-        if ((typed.isEmpty() && ready.isEmpty()) || isStreaming || busyVoice || recording) return
+        if ((typed.isEmpty() && ready.isEmpty()) || busyVoice || recording) return
+        if (run?.pending != null) { notify(if (en) "Answer on the card above" else "Модель ждёт ответа на карточке"); return }
+        if (working) return
         if (pending.any { it.ref == null && it.error == null }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
         if (selectedModelId == null) { showModelPopover = true; return }
         val text = (ready.joinToString(" ") { it.ref!!.marker } + "\n" + typed).trim()
         inputText = ""
         pending.clear()
+        stick = true
         onSendMessage(text, temperature, topP, maxTokens)
     }
 
@@ -361,6 +399,11 @@ internal fun ChatScreen(
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f),
                             )
+                            activeRuns.firstOrNull { it.chatId == session.id }?.let { active ->
+                                Text(if (active.waiting) { if (en) "Needs you" else "Ждёт ответа" } else if (en) "Working" else "Работает",
+                                    color = if (active.waiting) colors.onWarning else colors.accentText, fontSize = 12.sp,
+                                    modifier = Modifier.background(if (active.waiting) colors.warningSurface else colors.accentSoft, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp))
+                            }
                             VetroIconAction(
                                 icon = MindIcons.Trash,
                                 contentDescription = strings.deleteChat,
@@ -382,7 +425,7 @@ internal fun ChatScreen(
 
         // Only record the timeline. A glass node must never sample its own ancestor.
         ai.vetro.ui.theme.VetroAtmosphericCanvas(Modifier.vetroBackdropSource(backdrop)) {
-        if (messages.isEmpty() && streamingReply.isEmpty() && !isStreaming) {
+        if (messages.isEmpty() && streamingReply.isEmpty() && !working) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -403,6 +446,11 @@ internal fun ChatScreen(
                 )
             }
         } else {
+            val chatActions = remember(client, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working) {
+                ChatActions(client, localHost, notify, send = { text -> if (!working) onSendMessage(text, temperature, topP, maxTokens) },
+                    retry = onRetry, answer = onAnswer, check = onCheck)
+            }
+            CompositionLocalProvider(LocalChatActions provides chatActions) {
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
@@ -420,11 +468,12 @@ internal fun ChatScreen(
                         if (msg.role == "user") {
                             VetroUserBubble(text = msg.content)
                         } else {
-                            VetroAssistantBubble(
-                                text = msg.content,
-                                isStreaming = false,
-                                onSpeak = onSpeakMessage,
-                            )
+                            val place = remember(msg.id, selectedChatId, messages.size, working) {
+                                MessageScope(msg.id, selectedChatId.orEmpty(), last = !working && msg.id == messages.last().id)
+                            }
+                            CompositionLocalProvider(LocalMessage provides place) {
+                                VetroAssistantBubble(text = msg.content, isStreaming = false, onSpeak = onSpeakMessage, wide = compactMode)
+                            }
                         }
                     }
                 }
@@ -435,10 +484,35 @@ internal fun ChatScreen(
                                 text = streamingReply,
                                 isStreaming = isStreaming,
                                 onSpeak = null,
+                                wide = compactMode,
                             )
                         }
                     }
                 }
+                if (run != null) item(key = "__run__") {
+                    Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+                        val place = remember(run.chatId) { MessageScope(null, run.chatId, last = false) }
+                        CompositionLocalProvider(LocalMessage provides place) {
+                            AssistantFrame(compactMode) {
+                                LiveSteps(run, runThink, writing = runText.isNotBlank())
+                                if (runText.isNotBlank()) SelectionContainer { VetroMessageRenderer(runText, streaming = true) }
+                                run.pending?.let { card ->
+                                    // A long form opens at its title, not at its last field.
+                                    val top = remember(card) { BringIntoViewRequester() }
+                                    Box(Modifier.bringIntoViewRequester(top)) { DecisionCard(card) }
+                                    val focus = LocalFocusManager.current
+                                    LaunchedEffect(card) {
+                                        // The keyboard left open after sending would cover the card.
+                                        focus.clearFocus()
+                                        delay(120)
+                                        with(density) { top.bringIntoView(Rect(0f, -110.dp.toPx(), 1f, 60.dp.toPx())) }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             }
         }
 
@@ -500,15 +574,25 @@ internal fun ChatScreen(
             .padding(horizontal = 12.dp).padding(bottom = if (compactMode) 86.dp else 16.dp)
             .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (agentMode) Row(Modifier.then(bubble).vetroClickable(CircleShape, hoverColor = colors.fillHover) { onAgentMode(false) }
+                .semantics(mergeDescendants = true) { contentDescription = if (en) "Agent mode on, tap to turn off" else "Режим агента включён, нажмите, чтобы выключить" }
+                .padding(start = 11.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(Icons.Outlined.SmartToy, null, Modifier.size(15.dp), tint = colors.accentText)
+                Text(if (en) "Agent" else "Агент", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                Icon(MindIcons.Close, null, Modifier.size(11.dp), tint = colors.textMuted)
+            }
+            Spacer(Modifier.weight(1f))
             if (speed != null || recording || busyVoice) {
                 val value = when {
                     recording -> if (en) "Recording · tap to stop" else "Идёт запись · нажмите для остановки"
                     busyVoice -> if (en) "Whisper · processing…" else "Whisper · обработка…"
-                    else -> "≈ %.1f ".format(speed) + if (en) "tok/s" else "ток/с"
+                    else -> (if (en) "≈ %.1f tok/s" else "≈ %.1f ток/с").format(java.util.Locale.ROOT, speed).let { if (en) it else it.replace('.', ',') }
                 }
                 Text(value, color = colors.textPrimary, fontSize = 12.sp,
                     modifier = Modifier.then(bubble).vetroClickable(shape = CircleShape, enabled = recording,
                         onClick = { finishRecording = true }).padding(horizontal = 13.dp, vertical = 7.dp))
+            }
             }
             if (pending.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
@@ -523,6 +607,7 @@ internal fun ChatScreen(
                     VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
                         modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
                     ChatMenu(plus, { plus = false }) {
+                        MenuAction(Icons.Outlined.SmartToy, if (en) "Agent: files and commands" else "Агент: файлы и команды", agentMode) { plus = false; onAgentMode(!agentMode) }
                         media.camera?.let { camera ->
                             MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
                         }
@@ -557,9 +642,9 @@ internal fun ChatScreen(
                         })
                 }
                 VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
-                    size = 42.dp, iconSize = 22.dp, enabled = !isStreaming,
+                    size = 42.dp, iconSize = 22.dp, enabled = !working,
                     tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
-                val stop = isStreaming || recording
+                val stop = working || recording
                 val send = !stop && (inputText.isNotBlank() || pending.any { it.ref != null })
                 val fill by androidx.compose.animation.animateColorAsState(when {
                     stop -> colors.dangerActionFill
@@ -570,7 +655,7 @@ internal fun ChatScreen(
                     enabled = !busyVoice, onClick = {
                         when {
                             recording -> finishRecording = true
-                            isStreaming -> onStopGeneration?.invoke()
+                            working -> onStopGeneration?.invoke()
                             send -> submitInput()
                             else -> requestVoice()
                         }
@@ -704,12 +789,10 @@ private fun VetroAssistantBubble(
     text: String,
     isStreaming: Boolean,
     onSpeak: ((String) -> Unit)?,
+    wide: Boolean = false,
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
-    val density = LocalDensity.current
-    val hairline = with(density) { 1f.toDp() }
-    val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 18.dp, bottomStart = 6.dp)
     var copied by remember(text) { mutableStateOf(false) }
     LaunchedEffect(copied) {
         if (copied) {
@@ -718,38 +801,14 @@ private fun VetroAssistantBubble(
         }
     }
 
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.Top,
-    ) {
-        // Leading Vetro Mind avatar medallion
-        Box(
-            modifier = Modifier
-                .size(30.dp)
-                .clip(CircleShape)
-                .background(colors.accent),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
-        }
-
-        Column(
-            modifier = Modifier
-                .widthIn(max = 680.dp)
-                .clip(bubbleShape)
-                .background(colors.bubbleAssistant, bubbleShape)
-                .border(hairline, colors.rim, bubbleShape)
-                .padding(horizontal = 15.dp, vertical = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+    AssistantFrame(wide) {
             if (text.isNotEmpty()) {
                 SelectionContainer {
                     VetroMessageRenderer(markdown = text)
                 }
             }
             if (isStreaming) {
-                StreamingShimmerLine(label = strings.thinkingLabel)
+                ThinkingIndicator(strings.thinkingLabel, seed = text.length / 400)
             } else if (text.isNotEmpty()) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -762,7 +821,7 @@ private fun VetroAssistantBubble(
                         iconSize = 15.dp,
                         tint = if (copied) colors.onSuccess else colors.textMuted,
                         onClick = {
-                            copyToClipboard(text)
+                            copyToClipboard(readable(text))
                             copied = true
                         },
                     )
@@ -773,51 +832,32 @@ private fun VetroAssistantBubble(
                             size = 28.dp,
                             iconSize = 15.dp,
                             tint = colors.textMuted,
-                            onClick = { onSpeak(text) },
+                            onClick = { onSpeak(readable(text)) },
                         )
                     }
                 }
             }
-        }
     }
 }
 
+/** The quiet surface an answer sits on. A phone gives the whole width to the content. */
 @Composable
-private fun StreamingShimmerLine(label: String) {
+private fun AssistantFrame(wide: Boolean, content: @Composable ColumnScope.() -> Unit) {
     val colors = LocalVetroColors.current
-    val transition = rememberInfiniteTransition(label = "streamShimmer")
-    val shift by transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1100, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "shimmerOffset",
-    )
-    Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(label, color = colors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-        Box(
-            modifier = Modifier
-                .width(120.dp)
-                .height(2.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        shift.coerceIn(0.05f, 0.95f) to colors.accentText,
-                        1f to Color.Transparent,
-                    )
-                )
-        )
+    val hairline = with(LocalDensity.current) { 1f.toDp() }
+    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+        if (!wide) Box(Modifier.size(30.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
+            Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
+        }
+        Column(Modifier.widthIn(max = 720.dp).clip(shape).background(colors.bubbleAssistant, shape).border(hairline, colors.rim, shape)
+            .padding(horizontal = if (wide) 13.dp else 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
     }
 }
 
 @Composable
 private fun ChatMenu(open: Boolean, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
-    val c = LocalVetroColors.current
-    DropdownMenu(expanded = open, onDismissRequest = close, modifier = Modifier.width(255.dp),
-        shape = RoundedCornerShape(28.dp), containerColor = c.surfaceRaised) {
+    ai.vetro.ui.components.VetroMenu(open, close, Modifier.width(255.dp)) {
         Column(Modifier.padding(horizontal = 8.dp), content = content)
     }
 }

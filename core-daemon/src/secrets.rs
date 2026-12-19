@@ -19,6 +19,10 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "relay_auth_token",
     "cloudflare_api_token",
     "cloudflare_account_id",
+    "cloudflare_oauth_client_id",
+    "cloudflare_oauth_refresh",
+    "iroh_secret_key",
+    "relay_e2e_key",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,6 +130,10 @@ pub struct SecretStore {
 
 impl SecretStore {
     pub fn os_default() -> Self {
+        // Test and CI runs must not touch the real keychain that a running host shares: set VETRO_SECRET_BACKEND=memory.
+        if std::env::var("VETRO_SECRET_BACKEND").is_ok_and(|v| v == "memory") {
+            return Self::in_memory();
+        }
         Self {
             primary: Box::new(OsKeyringBackend),
             fallback: MemorySecretBackend::new(),

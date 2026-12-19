@@ -1,10 +1,12 @@
-mod install;
+pub mod install;
 pub mod llamacpp;
 pub mod localai;
+mod guard;
+pub mod polystrata;
 #[cfg(test)]
 mod tests;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use crate::advisor::HardwareAdvice;
 use crate::db::ModelRecord;
 use crate::scheduler::{JobError, Scheduler, Source, Ticket};
@@ -74,6 +76,15 @@ struct ActiveProcess {
     last_used: Arc<AtomicI64>,
 }
 
+/// Stops a server together with the engine process it started itself.
+async fn end(child: &mut Child) {
+    #[cfg(windows)]
+    if let Some(pid) = child.id() {
+        let _ = tokio::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x08000000).output().await;
+    }
+    let _ = child.kill().await;
+}
+
 pub struct BackendManager {
     client: Client,
     engines: std::path::PathBuf,
@@ -139,6 +150,9 @@ impl BackendManager {
         &self,
         model: &ModelRecord,
         advice: &HardwareAdvice,
+        server: Option<PathBuf>,
+        companions: &[crate::launch::Sidecar],
+        polystrata: Option<PathBuf>,
     ) -> Result<RunningModelInfo> {
         if !model.verified {
             bail!("Запрещён запуск непроверенной или неполной модели (док. 04, раздел 1).");
@@ -154,7 +168,9 @@ impl BackendManager {
             assigned
         };
 
-        let engine = if model.format == "gguf" || advice.recommended_engine == "llama_cpp" {
+        let engine = if polystrata.is_some() {
+            polystrata::ID
+        } else if model.format == "gguf" || advice.recommended_engine == "llama_cpp" {
             "llama_cpp"
         } else {
             "localai"
@@ -162,13 +178,14 @@ impl BackendManager {
 
         let (child, endpoint_url) = match engine {
             "llama_cpp" => {
-                let bin = match llamacpp::find_llama_server_binary() {
+                let bin = match server {
                     Some(bin) => bin,
                     None if model.format == "gguf" => {
                         install::ensure_installed(
                             &self.client,
                             &self.engines,
-                            advice.recommended_gpu_layers != 0,
+                            if advice.recommended_gpu_layers != 0 { install::Variant::Gpu } else { install::Variant::Cpu },
+                            |_| {},
                         )
                         .await?
                     }
@@ -180,7 +197,8 @@ impl BackendManager {
                     .unwrap_or(&self.engines)
                     .join("kv_snapshots");
                 let caps = crate::launch::probe_caps(&bin);
-                let plan = crate::launch::plan(Path::new(&model.local_path), advice, caps);
+                let plan = crate::launch::plan(Path::new(&model.local_path), advice, caps, companions);
+                let log = kv_dir.with_file_name("logs").join(format!("llama-{port}.log"));
                 for note in &plan.notes {
                     tracing::info!(model = %model.display_name, "{note}");
                 }
@@ -193,9 +211,28 @@ impl BackendManager {
                     advice.recommended_threads,
                     Some(&kv_dir),
                     &plan.extra_args,
+                    &log,
                 )?;
+                guard::tie(&child);
                 let url = format!("http://127.0.0.1:{port}");
-                llamacpp::wait_until_ready(&self.client, &url, &mut child, 45).await?;
+                // A model larger than free memory is read from disk, which can take minutes.
+                if let Err(e) = llamacpp::wait_until_ready(&self.client, &url, &mut child, 600).await {
+                    let reason = llamacpp::failure_reason(&log);
+                    bail!("{e}{}", if reason.is_empty() { String::new() } else { format!(" Причина из журнала: {reason}") });
+                }
+                (Some(child), url)
+            }
+            polystrata::ID => {
+                let config = polystrata.as_deref().unwrap_or(Path::new(""));
+                let log = self.engines.with_file_name("logs").join(format!("polystrata-{port}.log"));
+                let mut child = polystrata::spawn_server(&self.engines, config, port, &log)?;
+                guard::tie(&child);
+                let url = format!("http://127.0.0.1:{port}");
+                if let Err(e) = polystrata::wait_until_loaded(&self.client, &url, &mut child, 900).await {
+                    end(&mut child).await;
+                    let reason = llamacpp::failure_reason(&log);
+                    bail!("{e}{} Для этой модели можно выбрать llama.cpp в её карточке.", if reason.is_empty() { String::new() } else { format!(" Причина из журнала: {reason}.") });
+                }
                 (Some(child), url)
             }
             "localai" => {
@@ -213,8 +250,9 @@ impl BackendManager {
             port,
             endpoint_url,
             status: "ready".to_string(),
-            gpu_layers: advice.recommended_gpu_layers,
-            context_length: advice.recommended_context,
+            // PolyStrata splits each layer itself: experts in RAM, the rest on the card.
+            gpu_layers: if polystrata.is_some() { -1 } else { advice.recommended_gpu_layers },
+            context_length: polystrata.as_deref().map_or(advice.recommended_context, polystrata::context_of),
             started_at_ms: now,
             last_used_ms: now,
         };
@@ -300,7 +338,7 @@ impl BackendManager {
         };
         if let Some(mut proc) = removed {
             if let Some(ref mut child) = proc.child {
-                let _ = child.kill().await;
+                end(child).await;
             }
             return Ok(true);
         }
@@ -311,7 +349,7 @@ impl BackendManager {
         let mut map = self.active.lock().await;
         for (_, mut proc) in map.drain() {
             if let Some(ref mut child) = proc.child {
-                let _ = child.kill().await;
+                end(child).await;
             }
         }
     }
@@ -321,6 +359,19 @@ impl BackendManager {
             return 0;
         }
         let cutoff = chrono::Utc::now().timestamp_millis() - i64::from(idle_minutes) * 60_000;
+        self.unload_where(|_, p| p.last_used.load(Ordering::Acquire) < cutoff).await.len()
+    }
+
+    /// Frees the memory of every local model that is not working now, except the one about to start.
+    pub async fn unload_others(&self, keep: &str) -> Vec<String> {
+        self.unload_where(|id, _| id != keep).await
+    }
+
+    pub async fn holds_memory(&self) -> bool {
+        self.active.lock().await.values().any(|p| p.remote.is_none())
+    }
+
+    async fn unload_where(&self, wanted: impl Fn(&str, &ActiveProcess) -> bool) -> Vec<String> {
         let removed = {
             let mut map = self.active.lock().await;
             let ids: Vec<_> = map
@@ -328,7 +379,7 @@ impl BackendManager {
                 .filter(|(id, p)| {
                     p.remote.is_none()
                         && !self.scheduler.busy(id)
-                        && p.last_used.load(Ordering::Acquire) < cutoff
+                        && wanted(id, p)
                 })
                 .map(|(id, _)| id.clone())
                 .collect();
@@ -336,20 +387,43 @@ impl BackendManager {
                 .filter_map(|id| map.remove(&id))
                 .collect::<Vec<_>>()
         };
-        let count = removed.len();
+        let mut gone = Vec::with_capacity(removed.len());
         for mut proc in removed {
             if let Some(child) = &mut proc.child {
-                let _ = child.kill().await;
+                end(child).await;
             }
             tracing::info!(model_id = %proc.info.model_id, "Auto-unloaded idle model");
+            gone.push(proc.info.model_id);
         }
-        count
+        gone
+    }
+
+    /// The llama-server build to use. An explicit choice wins, then a CUDA build the user installed, then
+    /// whatever llama.cpp is on this machine.
+    pub fn pick_server(&self, choice: &str, driver: Option<&str>) -> Option<(PathBuf, &'static str)> {
+        let cuda = || install::Variant::cuda_for(driver).and_then(|v| install::installed(&self.engines, v)).map(|p| (p, "cuda"));
+        let standard = || {
+            llamacpp::find_llama_server_binary()
+                .or_else(|| install::installed(&self.engines, install::Variant::Gpu))
+                .or_else(|| install::installed(&self.engines, install::Variant::Cpu))
+                .map(|p| (p, "standard"))
+        };
+        if choice == "standard" { standard() } else { cuda().or_else(standard) }
+    }
+
+    pub fn engines_dir(&self) -> &Path {
+        &self.engines
+    }
+
+    /// A chat request passed as is, with tools, progress and timing fields the typed request does not have.
+    pub async fn forward_raw(&self, model_id: &str, body: serde_json::Value) -> Result<(reqwest::Response, Ticket)> {
+        self.request(model_id, body, Source::Chat).await
     }
 
     async fn request(
         &self,
         model_id: &str,
-        req: &ChatCompletionRequest,
+        mut body: serde_json::Value,
         source: Source,
     ) -> Result<(reqwest::Response, Ticket)> {
         // Register under the same lock used by stop and auto-unload.
@@ -387,12 +461,12 @@ impl BackendManager {
                 bail!("Аренда завершилась во время ожидания");
             }
         }
-        let mut body = serde_json::to_value(req)?;
         crate::media::inline_images(&mut body);
         let request = if let Some(model) = served_model {
             body["model"] = model.into();
             if let Some(fields) = body.as_object_mut() {
-                fields.retain(|name, v| name != "chat_id" && !v.is_null());
+                let local_only = ["chat_id", "timings_per_token", "return_progress", "chat_template_kwargs"];
+                fields.retain(|name, v| !local_only.contains(&name.as_str()) && !v.is_null());
             }
             client.post(url).json(&body)
         } else {
@@ -413,7 +487,7 @@ impl BackendManager {
     ) -> Result<String> {
         let mut body = req.clone();
         body.stream = false;
-        let (resp, mut ticket) = self.request(model_id, &body, Source::Pipeline).await?;
+        let (resp, mut ticket) = self.request(model_id, serde_json::to_value(&body)?, Source::Pipeline).await?;
         let status = resp.status();
         let data = tokio::select! {
             biased;
@@ -438,6 +512,6 @@ impl BackendManager {
         model_id: &str,
         req: &ChatCompletionRequest,
     ) -> Result<(reqwest::Response, Ticket)> {
-        self.request(model_id, req, Source::Chat).await
+        self.request(model_id, serde_json::to_value(req)?, Source::Chat).await
     }
 }

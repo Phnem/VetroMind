@@ -90,6 +90,8 @@ data class VetroColors(
 ) {
     val card: Color get() = if (isDark) Color.White.copy(.072f) else Color.White.copy(.61f)
     val control: Color get() = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
+    /** Menus open over cards, so they never share a card's tone. */
+    val menu: Color get() = if (isDark) Color(0xFF2B2D34) else Color.White
 }
 
 /** Concentric radii following Vetro Collection & Vetro Fixik geometry (R_inner = R_outer - inset). */

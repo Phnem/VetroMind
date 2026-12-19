@@ -1,4 +1,12 @@
-// Vetro Mind media relay: Cloudflare Worker + Durable Object.
+// Vetro Mind relay: Cloudflare Worker + Durable Objects.
+//
+// 1. Media hand-off (MediaObject): see below.
+// 2. Remote-access tunnel (TunnelRoom): the host keeps one standing WebSocket (/agent); a phone opens /s/<sid>, the
+//    host answers with /h/<sid>, and the room pipes the two sockets together byte for byte. Everything that crosses
+//    is AES-GCM ciphertext made with a key that only the pairing QR carries, so this code never sees plaintext and
+//    does no JSON parsing or crypto on the hot path (the free plan allows 10 ms of CPU per request).
+//
+// Media hand-off: Cloudflare Worker + Durable Object.
 // A phone uploads a file with POST /media, the host downloads it with GET /m/<id>, and the object
 // deletes itself after the first complete download or after 10 minutes, whichever comes first.
 // Free plan request bodies are limited to 100 MB; the phone shrinks large photos to 10-20 MB first.
@@ -39,9 +47,23 @@ async function ticketValid(request, env) {
   return equal(hex, sig);
 }
 
+const ROUTE = /^[0-9a-f]{32}$/;
+const TUNNEL_PATH = /^\/(agent|s|h)(?:\/([0-9a-f]{24}))?$/;
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+    if (url.pathname === "/health") return json({ ok: true, relay: "vetro-tunnel", version: 2 });
+    const tunnel = url.pathname.match(TUNNEL_PATH);
+    if (tunnel) {
+      if (request.headers.get("upgrade") !== "websocket") return json({ error: "websocket required" }, 426);
+      const [, kind, sid] = tunnel;
+      const route = url.searchParams.get("rt") || "";
+      if (!ROUTE.test(route) || (kind === "agent") === !!sid) return json({ error: "bad request" }, 400);
+      // Only the host knows the shared secret; a phone proves itself later, by completing the encrypted handshake.
+      if (kind !== "s" && !authorized(request, env)) return json({ error: "unauthorized" }, 401);
+      return env.TUNNEL.get(env.TUNNEL.idFromName(route)).fetch(request);
+    }
     if (request.method === "POST" && url.pathname === "/media") {
       if (!authorized(request, env) && !(await ticketValid(request, env))) return json({ error: "unauthorized" }, 401);
       const length = Number(request.headers.get("content-length") || 0);
@@ -173,5 +195,57 @@ export class MediaObject {
   async wipe() {
     await this.state.storage.deleteAll();
     await this.state.storage.deleteAlarm();
+  }
+}
+
+// One room per host (named by a hash of its key). Hibernatable sockets keep the object out of memory while idle.
+export class TunnelRoom {
+  constructor(state) {
+    this.state = state;
+    this.state.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+  }
+
+  async fetch(request) {
+    const [, kind, sid] = new URL(request.url).pathname.match(TUNNEL_PATH);
+    const peers = (tag) => this.state.getWebSockets(tag);
+    if (kind === "s" && !peers("agent").length) return json({ error: "host offline" }, 503);
+    if (kind === "h" && !peers("c:" + sid).length) return json({ error: "no such stream" }, 404);
+
+    const { 0: client, 1: server } = new WebSocketPair();
+    if (kind === "agent") {
+      for (const old of peers("agent")) {
+        try { old.close(1000, "replaced"); } catch { /* already closed */ }
+      }
+      this.state.acceptWebSocket(server, ["agent"]);
+    } else if (kind === "s") {
+      this.state.acceptWebSocket(server, ["c:" + sid]);
+      peers("agent")[0].send(JSON.stringify({ t: "open", sid }));
+    } else {
+      this.state.acceptWebSocket(server, ["h:" + sid]);
+      for (const phone of peers("c:" + sid)) phone.send("ready");
+    }
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  partner(ws) {
+    const tag = this.state.getTags(ws).find((t) => t.startsWith("c:") || t.startsWith("h:"));
+    if (!tag) return [];
+    return this.state.getWebSockets((tag[0] === "c" ? "h:" : "c:") + tag.slice(2));
+  }
+
+  async webSocketMessage(ws, message) {
+    for (const peer of this.partner(ws)) peer.send(message);
+  }
+
+  async webSocketClose(ws, code) {
+    const safe = code === 1005 || code === 1006 || code === 1015 ? 1000 : code;
+    for (const peer of this.partner(ws)) {
+      try { peer.close(safe, "peer closed"); } catch { /* already closed */ }
+    }
+    try { ws.close(safe, "closed"); } catch { /* already closed */ }
+  }
+
+  async webSocketError(ws) {
+    await this.webSocketClose(ws, 1011);
   }
 }

@@ -67,6 +67,11 @@ pub struct AppSettings {
     pub download_parallel_connections: usize,
     pub download_speed_limit_kbps: Option<u64>,
     pub auto_update_engines: bool,
+    /// "auto" | "cuda" | "standard": which llama.cpp build to use once the user has chosen one.
+    pub engine_variant: String,
+    /// Summarise earlier messages before the context window overflows.
+    pub auto_compact_enabled: bool,
+    pub auto_compact_percent: u8,
     pub auto_update_models_require_confirm: bool,
 
     // --- Нативные модули и скиллы (переключатели в Настройках + ленивая установка) ---
@@ -111,6 +116,9 @@ impl Default for AppSettings {
             download_parallel_connections: 6,
             download_speed_limit_kbps: None,
             auto_update_engines: true,
+            engine_variant: "auto".to_string(),
+            auto_compact_enabled: true,
+            auto_compact_percent: 80,
             auto_update_models_require_confirm: true,
             module_graft_enabled: true,
             module_rag_enabled: true,

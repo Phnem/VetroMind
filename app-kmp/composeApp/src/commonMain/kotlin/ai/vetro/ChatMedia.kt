@@ -31,7 +31,7 @@ internal fun transcript(title: String, rows: List<ChatMessageRecord>): String = 
             else -> "Инструмент"
         })
         appendLine()
-        appendLine(plainMessage(it.content))
+        appendLine(plainMessage(ai.vetro.ui.components.readable(it.content)))
     }
 }
 

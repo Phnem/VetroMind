@@ -27,8 +27,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.*
 
 internal val ToolKind.symbol get() = when(this) {
@@ -59,8 +57,10 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
     }
     var drag by remember { mutableFloatStateOf(0f) }
     val settle by androidx.compose.animation.core.animateFloatAsState(drag, MotionTokens.springSurface(), label = "sheetDrag")
-    Dialog(onDismissRequest=dismiss,properties=DialogProperties(usePlatformDefaultWidth=false)) {
-        BoxWithConstraints(Modifier.fillMaxSize()) {
+    // The window reaches under the system bars, so the scrim and the sheet do not stop short of the screen edges.
+    ai.vetro.FullScreenDialog(androidx.compose.ui.graphics.Color.Transparent, c.isDark, dismiss) {
+        BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
+            val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val shape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp)
             androidx.compose.animation.AnimatedVisibility(
                 visibleState = visible,
@@ -77,7 +77,7 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
                 enter = slideInVertically(MotionTokens.sheetPresent()) { it },
                 exit = slideOutVertically(MotionTokens.sheetDismissForced()) { it },
             ) {
-                Column(Modifier.widthIn(max=640.dp).fillMaxWidth().heightIn(max=maxHeight - 28.dp)
+                Column(Modifier.widthIn(max=640.dp).fillMaxWidth().heightIn(max=maxHeight - top - 28.dp)
                     .graphicsLayer { translationY = settle.coerceAtLeast(0f) }
                     .clip(shape).background(c.surfaceElevated, shape).border(hairline, c.rim, shape)
                     .navigationBarsPadding()) {

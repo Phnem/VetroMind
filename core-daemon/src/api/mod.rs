@@ -67,6 +67,24 @@ pub struct AppState {
     pub download_cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     pub events_tx: broadcast::Sender<HostEvent>,
     pub lan_listener: tokio::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
+    pub remote: crate::remote::RemoteAccess,
+    pub agent: crate::agent::AgentHub,
+    pub sites: crate::sites::Sites,
+    pub engine_install: Mutex<EngineInstall>,
+}
+
+/// Progress of the engine build being downloaded, if any.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct EngineInstall {
+    pub variant: String,
+    pub model_id: Option<String>,
+    /// What is happening now, in words.
+    pub stage: String,
+    /// idle | downloading | ready | failed
+    pub status: String,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub error: Option<String>,
 }
 
 /// Dynamically starts or stops the non-loopback LAN HTTP listener without restarting `vetro-hostd`.
@@ -140,6 +158,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/models/storage", get(storage_summary))
         .route("/api/v1/models/import", post(import_local_model))
         .route("/api/v1/models/{id}/launch-plan", get(model_launch_plan))
+        .route("/api/v1/models/{id}/engine", get(model_engine))
+        .route("/api/v1/engines", get(engine_catalog))
+        .route("/api/v1/engines/install", get(engine_install_status).post(install_engine))
+        .route("/api/v1/host/browse", get(browse_host))
+        .route("/api/v1/messages/{id}/check", post(check_item))
         .route("/api/v1/models/{id}", delete(delete_model))
         .route("/api/v1/models/{id}/start", post(start_model))
         .route("/api/v1/models/{id}/stop", post(stop_model))
@@ -221,10 +244,17 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/pairing/clients", get(list_paired_clients))
         .route("/api/v1/pairing/clients/{id}", delete(revoke_paired_client))
         .route("/api/v1/network/diagnostics", get(network_diagnostics))
+        // Remote access: iroh P2P + Cloudflare relay + LAN, set up on the host before the app opens
+        .route("/api/v1/remote/status", get(remote_status))
+        .route("/api/v1/remote/selftest", post(remote_selftest))
+        .route("/api/v1/cloudflare/oauth/start", post(cloudflare_oauth_start))
+        .route("/api/v1/cloudflare/oauth/callback", get(cloudflare_oauth_callback))
         // Unified Update System (Vetro Collection principles)
         .route("/api/v1/updates/status", get(updates_status))
         // Live WebSocket stream
         .route("/api/v1/ws", get(ws_handler))
+        .merge(crate::agent::routes())
+        .merge(crate::sites::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
 }
@@ -293,8 +323,9 @@ async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         "status": "ok",
         "app": "Vetro Mind",
         "service": "vetro-hostd",
+        "host_id": st.pairing.host_id(),
         "pid": std::process::id(),
-        "version": "0.4-Alpha",
+        "version": "0.5-Alpha",
         "running_models": running,
     }))
 }
@@ -316,8 +347,17 @@ async fn get_settings(State(st): State<Arc<AppState>>) -> Response {
 
 async fn put_settings(
     State(st): State<Arc<AppState>>,
-    Json(settings): Json<AppSettings>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Json(mut settings): Json<AppSettings>,
 ) -> Response {
+    let before = st.db.load_settings().unwrap_or_default();
+    // The relay address decides where the host sends its relay token, so only the host itself may change it. A paired
+    // phone keeps whatever is stored.
+    if this_machine_only(&addr, &headers).is_some() {
+        settings.cloud_relay_enabled = before.cloud_relay_enabled;
+        settings.cloud_relay_url = before.cloud_relay_url.clone();
+    }
     match st.db.save_settings(&settings) {
         Ok(()) => {
             st.backends.scheduler.configure(
@@ -325,6 +365,9 @@ async fn put_settings(
                 st.hardware.read().unwrap().memory_pressure(),
             );
             sync_lan_listener(&st, settings.lan_remote_enabled).await;
+            if before.cloud_relay_enabled != settings.cloud_relay_enabled || before.cloud_relay_url != settings.cloud_relay_url {
+                crate::remote::restart_cf(&st).await;
+            }
             Json(settings).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -340,11 +383,39 @@ struct PutSecretBody {
     value: String,
 }
 
+/// Keys that make up the host's own identity and remote-access setup. A paired phone may use the host but must not
+/// be able to swap these out.
+const HOST_ONLY_SECRETS: &[&str] = &[
+    "relay_auth_token",
+    "relay_e2e_key",
+    "iroh_secret_key",
+    "cloudflare_api_token",
+    "cloudflare_account_id",
+    "cloudflare_oauth_client_id",
+    "cloudflare_oauth_refresh",
+];
+
+fn host_only_secret_refusal(key: &str, addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {
+    if !HOST_ONLY_SECRETS.contains(&key) {
+        return None;
+    }
+    let proxied = ["cf-connecting-ip", "x-forwarded-for", "forwarded"].iter().any(|h| headers.contains_key(*h));
+    if proxied || !addr.ip().to_canonical().is_loopback() {
+        return Some(err_resp(StatusCode::FORBIDDEN, "Этот ключ меняется только на самом хосте"));
+    }
+    None
+}
+
 async fn put_secret(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
     Path(key): Path<String>,
     Json(body): Json<PutSecretBody>,
 ) -> Response {
+    if let Some(refusal) = host_only_secret_refusal(&key, &addr, &headers) {
+        return refusal;
+    }
     let _guard = if matches!(
         key.as_str(),
         "vast_api_key" | "runpod_api_key" | "gcp_tpu_token"
@@ -365,12 +436,25 @@ async fn put_secret(
         None
     };
     match st.secrets.set(&key, &body.value) {
-        Ok(()) => Json(serde_json::json!({ "ok": true, "key": key })).into_response(),
+        Ok(()) => {
+            if key == "relay_auth_token" {
+                crate::remote::restart_cf(&st).await;
+            }
+            Json(serde_json::json!({ "ok": true, "key": key })).into_response()
+        }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 
-async fn delete_secret(State(st): State<Arc<AppState>>, Path(key): Path<String>) -> Response {
+async fn delete_secret(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Path(key): Path<String>,
+) -> Response {
+    if let Some(refusal) = host_only_secret_refusal(&key, &addr, &headers) {
+        return refusal;
+    }
     let _guard = if matches!(
         key.as_str(),
         "vast_api_key" | "runpod_api_key" | "gcp_tpu_token"
@@ -410,7 +494,7 @@ fn default_limit() -> usize {
 }
 
 async fn hf_search(State(st): State<Arc<AppState>>, Query(q): Query<HfSearchQuery>) -> Response {
-    let hw = st.hardware.read().unwrap().clone();
+    let hw = latest_hw(&st).await;
     let settings = st.db.load_settings().unwrap_or_default();
     let token = st.secrets.get("hf_access_token");
     match search_models(
@@ -430,7 +514,7 @@ async fn hf_search(State(st): State<Arc<AppState>>, Query(q): Query<HfSearchQuer
 }
 
 async fn hf_model_detail(State(st): State<Arc<AppState>>, Path(repo_id): Path<String>) -> Response {
-    let hw = st.hardware.read().unwrap().clone();
+    let hw = latest_hw(&st).await;
     let settings = st.db.load_settings().unwrap_or_default();
     let token = st.secrets.get("hf_access_token");
     let clean_repo = repo_id.trim_start_matches('/');
@@ -444,9 +528,9 @@ async fn advisor_evaluate(
     State(st): State<Arc<AppState>>,
     Json(spec): Json<ModelSpec>,
 ) -> impl IntoResponse {
-    let hw = st.hardware.read().unwrap().clone();
+    let hw = latest_hw(&st).await;
     let settings = st.db.load_settings().unwrap_or_default();
-    Json(evaluate_model(&spec, &hw, &settings))
+    Json(crate::engines::refine_advice(evaluate_model(&spec, &hw, &settings), &spec, &hw))
 }
 
 async fn list_models(State(st): State<Arc<AppState>>) -> Response {
@@ -472,42 +556,87 @@ struct ImportModelBody {
     hf_repo_id: Option<String>,
     #[serde(default)]
     task: Option<String>,
+    /// Answer at once and report hashing progress in the downloads list. The record's id becomes the model's id.
+    #[serde(default)]
+    background: bool,
 }
 
 async fn import_local_model(
     State(st): State<Arc<AppState>>,
     Json(body): Json<ImportModelBody>,
 ) -> Response {
-    let path_buf = PathBuf::from(&body.path);
-    let inspect_res = tokio::task::spawn_blocking(move || inspect_local_model(&path_buf)).await;
-    let info = match inspect_res {
-        Ok(Ok(i)) => i,
-        Ok(Err(e)) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    if !body.background {
+        let id = uuid::Uuid::new_v4().to_string();
+        return match import_file(&st, body, id, |_| {}).await {
+            Ok(model) => Json(model).into_response(),
+            Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        };
+    }
+    let size = match std::fs::metadata(&body.path) {
+        Ok(m) if m.is_file() => m.len(),
+        _ => return err_resp(StatusCode::NOT_FOUND, "Такого файла нет на компьютере"),
     };
-
-    let display_name = body
-        .display_name
-        .filter(|s| !s.trim().is_empty())
-        .or(info.model_name.clone())
-        .unwrap_or_else(|| {
-            PathBuf::from(&body.path)
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("Local Model")
-                .to_string()
-        });
-
-    let model = ModelRecord {
+    let now = chrono::Utc::now().timestamp_millis();
+    let filename = std::path::Path::new(&body.path).file_name().and_then(|n| n.to_str()).unwrap_or("model").to_string();
+    let rec = DownloadRecord {
         id: uuid::Uuid::new_v4().to_string(),
-        display_name,
+        model_name: body.display_name.clone().filter(|s| !s.trim().is_empty()).unwrap_or_else(|| filename.trim_end_matches(".gguf").to_string()),
+        hf_repo_id: String::new(),
+        filename,
+        url: String::new(),
+        expected_sha256: None,
+        total_bytes: size,
+        downloaded_bytes: 0,
+        speed_bps: 0,
+        status: "verifying".into(),
+        error_message: None,
+        created_at_ms: now,
+        updated_at_ms: now,
+    };
+    if let Err(e) = st.db.upsert_download(&rec) {
+        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+    }
+    let mut progress = rec.clone();
+    let reply = rec.clone();
+    tokio::spawn(async move {
+        let live = st.clone();
+        let started = std::time::Instant::now();
+        let mut last = started;
+        let mut tick = rec.clone();
+        let result = import_file(&st, body, rec.id.clone(), move |done| {
+            if last.elapsed().as_millis() < 500 { return }
+            last = std::time::Instant::now();
+            tick.downloaded_bytes = done;
+            tick.speed_bps = (done as f64 / started.elapsed().as_secs_f64().max(0.1)) as u64;
+            tick.updated_at_ms = chrono::Utc::now().timestamp_millis();
+            let _ = live.db.upsert_download(&tick);
+        }).await;
+        progress.updated_at_ms = chrono::Utc::now().timestamp_millis();
+        match result {
+            Ok(_) => { progress.status = "completed".into(); progress.downloaded_bytes = size }
+            Err(e) => { progress.status = "failed".into(); progress.error_message = Some(e.to_string()) }
+        }
+        let _ = st.db.upsert_download(&progress);
+        let _ = st.events_tx.send(HostEvent::DownloadUpdated { download: progress });
+    });
+    Json(reply).into_response()
+}
+
+async fn import_file(st: &Arc<AppState>, body: ImportModelBody, id: String, progress: impl FnMut(u64) + Send + 'static) -> anyhow::Result<ModelRecord> {
+    let path = PathBuf::from(&body.path);
+    let info = tokio::task::spawn_blocking(move || inspect_local_model(&path, progress)).await??;
+    let name = PathBuf::from(&body.path).file_stem().and_then(|s| s.to_str()).unwrap_or("Local Model").to_string();
+    let model = ModelRecord {
+        id,
+        display_name: body.display_name.filter(|s| !s.trim().is_empty()).or(info.model_name.clone()).unwrap_or_else(|| name.clone()),
         hf_repo_id: body.hf_repo_id,
         hf_revision: None,
         task: body.task.unwrap_or_else(|| "text-generation".to_string()),
         format: info.format.clone(),
         architecture: info.architecture,
         quantization: info.quantization,
-        params_billion: info.estimated_params_b,
+        // "35B-A3B" in the name is exact; the size-based figure is a guess.
+        params_billion: crate::hf::infer_params_from_name(&name).or(info.estimated_params_b),
         context_length: info.context_length,
         size_bytes: info.file_size_bytes,
         sha256: info.sha256,
@@ -516,18 +645,71 @@ async fn import_local_model(
         source: "local_import".to_string(),
         license: None,
         description: Some("Импортированная локальная модель (заголовок проверен).".into()),
-        engine_hint: if info.format == "gguf" {
-            "llama_cpp".to_string()
-        } else {
-            "localai".to_string()
-        },
+        engine_hint: if info.format == "gguf" { "llama_cpp" } else { "localai" }.to_string(),
         created_at_ms: chrono::Utc::now().timestamp_millis(),
     };
+    st.db.register_blob_and_model(&model)?;
+    Ok(model)
+}
 
-    if let Err(e) = st.db.register_blob_and_model(&model) {
-        return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+#[derive(Deserialize)]
+struct BrowseQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// Folders and model files of this computer, so a phone can add a model that is already on the PC's disk.
+async fn browse_host(State(st): State<Arc<AppState>>, Query(q): Query<BrowseQuery>) -> Response {
+    let wanted = q.path.trim().to_string();
+    let models_dir = st.db.load_settings().map(|s| s.models_dir).unwrap_or_default();
+    let listed = tokio::task::spawn_blocking(move || {
+        let entry = |name: String, path: &std::path::Path, size: u64| serde_json::json!({ "name": name, "path": path.to_string_lossy(), "size": size });
+        if wanted.is_empty() {
+            let mut dirs: Vec<_> = sysinfo::Disks::new_with_refreshed_list().list().iter().map(|d| entry(d.mount_point().to_string_lossy().into_owned(), d.mount_point(), 0)).collect();
+            if !models_dir.is_empty() && std::path::Path::new(&models_dir).is_dir() {
+                dirs.push(entry("Папка моделей".into(), std::path::Path::new(&models_dir), 0));
+            }
+            return Ok(serde_json::json!({ "path": "", "parent": null, "dirs": dirs, "files": [] }));
+        }
+        let dir = std::path::Path::new(&wanted);
+        let (mut dirs, mut files) = (Vec::new(), Vec::new());
+        for e in std::fs::read_dir(dir).map_err(|e| format!("Папка недоступна: {e}"))?.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let Ok(meta) = e.metadata() else { continue };
+            if name.starts_with(['.', '$']) { continue }
+            let low = name.to_lowercase();
+            if meta.is_dir() { dirs.push(entry(name, &e.path(), 0)) }
+            else if low.ends_with(".gguf") || low.ends_with(".safetensors") {
+                let mut f = entry(name.clone(), &e.path(), meta.len());
+                f["kind"] = crate::hf::file_kind(&name).into();
+                files.push(f);
+            }
+        }
+        let key = |v: &serde_json::Value| v["name"].as_str().unwrap_or_default().to_lowercase();
+        dirs.sort_by_key(key);
+        files.sort_by_key(key);
+        let parent = dir.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default();
+        Ok::<_, String>(serde_json::json!({ "path": wanted, "parent": parent, "dirs": dirs, "files": files }))
+    }).await;
+    match listed {
+        Ok(Ok(v)) => Json(v).into_response(),
+        Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
-    Json(model).into_response()
+}
+
+#[derive(Deserialize)]
+struct CheckBody {
+    index: usize,
+    checked: bool,
+}
+
+async fn check_item(State(st): State<Arc<AppState>>, Path(id): Path<String>, Json(body): Json<CheckBody>) -> Response {
+    match st.db.set_check(&id, body.index, body.checked) {
+        Ok(Some(content)) => Json(serde_json::json!({ "content": content })).into_response(),
+        Ok(None) => err_resp(StatusCode::NOT_FOUND, "Пункт не найден"),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
 }
 
 async fn delete_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
@@ -535,7 +717,14 @@ async fn delete_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
     if let Err(e) = st.backends.stop_model(&id).await {
         return err_resp(StatusCode::CONFLICT, e.to_string());
     }
-    match st.db.delete_model_and_decrement_blob(&id) {
+    let repo = st.db.get_model(&id).ok().flatten().and_then(|m| m.hf_repo_id);
+    let removed = st.db.delete_model_and_decrement_blob(&id);
+    if let (Ok(_), Some(repo)) = (&removed, repo) {
+        for path in st.db.release_companions(&repo).unwrap_or_default() {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    match removed {
         Ok(Some(blob_path)) => {
             let _ = std::fs::remove_file(&blob_path);
             Json(serde_json::json!({ "deleted": true, "blob_removed": true })).into_response()
@@ -548,15 +737,62 @@ async fn delete_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
 }
 
 async fn start_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    match launch_model(&st, &id).await {
+        Ok(info) => Json(info).into_response(),
+        Err((status, msg)) => err_resp(status, msg),
+    }
+}
+
+/// The machine as the next launch will find it: models that are loaded now give their memory back first.
+async fn planning_hw(st: &AppState, hw: HardwareSnapshot) -> HardwareSnapshot {
+    if st.backends.holds_memory().await { hw.without_models() } else { hw }
+}
+
+async fn latest_hw(st: &AppState) -> HardwareSnapshot {
+    let hw = st.hardware.read().unwrap().clone();
+    planning_hw(st, hw).await
+}
+
+/// Everything the launch decision needs: size facts from the file itself and the advisor's verdict.
+fn assess(model: &ModelRecord, hw: &HardwareSnapshot, settings: &AppSettings) -> (ModelSpec, crate::advisor::HardwareAdvice) {
+    let mut spec = ModelSpec {
+        name: model.display_name.clone(),
+        task: model.task.clone(),
+        format: model.format.clone(),
+        quantization: model.quantization.clone().unwrap_or_else(|| "Q4_K_M".into()),
+        weights_size_bytes: Some(model.size_bytes),
+        params_billion: model.params_billion,
+        is_moe: false,
+        active_params_billion: None,
+        context_length: model.context_length.unwrap_or(8192),
+        block_count: None,
+        kv_values_per_token: None,
+    };
+    crate::launch::apply_traits(&mut spec, std::path::Path::new(&model.local_path));
+    let advice = evaluate_installed(&spec, hw, settings);
+    (spec, advice)
+}
+
+fn companions_of(st: &AppState, model: &ModelRecord) -> Vec<crate::launch::Sidecar> {
+    let Some(repo) = model.hf_repo_id.as_deref().filter(|r| !r.is_empty()) else { return vec![] };
+    st.db.companions(repo).unwrap_or_default().into_iter()
+        .map(|(kind, name, path)| crate::launch::Sidecar { kind, name, path }).collect()
+}
+
+fn nvidia_driver(hw: &HardwareSnapshot) -> Option<String> {
+    hw.gpus.iter().find(|g| g.vendor == "nvidia").and_then(|g| g.driver_version.clone())
+}
+
+pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::backends::RunningModelInfo, (StatusCode, String)> {
     // Serialize launches so a second launch observes memory allocated by the first.
     let _guard = st.backends.lifecycle.lock().await;
-    if let Some(existing) = st.backends.get_running(&id).await {
-        return Json(existing).into_response();
+    if let Some(existing) = st.backends.get_running(id).await {
+        return Ok(existing);
     }
-    let model = match st.db.get_model(&id) {
+    let model = match st.db.get_model(id) {
         Ok(Some(m)) => m,
-        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Модель не найдена"),
-        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        Ok(None) => return Err((StatusCode::NOT_FOUND, "Модель не найдена".into())),
+        Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
 
     let settings = st.db.load_settings().unwrap_or_default();
@@ -564,61 +800,69 @@ async fn start_model(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
         .unload_idle_models(settings.auto_unload_minutes)
         .await;
     let path = st.paths.data_dir.clone();
-    let Ok(hw) = tokio::task::spawn_blocking(move || probe_hardware(&path)).await else {
-        return err_resp(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "Не удалось измерить свободную память",
-        );
+    let probe = || { let path = path.clone(); tokio::task::spawn_blocking(move || probe_hardware(&path)) };
+    let unmeasured = |_| (StatusCode::SERVICE_UNAVAILABLE, "Не удалось измерить свободную память".to_string());
+    let mut hw = probe().await.map_err(unmeasured)?;
+    let polystrata = match st.db.model_engine(id) {
+        Ok(Some((engine, config))) if engine == crate::backends::polystrata::ID => Some(PathBuf::from(config)),
+        _ => None,
     };
+    // Switching models: one that only sits in memory must not push the new one onto the processor.
+    if st.backends.holds_memory().await {
+        let plan = |hw: &HardwareSnapshot| {
+            let (_, a) = assess(&model, hw, &settings);
+            (a.recommended_gpu_layers, a.recommended_context, a.moe_expert_offload)
+        };
+        if polystrata.is_some() || plan(&hw) != plan(&hw.without_models()) {
+            let gone = st.backends.unload_others(id).await;
+            if !gone.is_empty() {
+                for model_id in gone {
+                    let _ = st.events_tx.send(HostEvent::ModelStateChanged { model_id, status: "stopped".into() });
+                }
+                // The driver gives video memory back a moment after the process ends.
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                hw = probe().await.map_err(unmeasured)?;
+            }
+        }
+    }
     st.backends
         .scheduler
         .configure(settings.do_not_disturb, hw.memory_pressure());
     *st.hardware.write().unwrap() = hw.clone();
-    let spec = ModelSpec {
-        name: model.display_name.clone(),
-        task: model.task.clone(),
-        format: model.format.clone(),
-        quantization: model
-            .quantization
-            .clone()
-            .unwrap_or_else(|| "Q4_K_M".into()),
-        weights_size_bytes: Some(model.size_bytes),
-        params_billion: model.params_billion,
-        is_moe: false,
-        active_params_billion: None,
-        context_length: model.context_length.unwrap_or(8192),
-        block_count: None,
-    };
-    let mut spec = spec;
-    crate::launch::apply_traits(&mut spec, std::path::Path::new(&model.local_path));
-    let advice = evaluate_installed(&spec, &hw, &settings);
-    if model.format == "gguf" {
+    let (_, advice) = assess(&model, &hw, &settings);
+    if let (Some(config), Some(context)) = (&polystrata, settings.manual_context_length) {
+        if let Err(e) = crate::backends::polystrata::set_context(config, context.max(4096)) {
+            tracing::warn!("PolyStrata context was not changed: {e:#}");
+        }
+    }
+    if model.format == "gguf" && polystrata.is_none() {
         if advice.recommended_gpu_layers == 0 && !advice.moe_expert_offload
             && advice.total_required_mb > advice.available_ram_budget_mb
         {
-            return err_resp(StatusCode::CONFLICT, format!(
+            return Err((StatusCode::CONFLICT, format!(
                 "{} Освободите память, уменьшите контекст или выберите более компактное квантование.", advice.summary
-            ));
+            )));
         }
         if settings
             .manual_gpu_layers
             .is_some_and(|n| n != advice.recommended_gpu_layers)
         {
-            return err_resp(StatusCode::CONFLICT, format!(
+            return Err((StatusCode::CONFLICT, format!(
                 "Для заданного числа слоёв не хватает свободной памяти или выбран CPU. Установите {} слоёв либо включите автоматический выбор.", advice.recommended_gpu_layers
-            ));
+            )));
         }
     }
 
-    match st.backends.start_model(&model, &advice).await {
+    let server = st.backends.pick_server(&settings.engine_variant, nvidia_driver(&hw).as_deref()).map(|(path, _)| path);
+    match st.backends.start_model(&model, &advice, server, &companions_of(st, &model), polystrata).await {
         Ok(running) => {
             let _ = st.events_tx.send(HostEvent::ModelStateChanged {
-                model_id: id,
+                model_id: id.to_string(),
                 status: "ready".into(),
             });
-            Json(running).into_response()
+            Ok(running)
         }
-        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+        Err(e) => Err((StatusCode::BAD_REQUEST, e.to_string())),
     }
 }
 
@@ -663,14 +907,15 @@ struct StartDownloadBody {
     task: Option<String>,
 }
 
+/// A model is downloaded together with its companions: the vision projector and speculative drafters published
+/// in the same repository.
 async fn start_download(
     State(st): State<Arc<AppState>>,
     Json(body): Json<StartDownloadBody>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp_millis();
-    let id = uuid::Uuid::new_v4().to_string();
     let rec = DownloadRecord {
-        id: id.clone(),
+        id: uuid::Uuid::new_v4().to_string(),
         model_name: body.model_name.clone(),
         hf_repo_id: body.hf_repo_id.clone(),
         filename: body.filename.clone(),
@@ -684,114 +929,134 @@ async fn start_download(
         created_at_ms: now,
         updated_at_ms: now,
     };
-
-    if let Err(e) = st.db.upsert_download(&rec) {
+    let task = body.task.unwrap_or_else(|| "text-generation".into());
+    if let Err(e) = spawn_download(&st, rec.clone(), body.quantization, task) {
         return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
     }
+    if crate::hf::file_kind(&rec.filename) == "model" && !rec.hf_repo_id.is_empty() {
+        let (st, main) = (st.clone(), rec.clone());
+        tokio::spawn(async move {
+            if let Err(e) = queue_companions(&st, &main).await {
+                tracing::warn!("Companion files of {} were not queued: {e}", main.hf_repo_id);
+            }
+        });
+    }
+    Json(rec).into_response()
+}
 
+async fn queue_companions(st: &Arc<AppState>, main: &DownloadRecord) -> anyhow::Result<()> {
+    let settings = st.db.load_settings().unwrap_or_default();
+    let hw = latest_hw(st).await;
+    let token = st.secrets.get("hf_access_token");
+    let detail = fetch_model_detail(&st.http, &main.hf_repo_id, token.as_deref(), &hw, &settings).await?;
+    let have = st.db.companions(&main.hf_repo_id)?;
+    let busy = st.db.list_downloads()?;
+    for file in crate::launch::choose_companions(&detail.files, &main.filename) {
+        let running = busy.iter().any(|d| d.hf_repo_id == main.hf_repo_id && d.filename == file.filename && d.status == "downloading" && st.download_cancels.lock().unwrap().contains_key(&d.id));
+        if running || have.iter().any(|(_, name, _)| name == &file.filename) {
+            continue;
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        spawn_download(st, DownloadRecord {
+            id: uuid::Uuid::new_v4().to_string(),
+            model_name: main.model_name.clone(),
+            hf_repo_id: main.hf_repo_id.clone(),
+            filename: file.filename.clone(),
+            url: file.download_url.clone(),
+            expected_sha256: file.sha256.clone(),
+            total_bytes: file.size_bytes,
+            downloaded_bytes: 0,
+            speed_bps: 0,
+            status: "downloading".into(),
+            error_message: None,
+            created_at_ms: now,
+            updated_at_ms: now,
+        }, None, String::new())?;
+    }
+    Ok(())
+}
+
+/// The finished model gets the id of its download record, so a device can tell which of its downloads it became.
+fn spawn_download(st: &Arc<AppState>, rec: DownloadRecord, quant: Option<String>, task: String) -> anyhow::Result<()> {
+    st.db.upsert_download(&rec)?;
     let cancel = Arc::new(AtomicBool::new(false));
-    st.download_cancels
-        .lock()
-        .unwrap()
-        .insert(id.clone(), cancel.clone());
-
-    let state_bg = st.clone();
-    let rec_bg = rec.clone();
-    let quant = body.quantization.clone();
-    let task = body.task.unwrap_or_else(|| "text-generation".into());
-
+    st.download_cancels.lock().unwrap().insert(rec.id.clone(), cancel.clone());
+    let st = st.clone();
     tokio::spawn(async move {
-        let settings = state_bg.db.load_settings().unwrap_or_default();
-        let hf_token = state_bg.secrets.get("hf_access_token");
+        let settings = st.db.load_settings().unwrap_or_default();
         let spec = DownloadSpec {
-            id: rec_bg.id.clone(),
-            url: rec_bg.url.clone(),
-            auth_bearer: hf_token,
-            expected_size: if rec_bg.total_bytes > 0 {
-                Some(rec_bg.total_bytes)
-            } else {
-                None
-            },
-            expected_sha256: rec_bg.expected_sha256.clone(),
-            staging_dir: state_bg.paths.staging_dir.clone(),
-            blobs_dir: state_bg.paths.blobs_dir.clone(),
+            id: rec.id.clone(),
+            url: rec.url.clone(),
+            auth_bearer: st.secrets.get("hf_access_token"),
+            expected_size: (rec.total_bytes > 0).then_some(rec.total_bytes),
+            expected_sha256: rec.expected_sha256.clone(),
+            staging_dir: st.paths.staging_dir.clone(),
+            blobs_dir: st.paths.blobs_dir.clone(),
             connections: settings.download_parallel_connections,
             chunk_bytes: DEFAULT_CHUNK_BYTES,
         };
-
-        let st_prog = state_bg.clone();
-        let rec_prog = Arc::new(Mutex::new(rec_bg.clone()));
-        let rec_prog_cb = rec_prog.clone();
-
-        let res = download_verified_blob(&state_bg.http, &spec, cancel.clone(), move |p| {
-            let mut r = rec_prog_cb.lock().unwrap();
+        let shared = Arc::new(Mutex::new(rec.clone()));
+        let (live, shared_cb) = (st.clone(), shared.clone());
+        let res = download_verified_blob(&st.http, &spec, cancel.clone(), move |p| {
+            let mut r = shared_cb.lock().unwrap();
             r.downloaded_bytes = p.done_bytes;
             if p.total_bytes > 0 {
                 r.total_bytes = p.total_bytes;
             }
             r.speed_bps = p.speed_bps;
             r.updated_at_ms = chrono::Utc::now().timestamp_millis();
-            let _ = st_prog.db.upsert_download(&r);
-            let _ = st_prog.events_tx.send(HostEvent::DownloadUpdated {
-                download: r.clone(),
-            });
+            let _ = live.db.upsert_download(&r);
+            let _ = live.events_tx.send(HostEvent::DownloadUpdated { download: r.clone() });
         })
         .await;
+        st.download_cancels.lock().unwrap().remove(&rec.id);
 
-        state_bg.download_cancels.lock().unwrap().remove(&rec_bg.id);
-
-        let mut final_rec = rec_prog.lock().unwrap().clone();
-        final_rec.updated_at_ms = chrono::Utc::now().timestamp_millis();
-        match res {
-            Ok(done) => {
-                final_rec.status = "completed".into();
-                final_rec.downloaded_bytes = done.size_bytes;
-                final_rec.total_bytes = done.size_bytes;
-                final_rec.speed_bps = 0;
-                let _ = state_bg.db.upsert_download(&final_rec);
-
-                let blob_path_str = done.blob_path.to_string_lossy().to_string();
-                let is_gguf = final_rec.filename.to_lowercase().ends_with(".gguf");
-                let model = ModelRecord {
-                    id: uuid::Uuid::new_v4().to_string(),
-                    display_name: final_rec.model_name.clone(),
-                    hf_repo_id: Some(final_rec.hf_repo_id.clone()),
-                    hf_revision: Some("main".into()),
-                    task,
-                    format: if is_gguf { "gguf" } else { "safetensors" }.into(),
-                    architecture: None,
-                    quantization: quant,
-                    params_billion: crate::hf::infer_params_from_name(&final_rec.hf_repo_id),
-                    context_length: Some(8192),
-                    size_bytes: done.size_bytes,
-                    sha256: done.sha256,
-                    local_path: blob_path_str,
-                    verified: true,
-                    source: "huggingface".into(),
-                    license: None,
-                    description: Some(format!("Загружено из {}", final_rec.hf_repo_id)),
-                    engine_hint: if is_gguf { "llama_cpp" } else { "localai" }.into(),
-                    created_at_ms: chrono::Utc::now().timestamp_millis(),
-                };
-                let _ = state_bg.db.register_blob_and_model(&model);
+        let mut last = shared.lock().unwrap().clone();
+        last.updated_at_ms = chrono::Utc::now().timestamp_millis();
+        last.speed_bps = 0;
+        let outcome = res.and_then(|done| {
+            last.downloaded_bytes = done.size_bytes;
+            last.total_bytes = done.size_bytes;
+            let path = done.blob_path.to_string_lossy().to_string();
+            let kind = crate::hf::file_kind(&last.filename);
+            if matches!(kind, "mmproj" | "mtp" | "dflash") {
+                return st.db.add_companion(&last.hf_repo_id, kind, &last.filename, &path, done.size_bytes);
             }
-            Err(err) => {
-                final_rec.status = if cancel.load(Ordering::Relaxed) {
-                    "cancelled".into()
-                } else {
-                    "failed".into()
-                };
-                final_rec.error_message = Some(err.to_string());
-                final_rec.speed_bps = 0;
-                let _ = state_bg.db.upsert_download(&final_rec);
+            let is_gguf = last.filename.to_lowercase().ends_with(".gguf");
+            let traits = if is_gguf { crate::gguf::read_traits(&done.blob_path).unwrap_or_default() } else { Default::default() };
+            st.db.register_blob_and_model(&ModelRecord {
+                id: last.id.clone(),
+                display_name: last.model_name.clone(),
+                hf_repo_id: Some(last.hf_repo_id.clone()),
+                hf_revision: Some("main".into()),
+                task,
+                format: if is_gguf { "gguf" } else { "safetensors" }.into(),
+                architecture: traits.architecture,
+                quantization: quant.or(traits.quantization),
+                params_billion: crate::hf::infer_params_from_name(&last.filename).or_else(|| crate::hf::infer_params_from_name(&last.hf_repo_id)),
+                context_length: traits.context_length.or(Some(8192)),
+                size_bytes: done.size_bytes,
+                sha256: done.sha256,
+                local_path: path,
+                verified: true,
+                source: "huggingface".into(),
+                license: None,
+                description: Some(format!("Загружено из {}", last.hf_repo_id)),
+                engine_hint: if is_gguf { "llama_cpp" } else { "localai" }.into(),
+                created_at_ms: chrono::Utc::now().timestamp_millis(),
+            })
+        });
+        match outcome {
+            Ok(()) => last.status = "completed".into(),
+            Err(e) => {
+                last.status = if cancel.load(Ordering::Relaxed) { "cancelled" } else { "failed" }.into();
+                last.error_message = Some(e.to_string());
             }
         }
-        let _ = state_bg.events_tx.send(HostEvent::DownloadUpdated {
-            download: final_rec,
-        });
+        let _ = st.db.upsert_download(&last);
+        let _ = st.events_tx.send(HostEvent::DownloadUpdated { download: last });
     });
-
-    Json(rec).into_response()
+    Ok(())
 }
 
 async fn cancel_download(
@@ -1854,7 +2119,8 @@ async fn create_pairing_qr(State(st): State<Arc<AppState>>) -> impl IntoResponse
     if settings.lan_remote_enabled {
         sync_lan_listener(&st, true).await;
     }
-    Json(st.pairing.generate_qr(st.bind_port, &settings))
+    let tunnel = crate::remote::tunnel_config(&st).await;
+    Json(st.pairing.generate_qr(st.bind_port, &settings, tunnel))
 }
 
 #[derive(Deserialize)]
@@ -2033,6 +2299,7 @@ async fn cloudflare_deploy(
                 settings.cloud_relay_url = done.url.clone();
                 st.db.save_settings(&settings)
             })();
+            crate::remote::restart_cf(&st).await;
             match saved {
                 Ok(()) => Json(serde_json::json!({ "url": done.url, "redeployed": done.redeployed })).into_response(),
                 Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker развёрнут, но настройки не сохранены: {e}")),
@@ -2065,11 +2332,238 @@ async fn cloudflare_remove(
         settings.cloud_relay_url.clear();
         let _ = st.db.save_settings(&settings);
     }
+    let _ = st.secrets.delete("cloudflare_oauth_refresh");
+    crate::remote::restart_cf(&st).await;
     match remote {
         Some(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, format!("Связь удалена на хосте, но Worker в Cloudflare остался: {e}")),
         Some(Ok(())) => Json(serde_json::json!({ "removed_remote": true })).into_response(),
         None => Json(serde_json::json!({ "removed_remote": false })).into_response(),
     }
+}
+
+/// Which engine suits this model on this machine, with the reasons and the engines that were ruled out.
+async fn model_engine(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    let model = match st.db.get_model(&id) {
+        Ok(Some(m)) => m,
+        Ok(None) => return err_resp(StatusCode::NOT_FOUND, "Модель не найдена"),
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let data_dir = st.paths.data_dir.clone();
+    let probe_dir = data_dir.clone();
+    let Ok(hw) = tokio::task::spawn_blocking(move || probe_hardware(&probe_dir)).await else {
+        return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Не удалось измерить железо");
+    };
+    let hw = planning_hw(&st, hw).await;
+    let (catalog, warning) = crate::engines::Catalog::load(&data_dir);
+    let profile = crate::engines::profile_of(&model);
+    let mut installed = Vec::new();
+    if crate::backends::llamacpp::find_llama_server_binary().is_some() {
+        installed.push("llama.cpp".to_string());
+    }
+    if crate::backends::polystrata::Home::new(st.backends.engines_dir()).present() {
+        installed.push(crate::backends::polystrata::ID.to_string());
+    }
+    let machine = crate::engines::Machine::from_hardware(&hw);
+    let rec = crate::engines::recommend(&catalog, &profile, &machine, &installed);
+    let settings = st.db.load_settings().unwrap_or_default();
+    let (options, active, decision_needed) = engine_options(&st, &hw, &settings, &model, &rec);
+    let context_for = |poly: bool, llama: u32| if poly { settings.manual_context_length.unwrap_or(crate::backends::polystrata::CONTEXT) } else { llama };
+    let poly = active.as_deref() == Some(crate::backends::polystrata::ID);
+    let (_, advice) = assess(&model, &hw, &settings);
+    let sidecars = {
+        let mut found = crate::launch::find_sidecars(std::path::Path::new(&model.local_path));
+        found.extend(companions_of(&st, &model));
+        found
+    };
+    // What will really be used: PolyStrata takes the MTP drafter only, llama.cpp one drafter at a time, MTP first.
+    let mut companions: std::collections::BTreeSet<&str> = sidecars.iter().map(|s| s.kind.as_str()).filter(|kind| !poly || *kind == "mtp").collect();
+    if !poly && crate::gguf::read_traits(std::path::Path::new(&model.local_path)).and_then(|t| t.nextn_layers).is_some_and(|n| n > 0) {
+        companions.insert("mtp");
+    }
+    if companions.contains("mtp") {
+        companions.remove("dflash");
+    }
+    Json(serde_json::json!({
+        "model_id": model.id,
+        "options": options,
+        "active": active,
+        "decision_needed": decision_needed,
+        "setup": {
+            "context": context_for(poly, advice.recommended_context),
+            "gpu_layers": if poly { -1 } else { advice.recommended_gpu_layers },
+            "experts_in_ram": poly || advice.moe_expert_offload,
+            "companions": companions,
+            "expected_tps": if poly { serde_json::Value::Null } else { serde_json::json!(advice.estimated_tps_range) },
+            "auto_compact": settings.auto_compact_enabled,
+        },
+        "model": model.display_name,
+        "catalog": { "updated": catalog.updated, "engines": catalog.engines.len(), "warning": warning },
+        "architecture": profile.architecture,
+        "quantization": profile.quantization,
+        "recommendation": rec,
+    }))
+    .into_response()
+}
+
+/// Engines this machine can choose between for one model, the one that would start now, and whether the choice is
+/// still the user's to make.
+fn engine_options(
+    st: &AppState, hw: &HardwareSnapshot, settings: &AppSettings, model: &ModelRecord, rec: &crate::engines::Recommendation,
+) -> (Vec<serde_json::Value>, Option<String>, bool) {
+    use crate::backends::{install::{download_size, installed, Variant}, polystrata};
+    let driver = nvidia_driver(hw);
+    let chosen = st.db.model_engine(&model.id).ok().flatten().map(|(engine, _)| engine);
+    let llama = st.backends.pick_server(&settings.engine_variant, driver.as_deref()).map(|(_, v)| v.to_string());
+    let active = if chosen.as_deref() == Some(polystrata::ID) { chosen.clone() } else { llama.clone() };
+    let mut options = Vec::new();
+    let poly = model.format == "gguf"
+        && polystrata::supported(driver.as_deref())
+        && rec.ranked.iter().any(|c| c.id == polystrata::ID && c.installable);
+    let poly_best = poly && rec.best_installable.as_deref() == Some(polystrata::ID);
+    if poly {
+        options.push(serde_json::json!({
+            "id": polystrata::ID, "title": "PolyStrata", "recommended": poly_best,
+            "reason": if poly_best {
+                "Модель больше видеопамяти. PolyStrata держит экспертов в оперативной памяти, словарь n-грамм на диске и ускоряет ответ MTP-драфтером, если он есть у модели."
+            } else { "Движок для моделей с экспертами, которые не помещаются в видеопамять." },
+            "installed": polystrata::Home::new(st.backends.engines_dir()).present(), "size_bytes": polystrata::DOWNLOAD_BYTES,
+        }));
+    }
+    let cuda = Variant::cuda_for(driver.as_deref());
+    if let Some(variant) = cuda {
+        options.push(serde_json::json!({
+            "id": "cuda", "title": "llama.cpp для NVIDIA (CUDA)", "recommended": !poly_best,
+            "reason": "Своя сборка под вашу видеокарту: быстрее читает запрос и отвечает, чем универсальная.",
+            "installed": installed(st.backends.engines_dir(), variant).is_some(), "size_bytes": download_size(variant),
+        }));
+    }
+    let standard = st.backends.pick_server("standard", None).is_some();
+    options.push(serde_json::json!({
+        "id": "standard", "title": "Стандартный llama.cpp (Vulkan)", "recommended": cuda.is_none() && !poly_best,
+        "reason": "Работает на любой видеокарте и на процессоре, занимает мало места.",
+        "installed": standard, "size_bytes": if standard { None } else { Some(38_000_000u64) },
+    }));
+    let cuda_ready = cuda.is_some_and(|v| installed(st.backends.engines_dir(), v).is_some());
+    let undecided = chosen.is_none()
+        && (poly_best || settings.engine_variant == "auto" && (cuda.is_some() && !cuda_ready || llama.is_none()));
+    (options, active, undecided)
+}
+
+async fn engine_install_status(State(st): State<Arc<AppState>>) -> Response {
+    Json(st.engine_install.lock().unwrap().clone()).into_response()
+}
+
+#[derive(Deserialize)]
+struct InstallEngineBody {
+    variant: String,
+    /// The model the choice is for. PolyStrata is prepared per model, so it needs one.
+    #[serde(default)]
+    model_id: Option<String>,
+}
+
+/// Remembers the user's choice and downloads the build if it is missing. Progress: GET on the same path.
+async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<InstallEngineBody>) -> Response {
+    use crate::backends::{install::{download_size, ensure_installed, installed, Variant}, polystrata};
+    let hw = st.hardware.read().unwrap().clone();
+    let driver = nvidia_driver(&hw);
+    let model = match body.model_id.as_deref().map(|id| st.db.get_model(id)) {
+        Some(Ok(Some(m))) => Some(m),
+        Some(_) => return err_resp(StatusCode::NOT_FOUND, "Модель не найдена"),
+        None => None,
+    };
+    let poly = body.variant == polystrata::ID;
+    let variant = match body.variant.as_str() {
+        polystrata::ID if model.is_none() => return err_resp(StatusCode::BAD_REQUEST, "Укажите модель для PolyStrata"),
+        polystrata::ID if !polystrata::supported(driver.as_deref()) => {
+            return err_resp(StatusCode::BAD_REQUEST, "PolyStrata нужна видеокарта NVIDIA и драйвер 580 или новее");
+        }
+        polystrata::ID => Variant::Gpu,
+        "cuda" => match Variant::cuda_for(driver.as_deref()) {
+            Some(v) => v,
+            None => return err_resp(StatusCode::BAD_REQUEST, "Сборка CUDA не подходит этому компьютеру или драйверу"),
+        },
+        "standard" => Variant::Gpu,
+        _ => return err_resp(StatusCode::BAD_REQUEST, "Неизвестный движок"),
+    };
+    let ready = !poly && (installed(st.backends.engines_dir(), variant).is_some()
+        || body.variant == "standard" && st.backends.pick_server("standard", None).is_some());
+    let choose = |st: &AppState, value: &str, model_id: Option<&str>| -> anyhow::Result<()> {
+        if let Some(id) = model_id {
+            st.db.set_model_engine(id, value, "")?;
+        }
+        let mut settings = st.db.load_settings().unwrap_or_default();
+        settings.engine_variant = value.to_string();
+        st.db.save_settings(&settings)
+    };
+    {
+        let mut now = st.engine_install.lock().unwrap();
+        if now.status == "downloading" {
+            return err_resp(StatusCode::CONFLICT, "Движок уже скачивается");
+        }
+        let first = !polystrata::Home::new(st.backends.engines_dir()).present();
+        *now = EngineInstall {
+            variant: body.variant.clone(),
+            model_id: body.model_id.clone(),
+            stage: if ready { "" } else if poly { "Готовлю установку" } else { "Скачиваю движок" }.into(),
+            status: if ready { "ready" } else { "downloading" }.into(),
+            total_bytes: match () {
+                _ if ready || poly && !first => 0,
+                _ if poly => polystrata::DOWNLOAD_BYTES,
+                _ => download_size(variant).unwrap_or(38_000_000),
+            },
+            ..Default::default()
+        };
+    }
+    if ready {
+        if let Err(e) = choose(&st, &body.variant, body.model_id.as_deref()) {
+            return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        }
+        if let Some(model) = &model {
+            // A model that works right now keeps its engine until the next start.
+            if st.backends.stop_model(&model.id).await.unwrap_or(false) {
+                let _ = st.events_tx.send(HostEvent::ModelStateChanged { model_id: model.id.clone(), status: "stopped".into() });
+            }
+        }
+    } else {
+        let st = st.clone();
+        tokio::spawn(async move {
+            let live = st.clone();
+            let root = st.backends.engines_dir().to_path_buf();
+            let result = match &model {
+                Some(model) if poly => {
+                    let context = st.db.load_settings().ok().and_then(|s| s.manual_context_length).unwrap_or(polystrata::CONTEXT);
+                    polystrata::prepare(&st.http, &root, model, &companions_of(&st, model), context, move |p| {
+                        let mut now = live.engine_install.lock().unwrap();
+                        match p {
+                            polystrata::Progress::Stage(s) => now.stage = s,
+                            polystrata::Progress::Bytes(n) => now.done_bytes += n,
+                        }
+                    }).await.and_then(|config| st.db.set_model_engine(&model.id, polystrata::ID, &config.to_string_lossy()))
+                }
+                _ => ensure_installed(&st.http, &root, variant, move |n| live.engine_install.lock().unwrap().done_bytes += n).await
+                    .and_then(|_| choose(&st, &body.variant, body.model_id.as_deref())),
+            };
+            if result.is_ok() {
+                // The next start must use the new engine.
+                if let Some(model) = &model {
+                    let _ = st.backends.stop_model(&model.id).await;
+                }
+            }
+            let mut now = st.engine_install.lock().unwrap();
+            now.stage.clear();
+            match result {
+                Ok(()) => { now.status = "ready".into(); now.done_bytes = now.total_bytes }
+                Err(e) => { tracing::warn!("Engine installation failed: {e:#}"); now.status = "failed".into(); now.error = Some(format!("{e:#}")) }
+            }
+        });
+    }
+    Json(st.engine_install.lock().unwrap().clone()).into_response()
+}
+
+/// The engine catalog the host decides from (the built-in one or the owner's `engines.json`).
+async fn engine_catalog(State(st): State<Arc<AppState>>) -> Response {
+    let (catalog, warning) = crate::engines::Catalog::load(&st.paths.data_dir);
+    Json(serde_json::json!({ "warning": warning, "catalog": catalog })).into_response()
 }
 
 /// Dry run of what `start` would do: the advisor's verdict and the exact extra llama-server arguments,
@@ -2085,23 +2579,11 @@ async fn model_launch_plan(State(st): State<Arc<AppState>>, Path(id): Path<Strin
     let Ok(hw) = tokio::task::spawn_blocking(move || probe_hardware(&data_dir)).await else {
         return err_resp(StatusCode::SERVICE_UNAVAILABLE, "Не удалось измерить свободную память");
     };
-    let mut spec = ModelSpec {
-        name: model.display_name.clone(),
-        task: model.task.clone(),
-        format: model.format.clone(),
-        quantization: model.quantization.clone().unwrap_or_else(|| "Q4_K_M".into()),
-        weights_size_bytes: Some(model.size_bytes),
-        params_billion: model.params_billion,
-        is_moe: false,
-        active_params_billion: None,
-        context_length: model.context_length.unwrap_or(8192),
-        block_count: None,
-    };
-    crate::launch::apply_traits(&mut spec, std::path::Path::new(&model.local_path));
-    let advice = evaluate_installed(&spec, &hw, &settings);
-    let bin = crate::backends::llamacpp::find_llama_server_binary();
+    let hw = planning_hw(&st, hw).await;
+    let (spec, advice) = assess(&model, &hw, &settings);
+    let bin = st.backends.pick_server(&settings.engine_variant, nvidia_driver(&hw).as_deref()).map(|(path, _)| path);
     let caps = bin.as_deref().map(crate::launch::probe_caps).unwrap_or_default();
-    let plan = crate::launch::plan(std::path::Path::new(&model.local_path), &advice, caps);
+    let plan = crate::launch::plan(std::path::Path::new(&model.local_path), &advice, caps, &companions_of(&st, &model));
     Json(serde_json::json!({
         "model": model.display_name,
         "binary": bin.map(|b| b.to_string_lossy().into_owned()),
@@ -2116,4 +2598,126 @@ async fn model_launch_plan(State(st): State<Arc<AppState>>, Path(id): Path<Strin
         "plan": plan,
     }))
     .into_response()
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Remote access gate (LAN + iroh + Cloudflare) and Cloudflare OAuth
+// ---------------------------------------------------------------------------------------------
+
+async fn remote_status(State(st): State<Arc<AppState>>) -> Response {
+    Json(crate::remote::status(&st).await).into_response()
+}
+
+async fn remote_selftest(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    if let Some(refusal) = this_machine_only(&addr, &headers) {
+        return refusal;
+    }
+    match crate::remote::selftest_cf(&st).await {
+        Ok(url) => Json(serde_json::json!({ "ok": true, "url": url })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+#[derive(Deserialize, Default)]
+struct OauthStartBody {
+    #[serde(default)]
+    account_id: Option<String>,
+}
+
+async fn cloudflare_oauth_start(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    body: Option<Json<OauthStartBody>>,
+) -> Response {
+    if let Some(refusal) = this_machine_only(&addr, &headers) {
+        return refusal;
+    }
+    let Some(client) = crate::cf_oauth::client_id(&st) else {
+        return err_resp(
+            StatusCode::PRECONDITION_FAILED,
+            "В этой сборке нет OAuth-клиента Cloudflare. Подключите Cloudflare по API-токену (кнопка ниже)",
+        );
+    };
+    let account = body
+        .and_then(|Json(b)| b.account_id)
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty());
+    let redirect = format!("http://127.0.0.1:{}/api/v1/cloudflare/oauth/callback", st.bind_port);
+    match crate::cf_oauth::begin(&client, &redirect, account) {
+        Ok(url) => Json(serde_json::json!({ "url": url, "redirect_uri": redirect })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct OauthCallbackQuery {
+    code: Option<String>,
+    state: Option<String>,
+    error: Option<String>,
+    error_description: Option<String>,
+}
+
+fn oauth_page(ok: bool, message: &str) -> Response {
+    let (title, tone) = if ok { ("Cloudflare подключён", "#2e7d32") } else { ("Не получилось подключить Cloudflare", "#c62828") };
+    let escaped = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let html = format!(
+        "<!doctype html><meta charset=utf-8><title>Vetro Mind</title><body style=\"font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"max-width:30em;text-align:center\"><h2 style=\"color:{tone}\">{title}</h2><p>{escaped}</p><p style=\"opacity:.6\">Это окно можно закрыть и вернуться в Vetro Mind.</p></div>"
+    );
+    (
+        if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST },
+        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")],
+        html,
+    )
+        .into_response()
+}
+
+async fn cloudflare_oauth_callback(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    headers: axum::http::HeaderMap,
+    Query(q): Query<OauthCallbackQuery>,
+) -> Response {
+    if let Some(refusal) = this_machine_only(&addr, &headers) {
+        return refusal;
+    }
+    if let Some(error) = q.error {
+        return oauth_page(false, &format!("Cloudflare отклонил вход: {}", q.error_description.unwrap_or(error)));
+    }
+    let (Some(code), Some(state_param)) = (q.code, q.state) else {
+        return oauth_page(false, "В ответе Cloudflare нет кода авторизации");
+    };
+    let outcome = async {
+        let pending = crate::cf_oauth::take_pending(&state_param)?;
+        let tokens = crate::cf_oauth::exchange(&st.http, &pending, &code).await?;
+        let account = match pending.account_id.clone() {
+            Some(id) => id,
+            None => crate::cf_oauth::discover_account(&st.http, &tokens.access).await?,
+        };
+        let reuse = st.secrets.get("relay_auth_token");
+        let done = crate::cloudflare::deploy(&st.http, &account, &tokens.access, crate::cloudflare::DEFAULT_WORKER_NAME, reuse).await?;
+        st.secrets.set("relay_auth_token", &done.relay_secret)?;
+        st.secrets.set("cloudflare_account_id", &account)?;
+        if let Some(refresh) = &tokens.refresh {
+            st.secrets.set("cloudflare_oauth_refresh", refresh)?;
+        }
+        let mut settings = st.db.load_settings()?;
+        settings.cloud_relay_enabled = true;
+        settings.cloud_relay_url = done.url.clone();
+        st.db.save_settings(&settings)?;
+        anyhow::Ok(done.url)
+    }
+    .await;
+    match outcome {
+        Ok(url) => {
+            crate::remote::restart_cf(&st).await;
+            oauth_page(true, &format!("Relay развёрнут в вашем аккаунте: {url}"))
+        }
+        Err(e) => oauth_page(false, &e.to_string()),
+    }
 }

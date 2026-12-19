@@ -1,8 +1,10 @@
 mod advisor;
+mod agent;
 mod api;
 mod backends;
 mod backup;
 mod cloud;
+mod cf_oauth;
 mod cloudflare;
 mod config;
 mod db;
@@ -12,14 +14,17 @@ mod graft_mod;
 mod hardware;
 mod hf;
 mod kv_cache;
+mod engines;
 mod launch;
 mod mcp;
 mod media;
 mod pairing;
 mod pipelines;
 mod rag;
+mod remote;
 mod scheduler;
 mod secrets;
+mod sites;
 mod updater;
 mod voice;
 mod webfetch;
@@ -89,7 +94,7 @@ async fn main() -> Result<()> {
     let primary_is_wildcard = bind_host == "0.0.0.0" || bind_host == "::";
 
     let http = Client::builder()
-        .user_agent("VetroMind-Host/0.4-Alpha")
+        .user_agent("VetroMind-Host/0.5-Alpha")
         .build()?;
 
     let initial_hw = probe_hardware(&paths.data_dir);
@@ -115,7 +120,15 @@ async fn main() -> Result<()> {
         download_cancels: Mutex::new(HashMap::new()),
         events_tx,
         lan_listener: tokio::sync::Mutex::new(None),
+        remote: Default::default(),
+        agent: Default::default(),
+        sites: Default::default(),
+        engine_install: Default::default(),
     });
+
+    // iroh and the Cloudflare agent come up in the background; their state is what the setup screen reports.
+    let remote_state = state.clone();
+    tokio::spawn(async move { remote::start(&remote_state).await });
 
     if settings.lan_remote_enabled {
         sync_lan_listener(&state, true).await;
@@ -181,7 +194,7 @@ async fn main() -> Result<()> {
 
     let app = build_router(state.clone());
     let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
-    tracing::info!("Vetro Mind 0.4-Alpha Inference Host daemon listening on http://{addr}");
+    tracing::info!("Vetro Mind 0.5-Alpha Inference Host daemon listening on http://{addr}");
     tracing::info!("Data directory: {}", state.paths.data_dir.display());
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -198,6 +211,7 @@ async fn main() -> Result<()> {
             if let Err(e) = state.cloud.tick(&state, true).await {
                 tracing::warn!("Cloud cleanup: {e}");
             }
+            state.sites.stop_all().await;
             state.backends.stop_all().await;
         })
         .await?;

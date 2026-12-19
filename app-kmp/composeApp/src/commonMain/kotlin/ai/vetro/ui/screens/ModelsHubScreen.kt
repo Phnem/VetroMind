@@ -64,12 +64,23 @@ fun ModelsHubScreen(
     onDeleteModel: (id: String) -> Unit,
     onOpenCloudForModel: (repo: String, filename: String) -> Unit,
     onOpenChatWithModel: (modelId: String) -> Unit,
+    engines: Map<String, ai.vetro.model.EngineChoice> = emptyMap(),
+    engineInstall: ai.vetro.model.EngineInstallStatus? = null,
+    onInstallEngine: (variant: String, modelId: String) -> Unit = { _, _ -> },
+    onEngineDetails: (modelId: String) -> Unit = {},
+    /** Set on a phone: the model is picked among the files of the host. */
+    browseHost: (suspend (String) -> ai.vetro.model.HostFolder)? = null,
 ) {
     val colors = LocalVetroColors.current
+    var picking by remember { mutableStateOf(false) }
+    if (picking && browseHost != null) HostPickerSheet(browseHost, { onImportLocalModel(it.path) }) { picking = false }
     var activeTab by remember { mutableStateOf(0) } // 0 = Обзор, 1 = Мои модели
     var searchQuery by remember { mutableStateOf("GGUF") }
     var selectedTask by remember { mutableStateOf("all") }
 
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    // The keyboard would cover the results.
+    fun search(task: String) { focus.clearFocus(); onSearchHf(searchQuery, task) }
     val tasks = listOf(
         "all" to "Все задачи",
         "text-generation" to "LLM / Текст",
@@ -90,7 +101,7 @@ fun ModelsHubScreen(
         }
 
         // Активные загрузки всегда видны сверху, если они идут
-        val activeDownloads = downloads.filter { it.status == "downloading" || it.status == "queued" }
+        val activeDownloads = downloads.filter { it.status == "downloading" || it.status == "queued" || it.status == "verifying" }
         if (activeDownloads.isNotEmpty()) {
             Column(
                 modifier = Modifier
@@ -101,15 +112,15 @@ fun ModelsHubScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Text("Активные загрузки (докачка с проверкой SHA-256)", color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                Text(if (activeDownloads.all { it.status == "verifying" }) "Проверяю файлы модели" else "Загрузки", color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 activeDownloads.forEach { d ->
                     val frac = if (d.totalBytes > 0) (d.downloadedBytes.toFloat() / d.totalBytes).coerceIn(0f, 1f) else 0f
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text("${d.modelName} · ${d.filename}", color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(d.filename.ifBlank { d.modelName }, color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f).padding(end = 10.dp))
                                 Text(
-                                    "${formatBytes(d.downloadedBytes)} / ${formatBytes(d.totalBytes)} · ${formatBytes(d.speedBps)}/с",
+                                    "${formatBytes(d.downloadedBytes)} / ${formatBytes(d.totalBytes)}" + if (d.speedBps > 0) " · ${formatBytes(d.speedBps)}/с" else "",
                                     color = colors.textSecondary,
                                     fontSize = 12.sp,
                                 )
@@ -146,8 +157,10 @@ fun ModelsHubScreen(
                         ai.vetro.ui.components.SpringyOutlinedField(value=searchQuery,onValueChange={searchQuery=it},modifier=Modifier.weight(1f),
                             placeholder={Text("Поиск на Hugging Face", maxLines=1)},shape=RoundedCornerShape(28.dp),
                             leadingIcon={Icon(MindIcons.Search,null)},singleLine=true,
+                            keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
+                            keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={search(selectedTask)}),
                             trailingIcon=if(searchQuery.isNotEmpty()){{MotionIconButton(onClick={searchQuery=""}){Icon(MindIcons.Close,"Очистить")}}}else null)
-                        Orb(MindIcons.Search,"Найти",primary=true,size=54){onSearchHf(searchQuery,selectedTask)}
+                        Orb(MindIcons.Search,"Найти",primary=true,size=54){search(selectedTask)}
                     }
 
                     Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -156,7 +169,7 @@ fun ModelsHubScreen(
                                 selected = selectedTask == id,
                                 onClick = {
                                     selectedTask = id
-                                    onSearchHf(searchQuery, id)
+                                    search(id)
                                 },
                                 label = { Text(label, fontSize = 12.sp) },
                             )
@@ -200,12 +213,11 @@ fun ModelsHubScreen(
                             Spacer(Modifier.width(1.dp))
                         }
 
-                        if (isInferenceHostSupported()) {
+                        if (isInferenceHostSupported() || browseHost != null) {
                             VetroSecondaryButton(
-                                "Импортировать локальную модель (.gguf)",
+                                if (browseHost == null) "Добавить модель с диска" else "Добавить модель с компьютера",
                                 onClick = {
-                                    val picked = pickLocalModelFile()
-                                    if (picked != null) onImportLocalModel(picked)
+                                    if (browseHost != null) picking = true else pickLocalModelFile()?.let(onImportLocalModel)
                                 },
                                 icon = Icons.Outlined.FolderOpen,
                                 height = 40.dp,
@@ -238,6 +250,9 @@ fun ModelsHubScreen(
                         modifier = Modifier.fillMaxSize(),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
+                            items(myModels.mapNotNull { engines[it.id] }.filter { it.decisionNeeded }, key = { "engine-" + it.modelId }) { choice ->
+                                EngineBanner(choice, engineInstall, { onInstallEngine(it, choice.modelId) }, { onEngineDetails(choice.modelId) })
+                            }
                             items(myModels, key = { it.id }) { m ->
                                 val running = runningModels.find { it.modelId == m.id }
                                 LocalModelCard(
@@ -247,6 +262,8 @@ fun ModelsHubScreen(
                                     onStop = { onStopModel(m.id) },
                                     onOpenChat = { onOpenChatWithModel(m.id) },
                                     onDelete = { onDeleteModel(m.id) },
+                                    engine = engines[m.id],
+                                    onEngine = { onEngineDetails(m.id) },
                                 )
                             }
                         }
@@ -272,9 +289,7 @@ fun ModelsHubScreen(
                     selectedHfDetail.license?.let { ModelPill(it) }
                     if (selectedHfDetail.gated) ModelPill("Gated")
                 }
-                if (!selectedHfDetail.gated) {
-                    ProviderStatusLine("Для Vast.ai или Runpod выберите публичную модель в одном файле GGUF с SHA-256. Поиск GPU бесплатный.")
-                } else {
+                if (selectedHfDetail.gated) {
                     Box(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp))
                             .background(colors.warningSurface).padding(12.dp),
@@ -291,9 +306,12 @@ fun ModelsHubScreen(
                         color = colors.textSecondary, fontSize = 13.sp,
                     )
                 }
-                selectedHfDetail.files.forEach { file ->
+                val all = selectedHfDetail.files
+                val best = all.firstOrNull { it.recommended }
+                val card: @Composable (HfModelFile) -> Unit = { file ->
                     HfFileCard(
                         file = file,
+                        extras = file.companions.mapNotNull { name -> all.firstOrNull { it.filename == name } },
                         cloudCapable = !selectedHfDetail.gated && file.sha256 != null &&
                             file.filename.endsWith(".gguf", true) && file.kind == "model",
                         onCloud = {
@@ -310,6 +328,23 @@ fun ModelsHubScreen(
                             dismiss()
                         },
                     )
+                }
+                val parts = all.filter { it.kind in setOf("mmproj", "mtp", "dflash") }
+                best?.let { card(it) }
+                val others = all.filter { it != best && it !in parts }
+                if (best != null && others.isNotEmpty()) SheetSection("Другие версии")
+                others.forEach { card(it) }
+                if (parts.isNotEmpty()) {
+                    var open by remember(selectedHfDetail.repoId) { mutableStateOf(false) }
+                    Row(Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(24.dp), hoverColor = colors.fillHover, pressColor = colors.fillPressed) { open = !open }.padding(horizontal = 6.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("Компоненты · ${parts.size}", color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Нужные скачиваются вместе с моделью", color = colors.textSecondary, fontSize = 12.sp)
+                        }
+                        Icon(if (open) MindIcons.Up else MindIcons.Down, if (open) "Свернуть" else "Развернуть", Modifier.size(16.dp), tint = colors.textSecondary)
+                    }
+                    if (open) parts.forEach { card(it) }
                 }
             }
         }
@@ -344,12 +379,17 @@ private fun kindLabel(kind: String): String? = when (kind) {
 }
 
 @Composable
-private fun HfFileCard(file: HfModelFile, cloudCapable: Boolean, onCloud: () -> Unit, onDownload: () -> Unit) {
+private fun SheetSection(title: String) =
+    Text(title, color = LocalVetroColors.current.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
+
+@Composable
+private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapable: Boolean, onCloud: () -> Unit, onDownload: () -> Unit) {
     val colors = LocalVetroColors.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.card).padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (file.recommended) Text("Рекомендуем для этого компьютера", color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             kindLabel(file.kind)?.let { ModelPill(it, accent = true) }
@@ -359,7 +399,11 @@ private fun HfFileCard(file: HfModelFile, cloudCapable: Boolean, onCloud: () -> 
             ModelPill(formatBytes(file.sizeBytes))
             CompatibilityBadge(file.advice.compatibility, file.advice.badgeLabel)
         }
-        Text(file.advice.summary, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3)
+        if (file.recommended || file.kind != "model") Text(file.advice.summary, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3)
+        if (file.recommended && extras.isNotEmpty()) Text(
+            "Вместе с моделью скачаются: " + extras.joinToString { "${kindLabel(it.kind)?.lowercase() ?: it.filename}, ${formatBytes(it.sizeBytes)}" } + ".",
+            color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp,
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (cloudCapable) VetroSecondaryButton("Cloud GPU", onCloud, Modifier.weight(1f), height = 42.dp)
             VetroPrimaryButton("Скачать", onDownload, Modifier.weight(1f), height = 42.dp)
@@ -467,6 +511,8 @@ private fun LocalModelCard(
     onStop: () -> Unit,
     onOpenChat: () -> Unit,
     onDelete: () -> Unit,
+    engine: ai.vetro.model.EngineChoice? = null,
+    onEngine: () -> Unit = {},
 ) {
     val colors = LocalVetroColors.current
     FlowRow(
@@ -504,7 +550,10 @@ private fun LocalModelCard(
                 model.architecture?.let { ModelPill(it) }
                 ModelPill(formatBytes(model.sizeBytes))
             }
-            Text("SHA-256 ${model.sha256.take(10)}…", color = colors.textMuted, fontSize = 11.sp)
+            if (engine != null) Text(
+                (engine.options.firstOrNull { it.id == engine.active }?.title ?: "Движок не выбран") + " · контекст ${formatValue(engine.setup.context.toDouble())}" +
+                    if (engine.setup.companions.isEmpty()) "" else " · " + engine.setup.companions.joinToString(", ", transform = ::companionName),
+                color = colors.textMuted, fontSize = 12.sp)
         }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -513,6 +562,9 @@ private fun LocalModelCard(
                 VetroSecondaryButton("Остановить", onStop, height = 38.dp)
             } else {
                 VetroPrimaryButton("Запустить", onStart, icon = Icons.Outlined.PlayArrow, height = 38.dp)
+            }
+            if (engine != null) MotionIconButton(onClick = onEngine) {
+                Icon(MindIcons.Tune, contentDescription = "Движок и настройки", tint = colors.textMuted)
             }
             MotionIconButton(onClick = onDelete) {
                 Icon(MindIcons.Trash, contentDescription = "Удалить", tint = colors.textMuted)
@@ -539,15 +591,8 @@ fun CompatibilityBadge(level: String, label: String) {
     }
 }
 
-fun formatBytes(bytes: Long): String {
-    if (bytes < 1024) return "$bytes Б"
-    val kb = bytes / 1024.0
-    if (kb < 1024) return "${(kb * 10).toLong() / 10.0} КБ"
-    val mb = kb / 1024.0
-    if (mb < 1024) return "${(mb * 10).toLong() / 10.0} МБ"
-    val gb = mb / 1024.0
-    return "${(gb * 100).toLong() / 100.0} ГБ"
-}
+/** The same units as everywhere else in the app and on Hugging Face. */
+fun formatBytes(bytes: Long): String = ai.vetro.ui.components.formatSize(bytes)
 
 private fun formatCount(n: Long): String = when {
     n >= 1_000_000 -> "${(n / 100_000) / 10.0}M"

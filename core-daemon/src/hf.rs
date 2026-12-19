@@ -44,6 +44,12 @@ pub struct HfModelFile {
     #[serde(default)]
     pub active_params_b: Option<f32>,
     pub advice: HardwareAdvice,
+    /// The version to take on this computer. One per repository.
+    #[serde(default)]
+    pub recommended: bool,
+    /// Files fetched together with this one: vision, drafters.
+    #[serde(default)]
+    pub companions: Vec<String>,
 }
 
 fn default_kind() -> String {
@@ -142,7 +148,11 @@ impl RawHfModel {
             .or_else(|| self.safetensors.as_ref().and_then(|s| s.total))
             .filter(|n| *n > 50_000_000)
             .map(|n| round1(n as f32 / 1e9));
-        counted.or_else(|| infer_params_from_name(&self.id))
+        // The counter may add up several files of a repository; a name like "35B" is then the one to trust.
+        match (counted, infer_params_from_name(&self.id)) {
+            (Some(n), Some(named)) if (n / named - 1.0).abs() > 0.3 => Some(named),
+            (counted, named) => counted.or(named),
+        }
     }
 
     fn quantizations(&self) -> Vec<String> {
@@ -249,12 +259,13 @@ pub async fn search_models(
                 quantization: "Q4_K_M".to_string(),
                 weights_size_bytes: None,
                 params_billion: Some(est_params.unwrap_or(7.0)),
-                is_moe: m.id.to_lowercase().contains("moe") || m.id.to_lowercase().contains("a3b"),
-                active_params_billion: None,
+                is_moe: active_params.is_some() || m.id.to_lowercase().contains("moe"),
+                active_params_billion: active_params,
                 context_length: 8192,
                 block_count: None,
+                kv_values_per_token: None,
             };
-            let advice = evaluate_model(&spec, hw, settings);
+            let advice = crate::engines::refine_advice(evaluate_model(&spec, hw, settings), &spec, hw);
             HfModelSummary {
                 repo_id: m.id,
                 author,
@@ -338,12 +349,13 @@ pub async fn fetch_model_detail(
                 quantization: quant.clone().unwrap_or_else(|| "Q4_K_M".to_string()),
                 weights_size_bytes: if size > 0 { Some(size) } else { None },
                 params_billion: est_params,
-                is_moe: raw.id.to_lowercase().contains("moe"),
-                active_params_billion: None,
+                is_moe: file_active.is_some() || raw.id.to_lowercase().contains("moe"),
+                active_params_billion: file_active,
                 context_length: 8192,
                 block_count: None,
+                kv_values_per_token: None,
             };
-            let advice = evaluate_model(&spec, hw, settings);
+            let advice = crate::engines::refine_advice(evaluate_model(&spec, hw, settings), &spec, hw);
             HfModelFile {
                 download_url: format!("{HF_API_BASE}/{}/resolve/main/{}", raw.id, s.rfilename),
                 filename: s.rfilename,
@@ -354,11 +366,21 @@ pub async fn fetch_model_detail(
                 params_b: file_params,
                 active_params_b: file_active,
                 advice,
+                recommended: false,
+                companions: vec![],
             }
         })
         .collect();
 
     files.sort_by_key(|f| f.size_bytes);
+    let best = crate::launch::recommend_file(&files).map(|f| f.filename.clone());
+    let companions: Vec<Vec<String>> = files.iter()
+        .map(|f| if f.kind == "model" { crate::launch::choose_companions(&files, &f.filename).iter().map(|c| c.filename.clone()).collect() } else { vec![] })
+        .collect();
+    for (file, own) in files.iter_mut().zip(companions) {
+        file.recommended = best.as_ref() == Some(&file.filename);
+        file.companions = own;
+    }
 
     Ok(HfModelDetail {
         repo_id: raw.id,
@@ -442,6 +464,7 @@ fn fallback_curated_catalog(hw: &HardwareSnapshot, settings: &AppSettings) -> Ve
                 active_params_billion: None,
                 context_length: 8192,
                 block_count: None,
+                kv_values_per_token: None,
             };
             HfModelSummary {
                 repo_id: repo.into(),

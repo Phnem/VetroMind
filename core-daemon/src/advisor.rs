@@ -15,6 +15,9 @@ pub struct ModelSpec {
     pub active_params_billion: Option<f32>,
     pub context_length: u32,
     pub block_count: Option<u32>,
+    /// From the file itself; a typical model is assumed without it.
+    #[serde(default)]
+    pub kv_values_per_token: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -108,7 +111,7 @@ fn evaluate(
     };
 
     // 2. Контекстное окно с учётом профиля и ручного переопределения
-    let target_ctx = settings.manual_context_length.unwrap_or_else(|| {
+    let mut target_ctx = settings.manual_context_length.unwrap_or_else(|| {
         let base = spec.context_length.max(2048);
         match profile {
             PerformanceProfile::Speed => base.min(4096),
@@ -138,8 +141,9 @@ fn evaluate(
         _ => 2.0,
     };
     // Типичное GQA: ~8 kv-голов * 128 dim * 2 (K+V)
-    let kv_bytes_per_token = (layers as f64) * 8.0 * 128.0 * 2.0 * kv_bytes_per_elem;
-    let kv_cache_mb = ((kv_bytes_per_token * target_ctx as f64) / (1024.0 * 1024.0)).ceil() as u64;
+    let kv_bytes_per_token = spec.kv_values_per_token.map_or((layers as f64) * 8.0 * 128.0 * 2.0, f64::from) * kv_bytes_per_elem;
+    let kv_mb = |ctx: u32| ((kv_bytes_per_token * ctx as f64) / (1024.0 * 1024.0)).ceil() as u64;
+    let mut kv_cache_mb = kv_mb(target_ctx);
 
     // 4. Активации + CUDA/Vulkan граф + служебные буферы
     let runtime_overhead_mb = if spec.task.contains("video") {
@@ -149,8 +153,6 @@ fn evaluate(
     } else {
         (512 + weights_mb / 12).min(2048)
     };
-
-    let total_required_mb = weights_mb + kv_cache_mb + runtime_overhead_mb;
 
     // 5. Доступный бюджет VRAM и RAM с учётом настроек пользователя
     let limit_pct = settings.vram_limit_percent.clamp(25, 95) as u64;
@@ -168,6 +170,17 @@ fn evaluate(
     } else {
         0
     };
+
+    // Agent work and long chats need room: take more context while the model still fits the GPU whole.
+    if settings.manual_context_length.is_none() && spec.kv_values_per_token.is_some() && profile != PerformanceProfile::Speed {
+        let roomy = [32768, 24576, 16384, 12288].into_iter()
+            .find(|&ctx| ctx <= spec.context_length && weights_mb + kv_mb(ctx) + runtime_overhead_mb <= effective_vram_budget * 95 / 100);
+        if let Some(ctx) = roomy.filter(|&ctx| ctx > target_ctx) {
+            target_ctx = ctx;
+            kv_cache_mb = kv_mb(ctx);
+        }
+    }
+    let total_required_mb = weights_mb + kv_cache_mb + runtime_overhead_mb;
 
     let effective_ram_budget = (hw.ram_available_mb.saturating_sub(2048)) * dnd_factor / 100;
 
@@ -637,6 +650,7 @@ mod tests {
             active_params_billion: None,
             context_length: 4096,
             block_count: Some(32),
+            kv_values_per_token: None,
         };
         hw.storage.available_bytes = 1;
         assert!(!evaluate_model(&spec, &hw, &settings).disk_space_ok);
@@ -683,6 +697,7 @@ mod tests {
             active_params_billion: None,
             context_length: 4096,
             block_count: Some(28),
+            kv_values_per_token: None,
         };
         let advice = evaluate_model(&spec, &hw, &settings);
         assert_eq!(advice.compatibility, CompatibilityLevel::FitsInVram);
@@ -705,6 +720,7 @@ mod tests {
             active_params_billion: None,
             context_length: 8192,
             block_count: Some(40),
+            kv_values_per_token: None,
         };
         let advice = evaluate_model(&spec, &hw, &settings);
         assert_eq!(advice.compatibility, CompatibilityLevel::PartialOffload);
@@ -728,6 +744,7 @@ mod tests {
             active_params_billion: None,
             context_length: 1_048_576,
             block_count: Some(40),
+            kv_values_per_token: None,
         };
         let dense = evaluate_installed(&spec, &hw, &settings);
         assert!(!dense.moe_expert_offload);

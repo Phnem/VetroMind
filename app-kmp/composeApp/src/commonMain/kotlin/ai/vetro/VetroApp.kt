@@ -122,14 +122,14 @@ internal fun VetroApp(host: LocalHost? = null) {
                         startNow = true
                         select(profile.copy(role = "inference_host", address = LOCAL_HOST, autoStart = auto, themeChosen = true))
                     },
-                    onConnectRemoteClient = { address, token ->
+                    onConnectRemoteClient = { address, token, tunnel ->
                         startNow = false
-                        select(profile.copy(role = "remote_client", address = address, token = token, themeChosen = true))
+                        select(profile.copy(role = "remote_client", address = address, token = token, tunnel = tunnel, themeChosen = true))
                     },
                 )
             }
         } else {
-            key(profile.role, profile.address) {
+            key(profile.role, profile.address, profile.tunnel) {
                 HostSession(
                     profile = profile,
                     host = host.takeIf { profile.local },
@@ -138,6 +138,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                     onAutoStart = { select(profile.copy(autoStart = it)) },
                     onLanguageChange = { select(profile.copy(language = it)) },
                     onThemeCached = { select(profile.copy(darkTheme = it)) },
+                    onAgentMode = { select(profile.copy(agentMode = it)) },
                     onReset = {
                         startNow = false
                         select(profile.copy(role = "unset", address = LOCAL_HOST))
@@ -157,13 +158,16 @@ private fun HostSession(
     onAutoStart: (Boolean) -> Unit,
     onLanguageChange: (String) -> Unit,
     onThemeCached: (Boolean) -> Unit,
+    onAgentMode: (Boolean) -> Unit,
     onReset: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
     val strings = LocalStrings.current
-    val client = remember { VetroHostClient(profile.endpoint, profile.token.takeIf { !profile.local }) }
+    val client = remember { VetroHostClient(profile.liveEndpoint(), profile.token.takeIf { !profile.local }) }
     var remoteSettings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var connecting by remember { mutableStateOf(true) }
+    // The host does not open before LAN, iroh and Cloudflare all work. VETRO_SKIP_REMOTE_GATE=1 is for development only.
+    var remoteReady by remember { mutableStateOf(!profile.local || System.getenv("VETRO_SKIP_REMOTE_GATE") == "1") }
     val currentAutoStart by rememberUpdatedState(profile.autoStart)
 
     DisposableEffect(client) { onDispose { client.close() } }
@@ -199,6 +203,14 @@ private fun HostSession(
     var generation by remember { mutableStateOf<Job?>(null) }
     var queue by remember { mutableStateOf<InferenceQueue?>(null) }
     var isStreaming by remember { mutableStateOf(false) }
+    val runs = remember { RunSession(client, scope) }
+    var activeRuns by remember { mutableStateOf<List<AgentRunBrief>>(emptyList()) }
+    var unsent by remember { mutableStateOf<String?>(null) }
+    var engines by remember { mutableStateOf<Map<String, EngineChoice>>(emptyMap()) }
+    var engineInstall by remember { mutableStateOf<EngineInstallStatus?>(null) }
+    var engineSheet by remember { mutableStateOf<String?>(null) }
+    // The model to start as soon as its engine is in place.
+    var startAfterInstall by remember { mutableStateOf<String?>(null) }
 
     var savedPipelines by remember { mutableStateOf<List<PipelineRecord>>(emptyList()) }
     var pipelinePlan by remember { mutableStateOf<CompiledExecutionPlan?>(null) }
@@ -247,9 +259,59 @@ private fun HostSession(
         }
     }
 
+    suspend fun refreshModels() {
+        myModels = client.listModels()
+        storage = client.storageSummary()
+        engines = myModels.filter { it.format == "gguf" }.mapNotNull { m -> runCatching { m.id to client.engineChoice(m.id) }.getOrNull() }.toMap()
+    }
+
+    suspend fun runFinished(chatId: String) {
+        chats = client.listChats()
+        runningModels = client.listRunningModels()
+        if (selectedChatId == chatId) messages = client.listMessages(chatId)
+    }
+
+    // Work started on another device shows up here by itself, and the other way round.
+    suspend fun syncRuns() {
+        val now = client.activeRuns()
+        val before = activeRuns
+        activeRuns = now
+        val open = selectedChatId
+        val mine = now.firstOrNull { it.chatId == open }
+        if (mine != null && runs.following != mine.id) {
+            messages = client.listMessages(mine.chatId)
+            runs.follow(mine.id, mine.chatId, ::runFinished)
+        }
+        val known = chats.associate { it.id to it.updatedAtMs }
+        val fresh = client.listChats()
+        if (fresh != chats) {
+            chats = fresh
+            val changed = open != null && fresh.firstOrNull { it.id == open }?.updatedAtMs != known[open]
+            if (open != null && changed && mine == null && runs.live == null && !isStreaming) messages = client.listMessages(open)
+        }
+        now.firstOrNull { run -> run.waiting && run.chatId != open && before.none { it.id == run.id && it.waiting } }?.let { run ->
+            statusToast = "Модель ждёт вашего ответа: " + (fresh.firstOrNull { it.id == run.chatId }?.title ?: "другой чат")
+        }
+    }
+
+    suspend fun refreshDownloads() {
+        val moving = setOf("downloading", "queued", "verifying")
+        val before = downloads.filter { it.status in moving }
+        downloads = client.listDownloads()
+        for (old in before) {
+            val now = downloads.firstOrNull { it.id == old.id }
+            if (now != null && now.status in moving) continue
+            if (now?.status == "failed") statusToast = now.errorMessage ?: "Не удалось получить ${old.filename}"
+            else if (now?.status != "cancelled") statusToast = "Готово: ${old.filename.substringAfterLast('/').substringAfterLast('\\')}"
+            refreshModels()
+        }
+    }
+
     suspend fun pollLiveData() = kotlinx.coroutines.supervisorScope {
+        launch { optional { syncRuns() } }
+        launch { optional { engineInstall = client.engineInstall().takeIf { it.status != "idle" } } }
         launch { optional { hardware = client.hardware() } }
-        launch { optional { downloads = client.listDownloads() } }
+        launch { optional { refreshDownloads() } }
         launch { optional { runningModels = client.listRunningModels() } }
         launch { optional { cloudSessions = client.cloudSessions() } }
     }
@@ -264,8 +326,7 @@ private fun HostSession(
         hostConnected = true
         hostError = null
         scope.launch { optional { backends = client.backends() } }
-        scope.launch { optional { myModels = client.listModels() } }
-        scope.launch { optional { storage = client.storageSummary() } }
+        scope.launch { optional { refreshModels() } }
         scope.launch { optional { chats = client.listChats() } }
         scope.launch { optional { savedPipelines = client.listPipelines() } }
         scope.launch { optional { secretStatuses = client.secretsStatus() } }
@@ -286,6 +347,47 @@ private fun HostSession(
         pollLiveData()
         if (selectedModelId == null) {
             selectedModelId = runningModels.firstOrNull { !it.isRemoteGpu }?.modelId
+        }
+    }
+
+    fun startLocalModel(id: String) {
+        scope.launch {
+            statusToast = "Запускаю модель. Большая загружается несколько минут"
+            runCatching { client.startModel(id) }
+                .onSuccess { rm ->
+                    statusToast = "${rm.modelName} готова"
+                    runningModels = client.listRunningModels()
+                    selectedModelId = rm.modelId
+                    backends = client.backends()
+                }
+                .onFailure { statusToast = it.message }
+        }
+    }
+
+    fun installEngine(variant: String, modelId: String) {
+        scope.launch {
+            runCatching { client.installEngine(variant, modelId) }
+                .onSuccess {
+                    engineInstall = it
+                    if (it.status == "ready") refreshModels()
+                }
+                .onFailure { statusToast = it.message }
+        }
+    }
+
+    LaunchedEffect(engineInstall?.status, engineInstall?.variant) {
+        if (engineInstall?.status == "downloading") {
+            while (engineInstall?.status == "downloading") {
+                delay(1_000)
+                optional { engineInstall = client.engineInstall() }
+            }
+        }
+        val done = engineInstall ?: return@LaunchedEffect
+        if (done.status == "ready") optional { refreshModels() }
+        else if (done.status == "failed") statusToast = done.error ?: "Движок не установлен"
+        startAfterInstall?.let { id ->
+            startAfterInstall = null
+            if (done.status == "ready" && done.modelId == id) startLocalModel(id)
         }
     }
 
@@ -355,10 +457,12 @@ private fun HostSession(
         if (!isStreaming) scope.launch {
             runCatching { client.listMessages(id) }.onSuccess { rows ->
                 if (!isStreaming) {
+                    if (runs.live?.chatId != id) runs.detach()
                     selectedChatId = id
                     messages = rows
+                    activeRuns.firstOrNull { it.chatId == id }?.let { runs.follow(it.id, id, ::runFinished) }
                     val model = rows.lastOrNull()?.modelId ?: chats.find { it.id == id }?.modelId
-                    if (runningModels.any { it.modelId == model }) selectedModelId = model
+                    if (runningModels.any { it.modelId == model } || myModels.any { it.id == model }) selectedModelId = model
                 }
             }.onFailure { statusToast = it.message }
         }
@@ -433,6 +537,11 @@ private fun HostSession(
                     }
                 }
             }
+            return@VetroTheme
+        }
+
+        if (hostConnected && !remoteReady) {
+            RemoteSetupGate(client, strings.langCode == "en") { remoteReady = true }
             return@VetroTheme
         }
 
@@ -525,7 +634,7 @@ private fun HostSession(
                                                 settings = settings.copy(moduleVoiceEnabled = next.moduleVoiceEnabled)
                                             },
                                             notify = { statusToast = it },
-                                            speed = speed.takeIf { speedChat == selectedChatId },
+                                            speed = runs.live?.usage?.tps ?: speed.takeIf { speedChat == selectedChatId },
                                             effort = efforts[selectedModelId] ?: 0,
                                             onEffort = { level -> selectedModelId?.let { efforts[it] = level } },
                                             onEditChat = { id, title, pin ->
@@ -571,11 +680,50 @@ private fun HostSession(
                                             messages = messages,
                                             streamingReply = streamingReply,
                                             isStreaming = isStreaming,
-                                            onStopGeneration = generation?.let { job -> { job.cancel() } },
+                                            onStopGeneration = runs.live?.let { run ->
+                                                { scope.launch { runCatching { client.stopRun(run.id) }.onFailure { statusToast = it.message } }; Unit }
+                                            } ?: generation?.let { job -> { job.cancel() } },
+                                            run = runs.live?.takeIf { it.chatId == selectedChatId },
+                                            runText = runs.text,
+                                            runThink = runs.think,
+                                            usage = runs.usage[selectedChatId.orEmpty()],
+                                            agentMode = profile.agentMode,
+                                            onAgentMode = onAgentMode,
+                                            onRetry = {
+                                                val chat = selectedChatId
+                                                val model = messages.lastOrNull()?.modelId ?: selectedModelId
+                                                if (chat != null && runs.live == null) scope.launch {
+                                                    runCatching { client.startRun(chat, "", model ?: "auto", profile.agentMode, true, .7f, .9f, null, null) }
+                                                        .onSuccess { started ->
+                                                            messages = client.listMessages(chat)
+                                                            runs.follow(started.runId, chat, ::runFinished)
+                                                        }
+                                                        .onFailure { statusToast = it.message }
+                                                }
+                                            },
+                                            onAnswer = { answer ->
+                                                runs.live?.id?.let { id ->
+                                                    scope.launch { runCatching { client.answerCard(id, answer) }.onFailure { statusToast = it.message } }
+                                                }
+                                            },
+                                            onCheck = { id, index, checked ->
+                                                scope.launch {
+                                                    runCatching { client.checkItem(id, index, checked) }
+                                                        .onSuccess { text -> messages = messages.map { if (it.id == id) it.copy(content = text) else it } }
+                                                        .onFailure { statusToast = it.message }
+                                                }
+                                            },
+                                            installedModels = myModels.filter { it.task == "text-generation" || it.task == "image-text-to-text" },
+                                            activeRuns = activeRuns,
+                                            unsent = unsent,
                                             runningModels = runningModels,
                                             selectedModelId = selectedModelId,
-                                            onSelectModel = { if (!isStreaming) selectedModelId = it },
+                                            onSelectModel = { id ->
+                                                if (!isStreaming) selectedModelId = id
+                                                if (engines[id]?.decisionNeeded == true) engineSheet = id
+                                            },
                                             onCreateChat = {
+                                                runs.detach()
                                                 scope.launch {
                                                     val c = runCatching {
                                                         client.createChat(strings.newChat, selectedModelId)
@@ -604,6 +752,24 @@ private fun HostSession(
                                             onSendMessage = { text, temp, topP, maxTok ->
                                                 val model = selectedModelId
                                                 val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
+                                                val remoteGpu = model != null && (runningModels.any { it.modelId == model && it.isRemoteGpu } ||
+                                                    model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab"))
+                                                unsent = null
+                                                if (!remoteGpu) {
+                                                    val chat = selectedChatId
+                                                    scope.launch {
+                                                        runCatching { client.startRun(chat, text, model ?: "auto", profile.agentMode, false, temp, topP, maxTok.takeIf { it > 0 }, reasoning) }
+                                                            .onSuccess { started ->
+                                                                if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
+                                                                if (selectedChatId == chat) {
+                                                                    selectedChatId = started.chat.id
+                                                                    started.message?.let { messages = messages + it }
+                                                                    runs.follow(started.runId, started.chat.id, ::runFinished)
+                                                                }
+                                                            }
+                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; unsent = text }
+                                                    }
+                                                } else {
                                                 speed = null
                                                 isStreaming = true
                                                 streamingReply = ""
@@ -621,7 +787,7 @@ private fun HostSession(
                                                                 .map { VetroHostClient.OpenAiMsg(it.role, it.content) },
                                                             temperature = temp,
                                                             topP = topP,
-                                                            maxTokens = maxTok, effort = reasoning, chatId = chatId,
+                                                            maxTokens = maxTok.takeIf { it > 0 } ?: 4096, effort = reasoning, chatId = chatId,
                                                         )
                                                         val acc = StringBuilder()
                                                         speedChat = chatId
@@ -681,6 +847,7 @@ private fun HostSession(
                                                         streamingReply = ""
                                                         isStreaming = false
                                                     }
+                                                }
                                                 }
                                             },
                                             onInsertRendererDemo = {},
@@ -744,7 +911,7 @@ private fun HostSession(
                                                 scope.launch {
                                                     runCatching { client.startDownload(name, repo, file, task) }
                                                         .onSuccess {
-                                                            statusToast = "SHA-256 download queued: $name"
+                                                            statusToast = "Скачиваю: $name"
                                                             downloads = client.listDownloads()
                                                         }
                                                         .onFailure { statusToast = it.message }
@@ -759,30 +926,15 @@ private fun HostSession(
                                             onImportLocalModel = { path ->
                                                 scope.launch {
                                                     runCatching { client.importLocalModel(path) }
-                                                        .onSuccess { m ->
-                                                            statusToast = "${m.displayName} (${m.format.uppercase()})"
-                                                            myModels = client.listModels()
-                                                            storage = client.storageSummary()
+                                                        .onSuccess {
+                                                            statusToast = "Проверяю файл модели"
+                                                            downloads = client.listDownloads()
                                                         }
                                                         .onFailure { statusToast = it.message }
                                                 }
                                             },
                                             onStartModel = { id ->
-                                                scope.launch {
-                                                    statusToast = if (backends.none { it.id == "llama_cpp" && it.available } &&
-                                                        myModels.any { it.id == id && it.format == "gguf" }
-                                                    ) {
-                                                        "Installing llama.cpp engine…"
-                                                    } else "${strings.start}…"
-                                                    runCatching { client.startModel(id) }
-                                                        .onSuccess { rm ->
-                                                            statusToast = "${rm.modelName} · :${rm.port} (ngl=${rm.gpuLayers})"
-                                                            runningModels = client.listRunningModels()
-                                                            selectedModelId = rm.modelId
-                                                            backends = client.backends()
-                                                        }
-                                                        .onFailure { statusToast = it.message }
-                                                }
+                                                if (engines[id]?.decisionNeeded == true) engineSheet = id else startLocalModel(id)
                                             },
                                             onStopModel = { id ->
                                                 scope.launch {
@@ -805,6 +957,11 @@ private fun HostSession(
                                                 selectedModelId = id
                                                 activeSection = NavSection.Chat
                                             },
+                                            engines = engines,
+                                            engineInstall = engineInstall,
+                                            onInstallEngine = { variant, id -> startAfterInstall = id; installEngine(variant, id) },
+                                            onEngineDetails = { engineSheet = it },
+                                            browseHost = if (profile.local) null else client::browseHost,
                                         )
 
                                         NavSection.Pipelines -> PipelinesScreen(
@@ -991,6 +1148,7 @@ private fun HostSession(
 
                 val newChat = {
                     if (!isStreaming) {
+                        runs.detach()
                         selectedChatId = null
                         messages = emptyList()
                         activeSection = NavSection.Chat
@@ -1008,6 +1166,11 @@ private fun HostSession(
                         activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
                         Modifier.zIndex(VetroStack.Dock),
                     )
+                }
+
+                engineSheet?.let { id ->
+                    EngineSheet(client, id, engineInstall, running = runningModels.any { it.modelId == id },
+                        onInstall = { installEngine(it, id) }, onStart = { startLocalModel(id) }, onClose = { engineSheet = null })
                 }
 
                 if (showCloudflare) CloudflareRelaySheet(

@@ -1,0 +1,143 @@
+package ai.vetro.model
+
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.JsonObject
+
+/** One thing the assistant did while working: read a file, ran a command, searched. */
+@Serializable
+data class AgentStep(
+    val id: Int = 0,
+    val kind: String = "",
+    val title: String = "",
+    val detail: String = "",
+    /** run | ok | fail | skip */
+    val status: String = "ok",
+    val ms: Long = 0,
+    val diff: String? = null,
+    val path: String? = null,
+)
+
+@Serializable
+data class AgentUsage(
+    val context: Int = 0,
+    val used: Int = 0,
+    val generated: Int = 0,
+    val tps: Double? = null,
+    val reading: Float? = null,
+)
+
+@Serializable
+data class AgentRun(
+    val id: String = "",
+    @SerialName("chat_id") val chatId: String = "",
+    @SerialName("model_id") val modelId: String = "",
+    val agent: Boolean = false,
+    val status: String = "starting",
+    val steps: List<AgentStep> = emptyList(),
+    /** The card the host is waiting on. While it is set, nothing typed into the chat counts as an answer. */
+    val pending: JsonObject? = null,
+    val usage: AgentUsage = AgentUsage(),
+    val error: String? = null,
+    val message: ChatMessageRecord? = null,
+    @SerialName("started_at_ms") val startedAtMs: Long = 0,
+) {
+    val finished get() = status in setOf("done", "error", "cancelled")
+}
+
+@Serializable
+data class AgentRunBrief(
+    val id: String,
+    @SerialName("chat_id") val chatId: String,
+    val status: String = "",
+    val waiting: Boolean = false,
+)
+
+@Serializable
+data class StartedRun(
+    @SerialName("run_id") val runId: String,
+    val chat: ChatSession,
+    val message: ChatMessageRecord? = null,
+)
+
+/** One server-sent event of a run. */
+@Serializable
+data class AgentEvent(
+    val t: String,
+    val state: AgentRun? = null,
+    val text: String = "",
+    val think: String = "",
+    val d: String = "",
+    val usage: AgentUsage? = null,
+)
+
+/** What an assistant message remembers about the work behind it. */
+@Serializable
+data class StepsSummary(
+    val steps: List<AgentStep> = emptyList(),
+    val ms: Long = 0,
+    val tokens: Int = 0,
+    val tps: Double? = null,
+    val compactions: Int = 0,
+    val status: String = "done",
+)
+
+@Serializable
+data class SpaceFile(val path: String, val size: Long = 0, val mime: String = "") {
+    val name get() = path.substringAfterLast('/')
+}
+
+@Serializable
+data class FilesBlock(val chat: String = "", val files: List<SpaceFile> = emptyList())
+
+@Serializable
+data class EngineOption(
+    val id: String,
+    val title: String,
+    val recommended: Boolean = false,
+    val reason: String = "",
+    val installed: Boolean = false,
+    @SerialName("size_bytes") val sizeBytes: Long? = null,
+)
+
+@Serializable
+data class EngineSetup(
+    val context: Int = 0,
+    @SerialName("gpu_layers") val gpuLayers: Int = 0,
+    @SerialName("experts_in_ram") val expertsInRam: Boolean = false,
+    val companions: List<String> = emptyList(),
+    @SerialName("auto_compact") val autoCompact: Boolean = true,
+)
+
+@Serializable
+data class EngineChoice(
+    @SerialName("model_id") val modelId: String,
+    val model: String = "",
+    val options: List<EngineOption> = emptyList(),
+    val active: String? = null,
+    @SerialName("decision_needed") val decisionNeeded: Boolean = false,
+    val setup: EngineSetup = EngineSetup(),
+)
+
+@Serializable
+data class EngineInstallStatus(
+    val variant: String = "",
+    @SerialName("model_id") val modelId: String? = null,
+    val stage: String = "",
+    /** idle | downloading | ready | failed */
+    val status: String = "idle",
+    @SerialName("done_bytes") val doneBytes: Long = 0,
+    @SerialName("total_bytes") val totalBytes: Long = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class HostEntry(val name: String, val path: String, val size: Long = 0, val kind: String = "model")
+
+@Serializable
+data class HostFolder(
+    val path: String = "",
+    val parent: String? = null,
+    val dirs: List<HostEntry> = emptyList(),
+    val files: List<HostEntry> = emptyList(),
+)

@@ -17,6 +17,10 @@ internal data class DeviceConnection(
     val themeChosen: Boolean = false,
     /** Access token from QR pairing (remote clients only). Kept in app-private storage. */
     val token: String = "",
+    /** Routes from the pairing QR (LAN, iroh, Cloudflare) as JSON for the native tunnel. Holds the relay key: app-private. */
+    val tunnel: String = "",
+    /** New messages may use files and commands on the host. */
+    val agentMode: Boolean = false,
 ) {
     val local get() = role == "inference_host"
     val endpoint get() = if (local) LOCAL_HOST else address
@@ -34,6 +38,18 @@ internal fun validHostAddress(address: String): Boolean {
     val match = Regex("""https?://(?:[a-zA-Z0-9.-]+|\[[0-9a-fA-F:]+])(?::([0-9]{1,5}))?""")
         .matchEntire(address) ?: return false
     return match.groupValues[1].let { it.isEmpty() || it.toInt() in 1..65535 }
+}
+
+/** Address of a QR that carries no LAN route; the real traffic goes through the local tunnel proxy. */
+internal const val TUNNEL_ONLY_ADDRESS = "http://vetro.tunnel:1"
+
+/** Starts the native tunnel (LAN, iroh or Cloudflare, per connection) and returns its loopback port, or -1. */
+internal expect fun startVetroTunnel(configJson: String): Int
+
+internal fun DeviceConnection.liveEndpoint(): String {
+    if (local || tunnel.isBlank()) return endpoint
+    val port = startVetroTunnel(tunnel)
+    return if (port > 0) "http://127.0.0.1:$port" else endpoint
 }
 
 internal expect fun readDeviceConnection(): DeviceConnection

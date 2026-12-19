@@ -2,6 +2,7 @@ package ai.vetro.ui.screens
 
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
+import ai.vetro.startVetroTunnel
 import ai.vetro.isInferenceHostSupported
 import ai.vetro.model.HardwareSnapshot
 import ai.vetro.net.VetroHostClient
@@ -58,7 +59,7 @@ fun RoleOnboardingScreen(
     hardware: HardwareSnapshot?,
     currentHostUrl: String,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String, tunnel: String) -> Unit,
     onChangeLanguage: (() -> Unit)? = null,
 ) {
     val colors = LocalVetroColors.current
@@ -85,13 +86,14 @@ fun RoleOnboardingScreen(
         statusError = null
 
         if (parsed.oneTimeToken.isBlank()) {
-            onConnectRemoteClient(parsed.lanUrl, "")
+            onConnectRemoteClient(parsed.lanUrl, "", parsed.tunnelJson)
             return
         }
 
         pairingBusy = true
         scope.launch {
-            val tempClient = VetroHostClient(parsed.lanUrl)
+            val tunnelPort = parsed.tunnelJson.takeIf { it.isNotBlank() }?.let(::startVetroTunnel)?.takeIf { it > 0 }
+            val tempClient = VetroHostClient(if (tunnelPort != null) "http://127.0.0.1:$tunnelPort" else parsed.lanUrl)
             val result = runCatching {
                 tempClient.completePairing(
                     oneTimeToken = parsed.oneTimeToken,
@@ -104,7 +106,7 @@ fun RoleOnboardingScreen(
             pairingBusy = false
             result.onSuccess {
                 statusSuccess = strings.pairingSuccess
-                onConnectRemoteClient(parsed.lanUrl, it.accessToken.orEmpty())
+                onConnectRemoteClient(parsed.lanUrl, it.accessToken.orEmpty(), parsed.tunnelJson)
             }.onFailure { err ->
                 // Even if token was already used or host runs without pairing token, allow user to see exact error
                 statusError = "${strings.pairingFailed}: ${err.message ?: parsed.lanUrl}"
@@ -233,7 +235,7 @@ fun RoleOnboardingScreen(
                                     val clean = hostUrlInput.trim().trimEnd('/')
                                     if (validHostAddress(clean)) {
                                         statusError = null
-                                        onConnectRemoteClient(clean, "")
+                                        onConnectRemoteClient(clean, "", "")
                                     } else {
                                         statusError = strings.invalidAddressError
                                     }
@@ -269,7 +271,7 @@ fun RoleOnboardingScreen(
                                     val clean = hostUrlInput.trim().trimEnd('/')
                                     if (validHostAddress(clean)) {
                                         statusError = null
-                                        onConnectRemoteClient(clean, "")
+                                        onConnectRemoteClient(clean, "", "")
                                     } else {
                                         statusError = strings.invalidAddressError
                                     }

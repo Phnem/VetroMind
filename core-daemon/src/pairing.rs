@@ -1,4 +1,5 @@
 use crate::config::AppSettings;
+use vetro_tunnel::TunnelConfig;
 use base64::Engine;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,8 @@ pub struct PairingQrPayload {
     pub one_time_token: String,
     pub expires_at_ms: i64,
     pub qr_uri: String,
+    /// Every route to this host (LAN, iroh, Cloudflare) in one place; the QR carries the same data.
+    pub tunnel: TunnelConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -61,7 +64,11 @@ impl PairingManager {
         }
     }
 
-    pub fn generate_qr(&self, bind_port: u16, settings: &AppSettings) -> PairingQrPayload {
+    pub fn host_id(&self) -> &str {
+        &self.host_id
+    }
+
+    pub fn generate_qr(&self, bind_port: u16, settings: &AppSettings, tunnel: TunnelConfig) -> PairingQrPayload {
         let mut raw = [0u8; 24];
         rand::thread_rng().fill_bytes(&mut raw);
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
@@ -91,9 +98,19 @@ impl PairingManager {
             None
         };
 
+        // One QR for every route. The payload is compact JSON in base64url; `fp` stays for older readers.
+        let body = serde_json::json!({
+            "v": 2,
+            "host_id": self.host_id,
+            "host_name": host_name,
+            "fp": self.host_fingerprint,
+            "token": token,
+            "exp": expires,
+            "tunnel": tunnel,
+        });
         let qr_uri = format!(
-            "vetromind://pair?v=1&host={}&fp={}&lan={}&token={}",
-            self.host_id, self.host_fingerprint, lan_url, token
+            "vetromind://pair?v=2&d={}",
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(body.to_string())
         );
 
         PairingQrPayload {
@@ -106,6 +123,7 @@ impl PairingManager {
             one_time_token: token,
             expires_at_ms: expires,
             qr_uri,
+            tunnel,
         }
     }
 

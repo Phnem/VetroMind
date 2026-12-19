@@ -1,6 +1,7 @@
 package ai.vetro.ui.components
 
 import kotlin.test.Test
+import kotlin.test.assertTrue
 import kotlin.test.assertEquals
 import kotlin.test.assertIs
 
@@ -60,5 +61,12 @@ class MarkdownAndCodeTest {
         assertIs<RenderedBlock.A2UiSurface>(blocks[3])
         val file = assertIs<RenderedBlock.FileArtifact>(blocks[4])
         assertEquals("plan.json", file.name)
+    }
+
+    @Test
+    fun tableInsideMarkdownFenceIsDrawnAsTable() {
+        val table = parseChatMarkdown("```markdown\n| № | Тема |\n|---|---|\n| 1 | Зерно |\n```").single()
+        assertTrue(table is TableBlock && table.rows == listOf(listOf("1", "Зерно")))
+        assertTrue(parseChatMarkdown("```markdown\n# Заголовок\n```").single() is RenderedBlock.CodeBlock)
     }
 }

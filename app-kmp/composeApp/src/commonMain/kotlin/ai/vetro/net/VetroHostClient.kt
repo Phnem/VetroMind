@@ -15,6 +15,8 @@ import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
+import io.ktor.utils.io.readAvailable
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.readUTF8Line
 import kotlinx.coroutines.flow.Flow
@@ -125,6 +127,24 @@ class VetroHostClient(
         return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content.orEmpty()
     }
 
+    suspend fun remoteStatus(): RemoteStatus = client.get("$baseUrl/api/v1/remote/status") {
+        timeout { requestTimeoutMillis = 8_000 }
+    }.checked().body()
+
+    /** Goes out through the user's Worker and back in through the host: proves the whole Cloudflare path. */
+    suspend fun remoteSelftest() {
+        client.post("$baseUrl/api/v1/remote/selftest") { timeout { requestTimeoutMillis = 60_000 } }.checked()
+    }
+
+    /** The Cloudflare sign-in page to open in the browser; the host receives the answer on its loopback port. */
+    suspend fun cloudflareOauthStart(): String {
+        val response = client.post("$baseUrl/api/v1/cloudflare/oauth/start") {
+            contentType(ContentType.Application.Json)
+            setBody("{}")
+        }.checked()
+        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content.orEmpty()
+    }
+
     suspend fun cloudflareRemove() {
         client.delete("$baseUrl/api/v1/cloudflare/relay") { timeout { requestTimeoutMillis = 60_000 } }.checked()
     }
@@ -150,14 +170,169 @@ class VetroHostClient(
     @Serializable
     private data class ImportBody(
         val path: String,
-        @SerialName("display_name") val displayName: String? = null,
+        val background: Boolean = true,
     )
 
-    suspend fun importLocalModel(path: String, displayName: String? = null): ModelRecord =
+    /** The host checks the file in the background: a 37 GB model takes minutes. Progress comes with the downloads. */
+    suspend fun importLocalModel(path: String): DownloadRecord =
         client.post("$baseUrl/api/v1/models/import") {
             contentType(ContentType.Application.Json)
-            setBody(ImportBody(path, displayName))
-        }.body()
+            setBody(ImportBody(path))
+        }.checked().body()
+
+    /** Folders and model files on the host computer, so a phone can pick one. */
+    suspend fun browseHost(path: String): HostFolder =
+        client.get("$baseUrl/api/v1/host/browse") { parameter("path", path) }.checked().body()
+
+    suspend fun engineChoice(modelId: String): EngineChoice =
+        client.get("$baseUrl/api/v1/models/$modelId/engine").checked().body()
+
+    @Serializable
+    private data class EngineBody(val variant: String, @SerialName("model_id") val modelId: String?)
+
+    suspend fun installEngine(variant: String, modelId: String?): EngineInstallStatus =
+        client.post("$baseUrl/api/v1/engines/install") {
+            contentType(ContentType.Application.Json)
+            setBody(EngineBody(variant, modelId))
+        }.checked().body()
+
+    suspend fun engineInstall(): EngineInstallStatus = client.get("$baseUrl/api/v1/engines/install").checked().body()
+
+    // ---- Agent runs: the host does the work, the app only watches and answers cards ----
+    @Serializable
+    private data class RunBody(
+        @SerialName("chat_id") val chatId: String?,
+        val text: String,
+        val model: String,
+        val agent: Boolean,
+        val retry: Boolean,
+        val temperature: Float,
+        @SerialName("top_p") val topP: Float,
+        @SerialName("max_tokens") val maxTokens: Int?,
+        @SerialName("reasoning_effort") val effort: String?,
+    )
+
+    suspend fun startRun(
+        chatId: String?, text: String, model: String, agent: Boolean, retry: Boolean,
+        temperature: Float, topP: Float, maxTokens: Int?, effort: String?,
+    ): StartedRun = client.post("$baseUrl/api/v1/agent/runs") {
+        contentType(ContentType.Application.Json)
+        setBody(RunBody(chatId, text, model, agent, retry, temperature, topP, maxTokens, effort))
+    }.checked().body()
+
+    suspend fun activeRuns(): List<AgentRunBrief> = client.get("$baseUrl/api/v1/agent/runs").checked().body()
+
+    suspend fun stopRun(id: String) {
+        client.delete("$baseUrl/api/v1/agent/runs/$id").checked()
+    }
+
+    suspend fun answerCard(runId: String, answer: kotlinx.serialization.json.JsonObject) {
+        client.post("$baseUrl/api/v1/agent/runs/$runId/answer") {
+            contentType(ContentType.Application.Json)
+            setBody(answer)
+        }.checked()
+    }
+
+    /** Live events of a run. Returns false when the host no longer knows it. */
+    suspend fun followRun(id: String, onEvent: suspend (AgentEvent) -> Unit): Boolean =
+        client.prepareGet("$baseUrl/api/v1/agent/runs/$id/events") {
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+        }.execute { response ->
+            if (response.status.value == 404) return@execute false
+            response.checked()
+            val channel = response.bodyAsChannel()
+            while (!channel.isClosedForRead) {
+                val line = channel.readUTF8Line() ?: break
+                if (!line.startsWith("data:")) continue
+                val payload = line.removePrefix("data:").trim()
+                if (payload.startsWith("{")) onEvent(json.decodeFromString<AgentEvent>(payload))
+            }
+            true
+        }
+
+    @Serializable
+    private data class CheckBody(val index: Int, val checked: Boolean)
+
+    /** Ticks a checklist item in a saved message and returns the new text. */
+    suspend fun checkItem(messageId: String, index: Int, checked: Boolean): String {
+        val response = client.post("$baseUrl/api/v1/messages/$messageId/check") {
+            contentType(ContentType.Application.Json)
+            setBody(CheckBody(index, checked))
+        }.checked()
+        return json.parseToJsonElement(response.bodyAsText()).jsonObject["content"]?.jsonPrimitive?.content.orEmpty()
+    }
+
+    // ---- Files and pages the assistant made ----
+    class Fetched(val status: Int, val mime: String, val policy: String, val bytes: ByteArray)
+
+    /** Raw bytes of an API path. Pages in the phone's sandbox are served through this, so the token never reaches them. */
+    suspend fun fetch(path: String): Fetched {
+        val response = client.get("$baseUrl$path") { timeout { requestTimeoutMillis = 180_000 } }
+        return Fetched(response.status.value, response.headers["Content-Type"].orEmpty(),
+            response.headers["Content-Security-Policy"].orEmpty(), response.body())
+    }
+
+    private fun spaceFile(space: String, path: String) = "$baseUrl/api/v1/workspaces/$space/file?path=" + path.encodeURLParameter()
+
+    suspend fun saveSpaceFile(space: String, path: String, target: java.io.File) {
+        client.prepareGet(spaceFile(space, path)) {
+            timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
+        }.execute { response ->
+            response.checked()
+            val channel = response.bodyAsChannel()
+            val buffer = ByteArray(64 * 1024)
+            target.outputStream().use { out ->
+                while (true) {
+                    val n = channel.readAvailable(buffer, 0, buffer.size)
+                    if (n < 0) break
+                    out.write(buffer, 0, n)
+                }
+            }
+        }
+    }
+
+    suspend fun spaceText(space: String, path: String): String =
+        client.get(spaceFile(space, path)).checked().body<ByteArray>().decodeToString()
+
+    suspend fun spaceBytes(space: String, path: String): ByteArray = client.get(spaceFile(space, path)).checked().body()
+
+    /** A picture of an HTML page, taken by the host's own browser. */
+    suspend fun pageShot(space: String, path: String, width: Int, height: Int): ByteArray =
+        client.get("$baseUrl/api/v1/workspaces/$space/shot?path=" + path.encodeURLParameter() + "&width=$width&height=$height") {
+            timeout { requestTimeoutMillis = 60_000 }
+        }.checked().body()
+
+    @Serializable
+    private data class OpenBody(val path: String, val mode: String = "open")
+
+    /** Opens the file on the host computer itself. [mode]: open, reveal (in the file manager) or with (choose a program). */
+    suspend fun openOnHost(space: String, path: String, mode: String) {
+        client.post("$baseUrl/api/v1/workspaces/$space/open") {
+            contentType(ContentType.Application.Json)
+            setBody(OpenBody(path, mode))
+        }.checked()
+    }
+
+    @Serializable
+    class SiteAddress(val url: String, val remote: String)
+
+    suspend fun startSite(space: String, path: String): SiteAddress =
+        client.post("$baseUrl/api/v1/workspaces/$space/site") {
+            timeout { requestTimeoutMillis = 180_000 }
+            contentType(ContentType.Application.Json)
+            setBody(OpenBody(path))
+        }.checked().body()
+
+    @Serializable
+    private data class SandboxBody(val html: String)
+
+    @Serializable
+    class SandboxSpace(val space: String, val path: String)
+
+    suspend fun sandbox(html: String): SandboxSpace = client.post("$baseUrl/api/v1/sandbox") {
+        contentType(ContentType.Application.Json)
+        setBody(SandboxBody(html))
+    }.checked().body()
 
     private suspend fun HttpResponse.checked(): HttpResponse {
         if (status.value >= 400) {

@@ -1,24 +1,26 @@
 package ai.vetro.ui.components
 
-import ai.vetro.ui.motion.MotionTextButton
-import ai.vetro.ui.motion.MotionButton
 import ai.vetro.copyToClipboard
 import ai.vetro.saveTextFile
+import ai.vetro.ui.motion.MotionTokens
+import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.theme.LocalVetroColors
 import ai.vetro.ui.theme.VetroColors
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -27,577 +29,238 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import kotlinx.serialization.json.Json
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
-
-// =============================================================================
-// 1. Разделённые функции определения языка и подсветки синтаксиса (док. 05, §2)
-// =============================================================================
 
 object CodeLanguageDetector {
-    private val aliasMap = mapOf(
-        "kt" to "kotlin", "kts" to "kotlin", "kotlin" to "kotlin",
-        "py" to "python", "python" to "python", "py3" to "python",
-        "rs" to "rust", "rust" to "rust",
-        "js" to "javascript", "jsx" to "javascript", "javascript" to "javascript",
-        "ts" to "typescript", "tsx" to "typescript", "typescript" to "typescript",
-        "json" to "json", "yaml" to "yaml", "yml" to "yaml",
-        "sql" to "sql", "sh" to "bash", "bash" to "bash", "zsh" to "bash",
-        "ps1" to "powershell", "powershell" to "powershell",
-        "c" to "cpp", "cpp" to "cpp", "cc" to "cpp", "cxx" to "cpp", "h" to "cpp",
-        "java" to "java", "xml" to "xml", "html" to "html", "css" to "css",
-        "md" to "markdown", "markdown" to "markdown", "txt" to "plain", "text" to "plain",
+    private class Language(val id: String, val title: String, val extension: String, vararg val aliases: String)
+
+    private val languages = listOf(
+        Language("plain", "Текст", "txt", "txt", "text", "plaintext", "log"),
+        Language("kotlin", "Kotlin", "kt", "kt", "kts"), Language("java", "Java", "java"),
+        Language("python", "Python", "py", "py", "py3", "python3"), Language("rust", "Rust", "rs", "rs"),
+        Language("javascript", "JavaScript", "js", "js", "jsx", "mjs", "node"), Language("typescript", "TypeScript", "ts", "ts", "tsx"),
+        Language("html", "HTML", "html", "htm", "vue", "svelte"), Language("css", "CSS", "css", "scss", "less"), Language("xml", "XML", "xml", "svg"),
+        Language("json", "JSON", "json", "json5", "jsonc"), Language("yaml", "YAML", "yaml", "yml"), Language("toml", "TOML", "toml", "ini"),
+        Language("sql", "SQL", "sql", "sqlite", "postgresql", "mysql"), Language("bash", "Bash", "sh", "sh", "zsh", "shell", "console"),
+        Language("powershell", "PowerShell", "ps1", "ps1", "pwsh"), Language("cpp", "C/C++", "cpp", "c", "c++", "cc", "cxx", "h", "hpp"),
+        Language("csharp", "C#", "cs", "cs", "c#"), Language("go", "Go", "go", "golang"), Language("php", "PHP", "php"),
+        Language("ruby", "Ruby", "rb", "rb"), Language("swift", "Swift", "swift"), Language("dockerfile", "Dockerfile", "dockerfile", "docker"),
+        Language("diff", "Изменения", "diff", "patch"), Language("markdown", "Markdown", "md", "md"),
+    )
+    private val byName = languages.flatMap { l -> (l.aliases.toList() + l.id).map { it to l } }.toMap()
+
+    val supportedLanguages = languages.map { it.id }
+
+    fun normalizeAlias(raw: String?): String? = raw?.trim()?.lowercase()?.substringBefore(' ')?.substringBefore(':')?.let(byName::get)?.id
+    fun displayName(lang: String): String = byName[lang]?.title ?: "Код"
+    fun fileExtension(lang: String): String = byName[lang]?.extension ?: "txt"
+
+    // Marks that almost only occur in one language, with how much each proves.
+    private val marks: List<Triple<String, Int, Regex>> = listOf(
+        Triple("diff", 9, Regex("""(?m)^@@ -\d+""")), Triple("html", 9, Regex("""(?i)<!doctype html|<html[\s>]""")),
+        Triple("html", 5, Regex("""(?i)</(div|body|head|script|button|section|p|span|a)>""")), Triple("xml", 8, Regex("""^\s*<\?xml|<svg\s""")),
+        Triple("php", 9, Regex("""<\?php""")), Triple("bash", 9, Regex("""^#!.*\b(ba|z)?sh\b""")), Triple("python", 9, Regex("""^#!.*\bpython""")),
+        Triple("kotlin", 5, Regex("""\bfun\s+[\w<>.]+\s*\(""")), Triple("kotlin", 4, Regex("""@Composable|\bdata class |\bval \w+(: \w+)? =|\bwhen \(""")),
+        Triple("rust", 5, Regex("""\bfn\s+\w+\s*[(<]""")), Triple("rust", 4, Regex("""\blet mut |\bimpl\b|-> Result<|println!|\buse \w+::""")),
+        Triple("python", 5, Regex("""(?m)^\s*(async )?def \w+\(.*\).*:|^\s*class \w+.*:\s*$""")), Triple("python", 4, Regex("""(?m)^(from \w[\w.]* )?import \w+[\w., ]*$|^if __name__""")),
+        Triple("python", 3, Regex("""(?m)^\s*(elif|except|with|for .+ in .+):?.*:$|\bprint\(""")),
+        Triple("typescript", 6, Regex("""\binterface \w+ \{|: (string|number|boolean)\b|\btype \w+ =""")),
+        Triple("javascript", 4, Regex("""\b(const|let) \w+ = |=>|console\.log|document\.|\bfunction \w*\(""")), Triple("javascript", 3, Regex("""\brequire\(|module\.exports|export default""")),
+        Triple("java", 6, Regex("""\bpublic (static |final )*(class|void)|System\.out\.""")), Triple("csharp", 7, Regex("""\busing System|\bnamespace \w+|Console\.Write""")),
+        Triple("go", 7, Regex("""(?m)^package \w+$|\bfunc (\(\w+ \*?\w+\) )?\w+\(|:= """)), Triple("cpp", 7, Regex("""#include\s*[<"]|\bstd::|\bint main\(""")),
+        Triple("swift", 5, Regex("""\bfunc \w+\(.*\) ->|\bguard let |\bimport SwiftUI""")), Triple("ruby", 6, Regex("""(?m)^\s*(def \w+[^:]*|end)$|\bputs """)),
+        Triple("sql", 7, Regex("""(?is)\bselect\b.+\bfrom\b|\b(create table|insert into|alter table)\b""")),
+        Triple("powershell", 7, Regex("""[$]env:|\b(Get|Set|New|Remove|Start|Stop)-[A-Z]\w+|\$\w+ = """)),
+        Triple("bash", 5, Regex("""(?m)^\s*(sudo|apt|npm|pip|git|cd|mkdir|curl|echo|export|docker) |\bfi$|\$\{?\w+\}?""")),
+        Triple("css", 6, Regex("""(?m)^[.#@:\w][^{}\n;]*\{\s*$[^}]*?^\s*[\w-]+:\s*[^;]+;""")), Triple("dockerfile", 8, Regex("""(?m)^FROM \S+[\s\S]*^(RUN|COPY|CMD|WORKDIR) """)),
+        Triple("toml", 6, Regex("""(?m)^\[[\w.-]+]\s*$[\s\S]*?^\w[\w.-]* = """)), Triple("yaml", 4, Regex("""(?m)^[\w-]+:\s*$\n\s+(- )?[\w-]+:?""")),
     )
 
-    val supportedLanguages = listOf(
-        "plain", "kotlin", "rust", "python", "javascript", "typescript",
-        "json", "sql", "bash", "powershell", "cpp", "java", "xml",
-    )
-
-    fun normalizeAlias(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val key = raw.trim().lowercase().substringBefore(' ')
-        return aliasMap[key]
-    }
-
-    fun displayName(lang: String): String = when (lang) {
-        "kotlin" -> "Kotlin"
-        "python" -> "Python"
-        "rust" -> "Rust"
-        "javascript" -> "JavaScript"
-        "typescript" -> "TypeScript"
-        "json" -> "JSON"
-        "sql" -> "SQL"
-        "bash" -> "Bash"
-        "powershell" -> "PowerShell"
-        "cpp" -> "C/C++"
-        "java" -> "Java"
-        "xml" -> "XML"
-        "html" -> "HTML"
-        else -> "Код"
-    }
-
-    fun fileExtension(lang: String): String = when (lang) {
-        "kotlin" -> "kt"
-        "python" -> "py"
-        "rust" -> "rs"
-        "javascript" -> "js"
-        "typescript" -> "ts"
-        "json" -> "json"
-        "sql" -> "sql"
-        "bash" -> "sh"
-        "powershell" -> "ps1"
-        "cpp" -> "cpp"
-        "java" -> "java"
-        "xml" -> "xml"
-        else -> "txt"
-    }
-
-    /**
-     * Эвристическое определение языка по характерным конструкциям, токенам и весам
-     * (не исключительно по ключевым словам; для коротких неоднозначных фрагментов -> "plain").
-     */
+    /** A declared language wins. Otherwise the marks vote over the first few kilobytes, so a huge block costs nothing extra. */
     fun identify(infoString: String?, code: String): String {
         normalizeAlias(infoString)?.let { return it }
-        val trimmed = code.trim()
-        if (trimmed.length < 18) return "plain"
-
-        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) ||
-            (trimmed.startsWith("[") && trimmed.endsWith("]"))
-        ) {
-            if (trimmed.contains("\":")) return "json"
-        }
-
-        val scores = mutableMapOf(
-            "kotlin" to 0,
-            "rust" to 0,
-            "python" to 0,
-            "typescript" to 0,
-            "javascript" to 0,
-            "sql" to 0,
-            "bash" to 0,
-        )
-
-        fun add(lang: String, weight: Int) {
-            scores[lang] = (scores[lang] ?: 0) + weight
-        }
-
-        // Характерные синтаксические маркеры
-        if (Regex("""\bfun\s+\w+\s*\(""").containsMatchIn(trimmed)) add("kotlin", 5)
-        if (trimmed.contains("@Composable") || trimmed.contains("data class ") || trimmed.contains("val ")) add("kotlin", 3)
-        if (Regex("""\bfn\s+\w+\s*\(""").containsMatchIn(trimmed)) add("rust", 5)
-        if (trimmed.contains("pub fn ") || trimmed.contains("let mut ") || trimmed.contains("::new(") || trimmed.contains("-> Result<")) add("rust", 4)
-        if (Regex("""\bdef\s+\w+\s*\([^)]*\)\s*:""").containsMatchIn(trimmed)) add("python", 5)
-        if (trimmed.contains("import ") && trimmed.contains("def ") && !trimmed.contains(";")) add("python", 3)
-        if (trimmed.contains("interface ") && Regex(""":\s*(string|number|boolean)\b""").containsMatchIn(trimmed)) add("typescript", 5)
-        if (trimmed.contains("const ") && (trimmed.contains("=>") || trimmed.contains("console.log"))) add("javascript", 4)
-        if (Regex("""(?i)\bSELECT\b.+\bFROM\b""").containsMatchIn(trimmed)) add("sql", 6)
-        if (trimmed.startsWith("#!/bin/") || trimmed.contains("export ") && trimmed.contains("echo ")) add("bash", 4)
-
-        val best = scores.maxByOrNull { it.value }
-        return if (best != null && best.value >= 4) best.key else "plain"
+        val text = code.trim().take(4000)
+        if (text.length < 18) return "plain"
+        if (text[0] in "{[" && Regex(""""\s*:|^\[\s*[\d"\[{]""").containsMatchIn(text) && code.trimEnd().last() in "}]") return "json"
+        val votes = HashMap<String, Int>()
+        for ((id, weight, mark) in marks) if (mark.containsMatchIn(text)) votes.merge(id, weight, Int::plus)
+        return votes.maxByOrNull { it.value }?.takeIf { it.value >= 4 }?.key ?: "plain"
     }
 }
 
 object VetroSyntaxHighlighter {
-    private val keywordsByLang = mapOf(
-        "kotlin" to setOf("fun", "val", "var", "class", "data", "sealed", "interface", "object", "return", "if", "else", "when", "for", "while", "import", "package", "suspend", "private", "public", "override", "null", "true", "false"),
-        "rust" to setOf("fn", "let", "mut", "pub", "struct", "enum", "impl", "trait", "match", "if", "else", "for", "while", "loop", "use", "mod", "async", "await", "return", "where", "const", "true", "false", "Some", "None", "Ok", "Err"),
-        "python" to setOf("def", "class", "return", "if", "elif", "else", "for", "while", "import", "from", "as", "with", "try", "except", "async", "await", "yield", "True", "False", "None", "lambda", "in", "not", "and", "or"),
-        "javascript" to setOf("function", "const", "let", "var", "return", "if", "else", "for", "while", "class", "import", "export", "from", "async", "await", "new", "try", "catch", "true", "false", "null", "undefined"),
-        "typescript" to setOf("function", "const", "let", "var", "return", "if", "else", "for", "while", "class", "interface", "type", "import", "export", "from", "async", "await", "new", "try", "catch", "true", "false", "null"),
-        "sql" to setOf("SELECT", "FROM", "WHERE", "INSERT", "INTO", "VALUES", "UPDATE", "SET", "DELETE", "CREATE", "TABLE", "JOIN", "LEFT", "ON", "ORDER", "BY", "GROUP", "LIMIT", "AND", "OR", "NOT", "NULL", "PRIMARY", "KEY"),
-        "bash" to setOf("if", "then", "else", "fi", "for", "do", "done", "export", "echo", "cd", "return", "local", "function"),
+    private fun words(text: String) = text.split(' ').toSet()
+    private val clike = words("if else for while do switch case break continue return new class public private protected static final void int long float double bool boolean char const struct enum try catch finally throw this super null true false import using namespace template typename auto unsigned sizeof virtual override abstract extends implements interface package string var async await readonly")
+    private val keywords = mapOf(
+        "kotlin" to words("fun val var class data sealed interface object return if else when for while do import package suspend private public internal protected override open abstract companion null true false in is as by lateinit inline operator this super try catch finally throw"),
+        "rust" to words("fn let mut pub struct enum impl trait match if else for while loop use mod async await return where const static move ref self Self crate super dyn unsafe type in as true false Some None Ok Err"),
+        "python" to words("def class return if elif else for while import from as with try except finally raise async await yield True False None lambda in not and or is pass break continue global nonlocal assert del self"),
+        "javascript" to words("function const let var return if else for while do switch case break continue class extends import export default from async await new try catch finally throw typeof instanceof in of this super true false null undefined yield delete void"),
+        "sql" to words("SELECT FROM WHERE INSERT INTO VALUES UPDATE SET DELETE CREATE TABLE ALTER DROP INDEX JOIN LEFT RIGHT INNER OUTER FULL ON ORDER BY GROUP HAVING LIMIT OFFSET AND OR NOT NULL PRIMARY KEY FOREIGN REFERENCES AS DISTINCT UNION CASE WHEN THEN ELSE END IN IS LIKE BETWEEN EXISTS DEFAULT UNIQUE INTEGER TEXT REAL"),
+        "bash" to words("if then else elif fi for while do done case esac in function return export local echo cd source sudo exit set unset"),
+        "powershell" to words("if else elseif foreach for while do switch function param return try catch finally throw in begin process end"),
+        "go" to words("package import func var const type struct interface map chan go defer return if else for range switch case break continue select nil true false string int error bool"),
+        "php" to words("function class public private protected static return if else elseif foreach for while echo new use namespace null true false array"),
+        "ruby" to words("def end class module if elsif else unless while do return yield begin rescue ensure nil true false self require puts"),
+        "swift" to words("func let var class struct enum protocol extension import return if else guard switch case for while in self nil true false init private public static some async await throws try"),
+        "css" to emptySet(), "json" to words("true false null"), "yaml" to words("true false null yes no"), "toml" to words("true false"),
+        "dockerfile" to words("FROM RUN COPY ADD CMD ENTRYPOINT WORKDIR ENV EXPOSE ARG LABEL USER VOLUME AS"),
+    ).let { it + ("typescript" to it.getValue("javascript") + words("interface type enum implements readonly string number boolean any unknown never namespace declare keyof as private public protected")) }
+    private val hashComments = setOf("python", "bash", "yaml", "toml", "ruby", "powershell", "dockerfile")
+    private val slashComments = setOf("kotlin", "java", "rust", "javascript", "typescript", "cpp", "csharp", "go", "php", "swift", "css")
+    private val token = Regex(
+        """(//[^\n]*|/\*[\s\S]*?\*/|--[^\n]*|#[^\n]*|<!--[\s\S]*?-->|\"{3}[\s\S]*?\"{3}|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|\b\d[\d_]*(?:\.\d+)?\w*\b|[A-Za-z_][A-Za-z0-9_]*)""",
     )
+    private val tag = Regex("""(<!--[\s\S]*?-->)|(</?)([A-Za-z][\w:-]*)|([A-Za-z_:@][\w:.-]*)(=)("[^"]*"|'[^']*')""")
+    private val cssName = Regex("""(/\*[\s\S]*?\*/)|([\w-]+)(?=\s*:[^{}\n]*[;\n}])|(#[0-9a-fA-F]{3,8}\b|\b\d[\d.]*(?:px|em|rem|%|s|ms|vh|vw|fr|deg)?)|("[^"\n]*"|'[^'\n]*')|(@[\w-]+)""")
 
-    private val tokenRegex = Regex(
-        """(//[^\n]*|#[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b\d+(?:\.\d+)?\b|\b[A-Z][A-Za-z0-9_]*\b|\b[a-zA-Z_][a-zA-Z0-9_]*\b)"""
-    )
+    /** Colouring is linear, but a whole bundle pasted into the chat is still left plain so scrolling stays smooth. */
+    private const val MAX = 60_000
 
     fun highlight(code: String, lang: String, colors: VetroColors): AnnotatedString {
-        if (lang == "plain") {
-            return AnnotatedString(code)
-        }
-        val keywords = keywordsByLang[lang] ?: keywordsByLang["kotlin"]!!
+        if (lang == "plain" || lang == "markdown" || code.length > MAX) return AnnotatedString(code)
         return buildAnnotatedString {
-            var cursor = 0
-            for (m in tokenRegex.findAll(code)) {
-                if (m.range.first > cursor) {
-                    append(code.substring(cursor, m.range.first))
+            append(code)
+            fun paint(range: IntRange, color: Color, weight: FontWeight? = null) {
+                if (!range.isEmpty()) addStyle(SpanStyle(color = color, fontWeight = weight), range.first, range.last + 1)
+            }
+            if (lang == "html" || lang == "xml") {
+                for (m in tag.findAll(code)) {
+                    m.groups[1]?.let { paint(it.range, colors.codeComment) }
+                    m.groups[3]?.let { paint(it.range, colors.codeKeyword) }
+                    m.groups[4]?.let { paint(it.range, colors.codeType) }
+                    m.groups[6]?.let { paint(it.range, colors.codeString) }
                 }
-                val token = m.value
-                val style = when {
-                    token.startsWith("//") || token.startsWith("/*") ||
-                        (token.startsWith("#") && (lang == "python" || lang == "bash" || lang == "yaml")) ->
-                        SpanStyle(color = colors.codeComment)
-                    token.startsWith("\"") || token.startsWith("'") ->
-                        SpanStyle(color = colors.codeString)
-                    token[0].isDigit() ->
-                        SpanStyle(color = colors.codeNumber)
-                    token in keywords || (lang == "sql" && token.uppercase() in keywords) ->
-                        SpanStyle(color = colors.codeKeyword, fontWeight = FontWeight.Medium)
-                    token[0].isUpperCase() && token.any { it.isLowerCase() } ->
-                        SpanStyle(color = colors.codeType)
-                    else -> {
-                        // Вызов функции, если следом идёт '('
-                        val nextIdx = m.range.last + 1
-                        if (nextIdx < code.length && code[nextIdx] == '(') {
-                            SpanStyle(color = colors.codeFunction)
-                        } else null
+                return@buildAnnotatedString
+            }
+            if (lang == "css") {
+                for (m in cssName.findAll(code)) {
+                    val color = when {
+                        m.groups[1] != null -> colors.codeComment
+                        m.groups[2] != null -> colors.codeType
+                        m.groups[3] != null -> colors.codeNumber
+                        m.groups[4] != null -> colors.codeString
+                        else -> colors.codeKeyword
                     }
+                    paint(m.range, color)
                 }
-                if (style != null) {
-                    withStyle(style) { append(token) }
-                } else {
-                    append(token)
-                }
-                cursor = m.range.last + 1
+                return@buildAnnotatedString
             }
-            if (cursor < code.length) {
-                append(code.substring(cursor))
+            val known = keywords[lang] ?: clike
+            var from = 0
+            while (true) {
+                val m = token.find(code, from) ?: break
+                val text = m.value
+                from = m.range.last + 1
+                when {
+                    text.startsWith("//") || text.startsWith("/*") -> if (lang in slashComments) paint(m.range, colors.codeComment) else from = m.range.first + 1
+                    text.startsWith("--") -> if (lang == "sql") paint(m.range, colors.codeComment) else from = m.range.first + 1
+                    text.startsWith("#") -> if (lang in hashComments) paint(m.range, colors.codeComment) else from = m.range.first + 1
+                    text.startsWith("<!--") -> from = m.range.first + 1
+                    text[0] in "\"'`" -> if (lang in setOf("json", "yaml") && code.getOrNull(from) == ':') paint(m.range, colors.codeType) else paint(m.range, colors.codeString)
+                    text[0].isDigit() -> paint(m.range, colors.codeNumber)
+                    text in known || lang == "sql" && text.uppercase() in known -> paint(m.range, colors.codeKeyword, FontWeight.Medium)
+                    (lang == "yaml" || lang == "toml") && code.getOrNull(from) == ':' -> paint(m.range, colors.codeType)
+                    code.getOrNull(from) == '(' -> paint(m.range, colors.codeFunction)
+                    text[0].isUpperCase() && text.any { it.isLowerCase() } -> paint(m.range, colors.codeType)
+                }
             }
         }
     }
 }
 
-// =============================================================================
-// 2. Парсер блоков Markdown + Code + A2UI + File Artifact (док. 05, §1–3)
-// =============================================================================
+private const val FOLD = 22
 
-sealed interface RenderedBlock {
-    data class Heading(val level: Int, val text: String) : RenderedBlock
-    data class Paragraph(val text: String) : RenderedBlock
-    data class BulletList(val items: List<String>) : RenderedBlock
-    data class CodeBlock(val infoLang: String?, val code: String) : RenderedBlock
-    data class A2UiSurface(val rawJson: String) : RenderedBlock
-    data class FileArtifact(val name: String, val mime: String, val sizeLabel: String, val content: String) : RenderedBlock
-}
-
-fun parseChatMarkdown(markdown: String): List<RenderedBlock> {
-    val blocks = mutableListOf<RenderedBlock>()
-    val lines = markdown.lines()
-    var i = 0
-    val paraBuf = mutableListOf<String>()
-
-    fun flushPara() {
-        if (paraBuf.isNotEmpty()) {
-            val text = paraBuf.joinToString("\n").trim()
-            if (text.isNotEmpty()) blocks.add(RenderedBlock.Paragraph(text))
-            paraBuf.clear()
-        }
-    }
-
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trim()
-
-        if (trimmed.startsWith("```")) {
-            flushPara()
-            val info = trimmed.removePrefix("```").trim()
-            val codeLines = mutableListOf<String>()
-            i++
-            while (i < lines.size && !lines[i].trim().startsWith("```")) {
-                codeLines.add(lines[i])
-                i++
-            }
-            if (i < lines.size) i++ // skip closing fence
-            val body = codeLines.joinToString("\n")
-            when (info.lowercase()) {
-                "a2ui", "vetro-a2ui" -> blocks.add(RenderedBlock.A2UiSurface(body))
-                "vetro-file" -> {
-                    val parsed = parseFileArtifact(body)
-                    if (parsed != null) blocks.add(parsed)
-                    else blocks.add(RenderedBlock.CodeBlock("json", body))
-                }
-                else -> blocks.add(RenderedBlock.CodeBlock(info.ifBlank { null }, body))
-            }
-            continue
-        }
-
-        if (trimmed.startsWith("#")) {
-            flushPara()
-            val level = trimmed.takeWhile { it == '#' }.length.coerceIn(1, 3)
-            blocks.add(RenderedBlock.Heading(level, trimmed.drop(level).trim()))
-            i++
-            continue
-        }
-
-        if (trimmed.startsWith("- ") || trimmed.startsWith("* ")) {
-            flushPara()
-            val items = mutableListOf<String>()
-            while (i < lines.size) {
-                val t = lines[i].trim()
-                if (t.startsWith("- ") || t.startsWith("* ")) {
-                    items.add(t.drop(2).trim())
-                    i++
-                } else break
-            }
-            blocks.add(RenderedBlock.BulletList(items))
-            continue
-        }
-
-        if (trimmed.isEmpty()) {
-            flushPara()
-            i++
-            continue
-        }
-
-        paraBuf.add(line)
-        i++
-    }
-    flushPara()
-    return blocks
-}
-
-private fun parseFileArtifact(rawJson: String): RenderedBlock.FileArtifact? = runCatching {
-    val obj = Json.parseToJsonElement(rawJson).jsonObject
-    RenderedBlock.FileArtifact(
-        name = obj["name"]?.jsonPrimitive?.content ?: return null,
-        mime = obj["mime"]?.jsonPrimitive?.content ?: "text/plain",
-        sizeLabel = obj["size"]?.jsonPrimitive?.content ?: "${rawJson.length} B",
-        content = obj["content"]?.jsonPrimitive?.content ?: "",
-    )
-}.getOrNull()
-
-// =============================================================================
-// 3. Compose-рендерер сообщений чата
-// =============================================================================
-
+/** Code with its language on top. Long blocks fold, changes are drawn as a diff, pages can be looked at right here. */
 @Composable
-fun VetroMessageRenderer(
-    markdown: String,
-    modifier: Modifier = Modifier,
-) {
-    val colors = LocalVetroColors.current
-    val blocks = remember(markdown) { parseChatMarkdown(markdown) }
-
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        for (block in blocks) {
-            when (block) {
-                is RenderedBlock.Heading -> {
-                    Text(
-                        text = block.text,
-                        color = colors.textPrimary,
-                        fontSize = when (block.level) {
-                            1 -> 20.sp
-                            2 -> 17.sp
-                            else -> 15.sp
-                        },
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                }
-                is RenderedBlock.Paragraph -> {
-                    Text(
-                        text = formatInlineMarkdown(block.text, colors),
-                        color = colors.textPrimary,
-                        fontSize = 14.sp,
-                        lineHeight = 21.sp,
-                    )
-                }
-                is RenderedBlock.BulletList -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        for (item in block.items) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("•", color = colors.accentText, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = formatInlineMarkdown(item, colors),
-                                    color = colors.textPrimary,
-                                    fontSize = 14.sp,
-                                    lineHeight = 20.sp,
-                                )
-                            }
-                        }
-                    }
-                }
-                is RenderedBlock.CodeBlock -> {
-                    VetroCodeBlockCard(infoLang = block.infoLang, code = block.code)
-                }
-                is RenderedBlock.FileArtifact -> {
-                    VetroFileArtifactCard(block)
-                }
-                is RenderedBlock.A2UiSurface -> {
-                    VetroA2UiSurfaceCard(block.rawJson)
-                }
-            }
-        }
-    }
-}
-
-private fun formatInlineMarkdown(text: String, colors: VetroColors): AnnotatedString {
-    val regex = Regex("""(\*\*[^*]+\*\*|`[^`]+`)""")
-    return buildAnnotatedString {
-        var idx = 0
-        for (m in regex.findAll(text)) {
-            if (m.range.first > idx) append(text.substring(idx, m.range.first))
-            val tok = m.value
-            if (tok.startsWith("**")) {
-                withStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = colors.textPrimary)) {
-                    append(tok.removeSurrounding("**"))
-                }
-            } else if (tok.startsWith("`")) {
-                withStyle(
-                    SpanStyle(
-                        fontFamily = FontFamily.Monospace,
-                        background = colors.surfaceRaised,
-                        color = colors.accentText,
-                    ),
-                ) {
-                    append(" ${tok.removeSurrounding("`")} ")
-                }
-            }
-            idx = m.range.last + 1
-        }
-        if (idx < text.length) append(text.substring(idx))
-    }
-}
-
-@Composable
-fun VetroCodeBlockCard(
-    infoLang: String?,
-    code: String,
-) {
-    val colors = LocalVetroColors.current
-    val detected = remember(infoLang, code.length / 40) {
-        CodeLanguageDetector.identify(infoLang, code)
-    }
-    var selectedLang by remember(detected) { mutableStateOf(detected) }
-    var langMenuOpen by remember { mutableStateOf(false) }
-    var copiedNotice by remember { mutableStateOf(false) }
-    var savedNotice by remember { mutableStateOf(false) }
-
-    val highlighted = remember(code, selectedLang, colors.isDark) {
-        VetroSyntaxHighlighter.highlight(code, selectedLang, colors)
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.codeBackground)
-            .border(1.dp, colors.divider, RoundedCornerShape(12.dp)),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(colors.surfaceRaised)
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
+fun VetroCodeBlockCard(infoLang: String?, code: String, closed: Boolean = true) {
+    val c = LocalVetroColors.current
+    // While the text is still arriving the vote is repeated only now and then.
+    val detected = remember(infoLang, if (closed) code else code.length / 200) { CodeLanguageDetector.identify(infoLang, code) }
+    var chosen by remember { mutableStateOf<String?>(null) }
+    val lang = chosen ?: detected
+    var menu by remember { mutableStateOf(false) }
+    var notice by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(notice) { if (notice != null) { kotlinx.coroutines.delay(1600); notice = null } }
+    val lines = remember(code) { code.count { it == '\n' } + 1 }
+    var open by remember { mutableStateOf(false) }
+    val folded = closed && !open && lines > FOLD + 4
+    val page = remember(closed, lang, code) { if (closed) pageOf(infoLang, lang, code) else null }
+    var preview by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(16.dp)
+    Column(Modifier.fillMaxWidth().clip(shape).background(c.codeBackground)) {
+        Row(Modifier.fillMaxWidth().background(c.inset).padding(start = 6.dp, end = 4.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
-                MotionTextButton(
-                    onClick = { langMenuOpen = true },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                ) {
-                    Text(
-                        text = CodeLanguageDetector.displayName(selectedLang),
-                        color = colors.textSecondary,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                    )
-                    Icon(
-                        MindIcons.Down,
-                        contentDescription = "Выбрать язык",
-                        tint = colors.textMuted,
-                        modifier = Modifier.size(16.dp),
-                    )
+                Row(Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover, pressColor = c.fillPressed) { menu = true }.heightIn(min = 34.dp).padding(horizontal = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(CodeLanguageDetector.displayName(lang), color = c.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
+                    Icon(MindIcons.Down, "Выбрать язык", Modifier.size(11.dp), tint = c.textMuted)
                 }
-                DropdownMenu(expanded = langMenuOpen, onDismissRequest = { langMenuOpen = false }) {
-                    CodeLanguageDetector.supportedLanguages.forEach { lang ->
-                        DropdownMenuItem(
-                            text = { Text(CodeLanguageDetector.displayName(lang)) },
-                            onClick = {
-                                selectedLang = lang
-                                langMenuOpen = false
-                            },
-                        )
+                VetroMenu(menu, { menu = false }, Modifier.heightIn(max = 340.dp)) {
+                    CodeLanguageDetector.supportedLanguages.forEach { id ->
+                        DropdownMenuItem({ Text(CodeLanguageDetector.displayName(id), color = if (id == lang) c.accentText else c.textPrimary) }, { chosen = id; menu = false })
                     }
                 }
             }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                MotionTextButton(
-                    onClick = {
-                        copyToClipboard(code)
-                        copiedNotice = true
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Icon(MindIcons.Copy, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (copiedNotice) "Скопировано" else "Копировать", fontSize = 12.sp, color = colors.textSecondary)
-                }
-                MotionTextButton(
-                    onClick = {
-                        val ext = CodeLanguageDetector.fileExtension(selectedLang)
-                        savedNotice = saveTextFile("snippet.$ext", code)
-                    },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                ) {
-                    Icon(MindIcons.Download, contentDescription = null, modifier = Modifier.size(14.dp), tint = colors.textSecondary)
-                    Spacer(Modifier.width(4.dp))
-                    Text(if (savedNotice) "Сохранено" else "Сохранить", fontSize = 12.sp, color = colors.textSecondary)
-                }
+            Spacer(Modifier.weight(1f))
+            if (notice != null) Text(notice.orEmpty(), color = c.textSecondary, fontSize = 12.sp, modifier = Modifier.padding(end = 4.dp))
+            if (page != null) VetroIconAction(if (preview) MindIcons.Code else Icons.Outlined.Visibility, if (preview) "Показать код" else "Просмотр", { preview = !preview }, size = 36.dp, iconSize = 17.dp, shape = CircleShape)
+            VetroIconAction(MindIcons.Download, "Сохранить в файл", {
+                if (saveTextFile("snippet." + CodeLanguageDetector.fileExtension(lang), code)) notice = "Сохранено"
+            }, size = 36.dp, iconSize = 16.dp, shape = CircleShape)
+            VetroIconAction(MindIcons.Copy, "Копировать код", { copyToClipboard(code); notice = "Скопировано" }, size = 36.dp, iconSize = 16.dp, shape = CircleShape)
+        }
+        if (preview && page != null) HtmlPreview(page)
+        else if (lang == "diff") DiffLines(code, if (folded) FOLD else Int.MAX_VALUE)
+        else {
+            val shown = remember(code, folded) { if (folded) code.lineSequence().take(FOLD).joinToString("\n") else code }
+            val painted = remember(shown, lang, c.isDark) { VetroSyntaxHighlighter.highlight(shown, lang, c) }
+            Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 15.dp, vertical = 12.dp)) {
+                SelectionContainer { Text(painted, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.5.sp, color = c.textPrimary, softWrap = false) }
             }
         }
-
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(14.dp),
-        ) {
-            Text(
-                text = highlighted,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                color = colors.textPrimary,
-            )
-        }
+        if (!preview && closed && lines > FOLD + 4) Text(
+            if (open) "Свернуть" else "Показать все строки: $lines", color = c.accentText, fontSize = 13.sp, fontWeight = FontWeight.Medium,
+            modifier = Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(0.dp), hoverColor = c.fillHover, pressColor = c.fillPressed, pressedScale = 1f) { open = !open }
+                .padding(horizontal = 15.dp, vertical = 11.dp),
+        )
     }
 }
 
-@Composable
-fun VetroFileArtifactCard(artifact: RenderedBlock.FileArtifact) {
-    val colors = LocalVetroColors.current
-    var showPreview by remember { mutableStateOf(false) }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
-            .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Icon(MindIcons.File, contentDescription = null, tint = colors.accentText)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(artifact.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
-                Text("${artifact.mime} · ${artifact.sizeLabel}", color = colors.textMuted, fontSize = 12.sp)
-            }
-            MotionTextButton(onClick = { showPreview = !showPreview }) {
-                Text(if (showPreview) "Скрыть" else "Предпросмотр", color = colors.accentText, fontSize = 12.sp)
-            }
-            MotionTextButton(onClick = { copyToClipboard(artifact.content) }) {
-                Text("Копировать", color = colors.textSecondary, fontSize = 12.sp)
-            }
-            MotionButton(
-                onClick = { saveTextFile(artifact.name, artifact.content) },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text("Сохранить", fontSize = 12.sp)
-            }
-        }
-        if (showPreview) {
-            Text(
-                text = artifact.content.take(2000),
-                fontFamily = FontFamily.Monospace,
-                fontSize = 12.sp,
-                color = colors.textSecondary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.codeBackground)
-                    .padding(10.dp),
-            )
-        }
-    }
+/** A page the sandbox can show: HTML and SVG as they are, a single React component with the libraries it expects. */
+internal fun pageOf(info: String?, lang: String, code: String): String? {
+    if (lang == "html" && '<' in code) return code
+    if (lang == "xml" && "<svg" in code) return "<!doctype html><body style=\"margin:0;display:grid;place-items:center;min-height:100vh\">$code"
+    val jsx = info?.trim()?.lowercase() in setOf("jsx", "tsx", "react") || lang in setOf("javascript", "typescript") && "return (" in code && Regex("""<[A-Za-z][^>]*>""").containsMatchIn(code) && "useState" in code
+    if (!jsx || "</script" in code) return null
+    val name = Regex("""export default (?:function )?([A-Z]\w*)""").find(code)?.groupValues?.get(1)
+        ?: Regex("""(?:function|const) ([A-Z]\w*)""").findAll(code).lastOrNull()?.groupValues?.get(1) ?: return null
+    val hooks = Regex("""import\s+(?:React\s*,?\s*)?(?:\{([^}]*)\})?\s*from\s*['"]react['"];?""")
+    val body = code.replace(hooks) { m -> m.groupValues[1].takeIf { it.isNotBlank() }?.let { "const {${it.replace(" as ", ": ")}} = React;" }.orEmpty() }
+        .replace(Regex("""(?m)^\s*import .*$"""), "").replace(Regex("""export default (?=function|class)"""), "").replace(Regex("""(?m)^\s*export default \w+;?\s*$"""), "").replace(Regex("""(?m)^export """), "")
+    return """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body><div id="root"></div>
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script><script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script><script type="text/babel" data-presets="react,typescript" data-type="module">
+$body
+ReactDOM.createRoot(document.getElementById("root")).render(<$name />);
+</script>"""
 }
 
-/**
- * Декларативный рендерер каталога A2UI (док. 05, §1):
- * проверяет схему JSON и допустимые компоненты; при невалидной схеме безопасно откатывается к блоку кода.
- */
+/** Added and removed lines of a unified diff. The sign stays, so colour is never the only cue. */
 @Composable
-fun VetroA2UiSurfaceCard(rawJson: String) {
-    val colors = LocalVetroColors.current
-    val parsed = remember(rawJson) {
-        runCatching { Json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-    }
-    if (parsed == null) {
-        VetroCodeBlockCard(infoLang = "json", code = rawJson)
-        return
-    }
-    val title = parsed["title"]?.jsonPrimitive?.content ?: "Интерактивная карточка A2UI"
-    val subtitle = parsed["subtitle"]?.jsonPrimitive?.content
-    val items = parsed["items"]?.jsonArray
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.accentDecorative.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(18.dp))
-            Text(title, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
-        }
-        if (!subtitle.isNullOrBlank()) {
-            Text(subtitle, color = colors.textSecondary, fontSize = 13.sp)
-        }
-        items?.forEach { elem ->
-            val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@forEach
-            val label = obj["label"]?.jsonPrimitive?.content ?: return@forEach
-            val value = obj["value"]?.jsonPrimitive?.content ?: ""
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(colors.surface)
-                    .padding(horizontal = 10.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text(label, color = colors.textSecondary, fontSize = 13.sp)
-                Text(value, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 13.sp)
+internal fun DiffLines(diff: String, limit: Int = Int.MAX_VALUE) {
+    val c = LocalVetroColors.current
+    val lines = remember(diff, limit) { diff.lineSequence().filterNot { it.startsWith("+++") || it.startsWith("---") || it.startsWith("index ") || it.startsWith("diff ") }.take(limit).toList() }
+    Box(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
+        Column(Modifier.width(IntrinsicSize.Max).widthIn(min = 260.dp).padding(vertical = 6.dp)) {
+            lines.forEach { line ->
+                val (fill, ink) = when {
+                    line.startsWith("@@") -> Color.Transparent to c.textMuted
+                    line.startsWith("+") -> c.successSurface to c.onSuccess
+                    line.startsWith("-") -> c.dangerSurface to c.onDanger
+                    else -> Color.Transparent to c.textSecondary
+                }
+                Text(line.ifEmpty { " " }, color = ink, fontFamily = FontFamily.Monospace, fontSize = 12.5.sp, lineHeight = 19.sp, softWrap = false,
+                    modifier = Modifier.fillMaxWidth().background(fill).padding(horizontal = 14.dp))
             }
         }
     }

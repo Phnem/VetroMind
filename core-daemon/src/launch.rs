@@ -7,12 +7,15 @@ use crate::gguf::{read_traits, ModelTraits};
 use crate::hf::{file_kind, infer_active_params_from_name, infer_params_from_name};
 use serde::Serialize;
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::Mutex;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Sidecar {
     /// mmproj | mtp | dflash
     pub kind: String,
+    /// Original file name; a downloaded file is stored under its hash.
+    pub name: String,
     pub path: String,
 }
 
@@ -23,6 +26,7 @@ pub struct ServerCaps {
     pub model_draft: bool,
     pub spec_type: bool,
     pub cpu_moe: bool,
+    pub cache_ram: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -44,12 +48,15 @@ pub fn parse_caps(help: &str) -> ServerCaps {
         model_draft: help.contains("--model-draft") || help.contains("-md,"),
         spec_type: help.contains("--spec-type"),
         cpu_moe: help.contains("--cpu-moe"),
+        cache_ram: help.contains("--cache-ram"),
     }
 }
 
 pub fn probe_caps(bin: &Path) -> ServerCaps {
-    static CAPS: OnceLock<ServerCaps> = OnceLock::new();
-    *CAPS.get_or_init(|| {
+    // One answer per binary: the user can switch between engine builds while the host is running.
+    static CAPS: Mutex<Option<HashMap<PathBuf, ServerCaps>>> = Mutex::new(None);
+    let mut known = CAPS.lock().unwrap();
+    *known.get_or_insert_with(HashMap::new).entry(bin.to_path_buf()).or_insert_with(|| {
         let mut cmd = std::process::Command::new(bin);
         cmd.arg("--help");
         #[cfg(windows)]
@@ -114,7 +121,7 @@ pub fn find_sidecars(model: &Path) -> Vec<Sidecar> {
                 continue;
             }
             if family_stem(name).contains(&stem) || stem.contains(&family_stem(name)) {
-                found.push(Sidecar { kind: kind.to_string(), path: path.to_string_lossy().into_owned() });
+                found.push(Sidecar { kind: kind.to_string(), name: name.to_string(), path: path.to_string_lossy().into_owned() });
             }
         }
     }
@@ -147,13 +154,24 @@ pub fn apply_traits(spec: &mut ModelSpec, path: &Path) -> (ModelTraits, Option<f
     if spec.block_count.is_none() {
         spec.block_count = traits.block_count;
     }
+    spec.kv_values_per_token = traits.kv_values_per_token;
     (traits, params, active)
 }
 
-pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps) -> LaunchPlan {
+/// `extra` are companions downloaded from the model's repository.
+pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps, extra: &[Sidecar]) -> LaunchPlan {
     let (traits, is_moe, params, active) = model_spec_traits(model);
-    let sidecars = find_sidecars(model);
-    let mut extra = Vec::new();
+    let mut sidecars = find_sidecars(model);
+    for side in extra {
+        if !sidecars.iter().any(|s| s.kind == side.kind) {
+            sidecars.push(side.clone());
+        }
+    }
+    // One conversation at a time: the whole context belongs to it, and idle prompts do not eat system memory.
+    let mut extra: Vec<String> = vec!["--parallel".into(), "1".into()];
+    if caps.cache_ram {
+        extra.extend(["--cache-ram".into(), "1024".into()]);
+    }
     let mut notes = Vec::new();
 
     if is_moe {
@@ -174,21 +192,31 @@ pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps) -> LaunchPl
     }
 
     let mtp = sidecars.iter().find(|s| s.kind == "mtp");
+    let own_mtp = mtp.is_none() && traits.nextn_layers.is_some_and(|n| n > 0);
     let dflash = sidecars.iter().find(|s| s.kind == "dflash");
     let draft = mtp.map(|s| (s, "draft-mtp")).or_else(|| dflash.map(|s| {
-        let two = s.path.to_lowercase().contains("dflash2");
+        let two = s.name.to_lowercase().contains("dflash2");
         (s, if two { "draft-dflash2" } else { "draft-dflash" })
     }));
     match draft {
+        // The prediction layers sit in the model's own file: no second file to load, and nothing beats them.
+        _ if own_mtp => {
+            if caps.spec_type {
+                extra.extend(["--spec-type".into(), "draft-mtp".into(), "--spec-draft-n-max".into(), "3".into()]);
+                notes.push("MTP-слои встроены в файл модели: спекулятивное декодирование включено (draft-mtp).".into());
+            } else {
+                notes.push("В файле модели есть MTP-слои, но установленный llama-server не поддерживает --spec-type: обновите движок.".into());
+            }
+        }
         Some((side, kind)) if caps.model_draft && caps.spec_type => {
             extra.extend(["-md".into(), side.path.clone(), "--spec-type".into(), kind.into(), "--spec-draft-n-max".into(), "3".into()]);
-            notes.push(format!("Подключён драфтер для спекулятивного декодирования: {kind} ({}).", file_name(&side.path)));
+            notes.push(format!("Подключён драфтер для спекулятивного декодирования: {kind} ({}).", side.name));
         }
-        Some((side, _)) => notes.push(format!("Найден драфтер {}, но установленный llama-server не поддерживает спекулятивное декодирование.", file_name(&side.path))),
+        Some((side, _)) => notes.push(format!("Найден драфтер {}, но установленный llama-server не поддерживает спекулятивное декодирование.", side.name)),
         None => {}
     }
     if let (Some(mtp), Some(dflash)) = (mtp, dflash) {
-        notes.push(format!("DFlash ({}) найден, но используется один драфтер за раз — выбран MTP ({}).", file_name(&dflash.path), file_name(&mtp.path)));
+        notes.push(format!("DFlash ({}) найден, но используется один драфтер за раз — выбран MTP ({}).", dflash.name, mtp.name));
     }
 
     if let Some(proj) = sidecars.iter().find(|s| s.kind == "mmproj") {
@@ -198,13 +226,13 @@ pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps) -> LaunchPl
             if advice.available_vram_budget_mb < 6144 {
                 extra.push("--no-mmproj-offload".into());
             }
-            notes.push(format!("Подключён проектор зрения ({}): модель сможет принимать изображения.", file_name(&proj.path)));
+            notes.push(format!("Подключён проектор зрения ({}): модель сможет принимать изображения.", proj.name));
         } else {
             notes.push("Найден проектор зрения, но llama-server не поддерживает --mmproj.".into());
         }
     }
-    if sidecars.is_empty() {
-        notes.push("Рядом с файлом нет mmproj / MTP / DFlash — докачка из Hugging Face не выполняется автоматически.".into());
+    if sidecars.is_empty() && !own_mtp {
+        notes.push("У модели нет отдельных файлов зрения или ускорения (mmproj, MTP, DFlash).".into());
     }
     LaunchPlan {
         is_moe,
@@ -218,8 +246,49 @@ pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps) -> LaunchPl
     }
 }
 
-fn file_name(path: &str) -> String {
-    Path::new(path).file_name().and_then(|n| n.to_str()).unwrap_or(path).to_string()
+/// Vision projector and drafters worth downloading together with `main`: one file of each kind, same family,
+/// preferring the projector in half precision and the drafter in the model's own quantization.
+pub fn choose_companions<'a>(files: &'a [crate::hf::HfModelFile], main: &str) -> Vec<&'a crate::hf::HfModelFile> {
+    let base = |path: &str| path.rsplit('/').next().unwrap_or(path).to_string();
+    let stem = family_stem(&base(main));
+    let main_file = files.iter().find(|f| f.filename == main);
+    let quant = main_file.and_then(|f| f.quantization.clone()).unwrap_or_default();
+    let main_size = main_file.map_or(u64::MAX, |f| f.size_bytes.max(1));
+    ["mmproj", "mtp", "dflash"].into_iter().filter_map(|kind| {
+        files.iter()
+            .filter(|f| f.kind == kind && f.filename.to_lowercase().ends_with(".gguf") && f.size_bytes < main_size && f.size_bytes <= 4_000_000_000)
+            .filter(|f| {
+                let own = family_stem(&base(&f.filename));
+                own.is_empty() || own.contains(&stem) || stem.contains(&own)
+            })
+            .min_by_key(|f| {
+                let name = f.filename.to_lowercase();
+                let rank = if kind == "mmproj" {
+                    if name.contains("f16") { 0 } else if name.contains("q8") { 1 } else { 2 }
+                } else if !quant.is_empty() && f.quantization.as_deref() == Some(quant.as_str()) { 0 } else if name.contains("q8") { 1 } else { 2 };
+                (rank, f.size_bytes)
+            })
+    }).collect()
+}
+
+/// The version worth taking on this computer: the one that fits best, then the best balance of quality and speed.
+pub fn recommend_file(files: &[crate::hf::HfModelFile]) -> Option<&crate::hf::HfModelFile> {
+    use crate::advisor::CompatibilityLevel::*;
+    // Good quants first: below four bits answers get worse, above five the speed is spent for little.
+    const ORDER: [&str; 10] = ["Q4_K_M", "Q4_K_XL", "Q5_K_M", "Q4_K_S", "Q5_K_S", "IQ4_XS", "IQ4_NL", "Q4_0", "Q6_K", "Q8_0"];
+    files.iter()
+        .filter(|f| f.kind == "model" && f.filename.to_lowercase().ends_with(".gguf"))
+        .min_by_key(|f| {
+            let fit = match f.advice.compatibility {
+                FitsInVram => 0,
+                PartialOffload => 1,
+                CpuOnly => 2,
+                CloudRecommended => 3,
+                Incompatible => 4,
+            };
+            let quant = f.quantization.as_deref().unwrap_or_default();
+            (fit, ORDER.iter().position(|q| *q == quant).unwrap_or(ORDER.len()), f.size_bytes)
+        })
 }
 
 #[cfg(test)]

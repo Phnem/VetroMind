@@ -101,6 +101,9 @@ data class AppSettings(
     @SerialName("module_mcp_enabled") val moduleMcpEnabled: Boolean = false,
     @SerialName("module_kv_cache_enabled") val moduleKvCacheEnabled: Boolean = true,
     @SerialName("module_voice_enabled") val moduleVoiceEnabled: Boolean = false,
+    @SerialName("engine_variant") val engineVariant: String = "auto",
+    @SerialName("auto_compact_enabled") val autoCompactEnabled: Boolean = true,
+    @SerialName("auto_compact_percent") val autoCompactPercent: Int = 80,
 )
 
 @Serializable
@@ -109,6 +112,21 @@ data class CloudflareStatus(
     val url: String = "",
     @SerialName("has_api_token") val hasApiToken: Boolean = false,
     @SerialName("account_id") val accountId: String = "",
+)
+
+@Serializable
+data class RemoteRouteStatus(val ok: Boolean = false, val detail: String = "")
+
+/** What the host reports about its three ways in: the local network, iroh P2P and the user's Cloudflare relay. */
+@Serializable
+data class RemoteStatus(
+    val ready: Boolean = false,
+    val lan: RemoteRouteStatus = RemoteRouteStatus(),
+    val iroh: RemoteRouteStatus = RemoteRouteStatus(),
+    val cloudflare: RemoteRouteStatus = RemoteRouteStatus(),
+    @SerialName("iroh_endpoint_id") val irohEndpointId: String? = null,
+    @SerialName("cloudflare_url") val cloudflareUrl: String? = null,
+    @SerialName("cloudflare_oauth_available") val cloudflareOauthAvailable: Boolean = false,
 )
 
 @Serializable
@@ -196,6 +214,10 @@ data class HfModelFile(
     @SerialName("params_b") val paramsB: Float? = null,
     @SerialName("active_params_b") val activeParamsB: Float? = null,
     val advice: HardwareAdvice,
+    /** The version the host advises to take. */
+    val recommended: Boolean = false,
+    /** Files the host fetches together with this one. */
+    val companions: List<String> = emptyList(),
 )
 
 @Serializable

@@ -65,6 +65,7 @@ async fn stream_holds_model_until_cancelled_then_pipeline_runs() {
             .unwrap()
             .contains("private"));
         assert_eq!(manager.unload_idle_models(1).await, 0);
+        assert!(manager.unload_others("next").await.is_empty(), "a working model must stay");
         assert!(manager.stop_model("m").await.is_err());
         assert!(manager.scheduler.cancel(&snapshot.jobs[0].id));
         let end = stream.next().await.unwrap().unwrap();
@@ -77,7 +78,9 @@ async fn stream_holds_model_until_cancelled_then_pipeline_runs() {
         let (response, ticket) = manager.forward_chat_request("m", &req).await.unwrap();
         drop(crate::api::scheduled_body(response, ticket, true, None));
         assert!(!manager.scheduler.busy("m"));
-        assert!(manager.stop_model("m").await.unwrap());
+        assert!(manager.holds_memory().await && manager.unload_others("m").await.is_empty());
+        assert_eq!(manager.unload_others("next").await, ["m"]);
+        assert!(!manager.holds_memory().await);
         server.abort();
     })
     .await

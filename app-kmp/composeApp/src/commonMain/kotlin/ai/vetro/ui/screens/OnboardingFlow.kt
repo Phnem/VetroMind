@@ -2,6 +2,7 @@ package ai.vetro.ui.screens
 
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
+import ai.vetro.startVetroTunnel
 import ai.vetro.isInferenceHostSupported
 import ai.vetro.model.HardwareSnapshot
 import ai.vetro.net.VetroHostClient
@@ -91,7 +92,7 @@ fun VetroOnboardingFlow(
     onLanguagePicked: (String) -> Unit,
     onThemePicked: (Boolean) -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String, tunnel: String) -> Unit,
 ) {
     var step by remember { mutableStateOf(initialStep) }
     var chosenLang by remember { mutableStateOf(if (initialLanguage == "en") "en" else "ru") }
@@ -678,7 +679,7 @@ private fun ConnectHeroStep(
     currentHostUrl: String,
     onBack: () -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
-    onConnectRemoteClient: (hostUrl: String, token: String) -> Unit,
+    onConnectRemoteClient: (hostUrl: String, token: String, tunnel: String) -> Unit,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
     val canBeHost = isInferenceHostSupported()
@@ -709,12 +710,15 @@ private fun ConnectHeroStep(
         if (pairingBusy) return
         showQrScanner = false
         val parsed = parsePairingInput(raw)
-        val origin = parsed?.lanUrl ?: if (scanned) null else hostOrigin(raw)
+        // A v2 QR carries LAN, iroh and Cloudflare routes: the native tunnel proxy tries them all behind one loopback port.
+        val tunnelPort = parsed?.tunnelJson?.takeIf { it.isNotBlank() }?.let(::startVetroTunnel)?.takeIf { it > 0 }
+        val origin = if (tunnelPort != null) "http://127.0.0.1:$tunnelPort"
+        else parsed?.lanUrl ?: if (scanned) null else hostOrigin(raw)
         if (origin == null) {
             statusError = if (scanned) strings.qrInvalidCode else strings.invalidAddressError
             return
         }
-        hostUrlInput = if (raw.trim().equals("usb", true)) "usb" else origin
+        hostUrlInput = if (raw.trim().equals("usb", true)) "usb" else parsed?.lanUrl ?: origin
         pairingBusy = true
         statusError = null
         scope.launch {
@@ -729,7 +733,7 @@ private fun ConnectHeroStep(
                     probe = VetroHostClient(origin, token)
                 }
                 probe.getSettings()
-                onConnectRemoteClient(origin, token)
+                onConnectRemoteClient(parsed?.lanUrl ?: origin, token, parsed?.tunnelJson.orEmpty())
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (err: Exception) {

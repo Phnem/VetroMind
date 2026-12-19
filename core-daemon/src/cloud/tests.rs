@@ -261,6 +261,10 @@ pub(super) fn state(cloud: Cloud) -> (tempfile::TempDir, AppState) {
         download_cancels: Default::default(),
         events_tx: tokio::sync::broadcast::channel(1).0,
         lan_listener: tokio::sync::Mutex::new(None),
+        remote: Default::default(),
+        agent: Default::default(),
+        sites: Default::default(),
+        engine_install: Default::default(),
     };
     (dir, st)
 }

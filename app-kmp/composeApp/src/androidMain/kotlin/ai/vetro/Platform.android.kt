@@ -15,7 +15,8 @@ actual fun currentPlatform(): PlatformKind = PlatformKind.Android
 
 actual fun pickLocalModelFile(): String? = null
 
-actual fun saveTextFile(suggestedName: String, content: String): Boolean = false
+actual fun saveTextFile(suggestedName: String, content: String): Boolean =
+    runCatching { writeDownload(suggestedName, "text/plain") { it.write(content.toByteArray()) } }.isSuccess
 
 actual fun copyToClipboard(text: String) {
     val ctx = AndroidPlatformHolder.appContext?.get() ?: return
@@ -32,4 +33,11 @@ internal actual fun readDeviceConnection() = runCatching {
 
 internal actual fun writeDeviceConnection(connection: DeviceConnection) {
     connectionPreferences().edit().putString("profile", Json.encodeToString(connection)).apply()
+}
+
+internal actual fun startVetroTunnel(configJson: String): Int {
+    val context = AndroidPlatformHolder.appContext?.get()?.applicationContext ?: return -1
+    return if (ai.vetro.net.VetroTunnelNative.available) {
+        runCatching { ai.vetro.net.VetroTunnelNative.start(context, configJson) }.getOrDefault(-1)
+    } else -1
 }

@@ -26,13 +26,13 @@ pub struct LocalModelInspection {
 
 /// Инспектирует локальный файл модели (док. 02, раздел 2):
 /// считывает бинарные метаданные GGUF или safetensors и вычисляет SHA-256.
-pub fn inspect_local_model(path: &Path) -> Result<LocalModelInspection> {
+pub fn inspect_local_model(path: &Path, progress: impl FnMut(u64)) -> Result<LocalModelInspection> {
     if !path.is_file() {
         bail!("Файл модели не найден: {}", path.display());
     }
     let meta = std::fs::metadata(path)?;
     let file_size_bytes = meta.len();
-    let sha256 = compute_sha256(path)?;
+    let sha256 = hash_file(path, progress)?;
 
     let ext = path
         .extension()
@@ -104,15 +104,23 @@ pub fn inspect_local_model(path: &Path) -> Result<LocalModelInspection> {
 }
 
 pub fn compute_sha256(path: &Path) -> Result<String> {
+    hash_file(path, |_| {})
+}
+
+/// `progress` gets the number of bytes read so far.
+fn hash_file(path: &Path, mut progress: impl FnMut(u64)) -> Result<String> {
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 128 * 1024];
+    let mut buf = vec![0u8; 4 * 1024 * 1024];
+    let mut done = 0;
     loop {
         let n = file.read(&mut buf)?;
         if n == 0 {
             break;
         }
         hasher.update(&buf[..n]);
+        done += n as u64;
+        progress(done);
     }
     Ok(hex::encode(hasher.finalize()))
 }
@@ -129,6 +137,11 @@ struct GgufHeader {
     embedding_length: Option<u32>,
     expert_count: Option<u32>,
     expert_used_count: Option<u32>,
+    nextn_layers: Option<u32>,
+    kv_values_per_token: Option<u32>,
+    basename: Option<String>,
+    finetune: Option<String>,
+    base_model: Option<String>,
 }
 
 /// What the launcher needs from the header without hashing the file again.
@@ -138,6 +151,18 @@ pub struct ModelTraits {
     pub block_count: Option<u32>,
     pub expert_count: Option<u32>,
     pub expert_used_count: Option<u32>,
+    /// Multi-token prediction layers kept inside the model's own file.
+    pub nextn_layers: Option<u32>,
+    /// Numbers the attention cache keeps for one token of context, over all layers.
+    pub kv_values_per_token: Option<u32>,
+    pub context_length: Option<u32>,
+    /// `general.name`, `general.basename`, `general.finetune` and the first `general.base_model.*`: what the file says it
+    /// was made from. Fine-tunes keep the architecture of their base model, and these fields often keep its name.
+    pub name: Option<String>,
+    pub basename: Option<String>,
+    pub finetune: Option<String>,
+    pub base_model: Option<String>,
+    pub quantization: Option<String>,
 }
 
 pub fn read_traits(path: &Path) -> Option<ModelTraits> {
@@ -147,6 +172,14 @@ pub fn read_traits(path: &Path) -> Option<ModelTraits> {
         block_count: hdr.block_count,
         expert_count: hdr.expert_count,
         expert_used_count: hdr.expert_used_count,
+        nextn_layers: hdr.nextn_layers,
+        kv_values_per_token: hdr.kv_values_per_token,
+        context_length: hdr.context_length,
+        name: hdr.model_name.clone(),
+        basename: hdr.basename.clone(),
+        finetune: hdr.finetune.clone(),
+        base_model: hdr.base_model.clone(),
+        quantization: hdr.file_type.and_then(gguf_file_type_name).map(str::to_string),
     })
 }
 
@@ -273,10 +306,34 @@ fn parse_gguf_header(path: &Path) -> Result<GgufHeader> {
         .map(|&v| v as u32);
     let expert_count = ints.get(&format!("{prefix}.expert_count")).map(|&v| v as u32);
     let expert_used_count = ints.get(&format!("{prefix}.expert_used_count")).map(|&v| v as u32);
+    let nextn_layers = ints.get(&format!("{prefix}.nextn_predict_layers")).map(|&v| v as u32);
+    let kv_values_per_token = {
+        let int = |key: &str| ints.get(&format!("{prefix}.{key}")).copied().filter(|&v| v > 0);
+        // Compressed attention stores something else entirely, and a per-layer list of heads is not kept here.
+        let plain = int("attention.key_length_mla").is_none();
+        let head = || Some(int("embedding_length")? / int("attention.head_count")?);
+        plain.then(|| {
+            let heads = int("attention.head_count_kv")?;
+            let key = int("attention.key_length").or_else(head)?;
+            let value = int("attention.value_length").or_else(head)?;
+            let layers = int("block_count")?;
+            // Hybrid models keep the cache only in every n-th layer, the others have a state of fixed size.
+            let layers = int("full_attention_interval").map_or(layers, |n| layers.div_ceil(n));
+            u32::try_from(layers * heads * (key + value)).ok()
+        }).flatten()
+    };
+    let basename = strings.get("general.basename").cloned();
+    let finetune = strings.get("general.finetune").cloned();
+    let base_model = strings.get("general.base_model.0.name").cloned();
 
     Ok(GgufHeader {
+        basename,
+        finetune,
+        base_model,
         expert_count,
         expert_used_count,
+        nextn_layers,
+        kv_values_per_token,
         version,
         tensor_count,
         architecture,
@@ -403,7 +460,7 @@ mod tests {
         f.write_all(&4u32.to_le_bytes()).unwrap();
         f.write_all(&8192u32.to_le_bytes()).unwrap();
 
-        let info = inspect_local_model(&path).unwrap();
+        let info = inspect_local_model(&path, |_| {}).unwrap();
         assert_eq!(info.format, "gguf");
         assert_eq!(info.gguf_version, Some(3));
         assert_eq!(info.architecture.as_deref(), Some("llama"));
