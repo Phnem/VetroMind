@@ -325,7 +325,7 @@ async fn health(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         "service": "vetro-hostd",
         "host_id": st.pairing.host_id(),
         "pid": std::process::id(),
-        "version": "0.5-Alpha",
+        "version": crate::updater::APP_VERSION,
         "running_models": running,
     }))
 }

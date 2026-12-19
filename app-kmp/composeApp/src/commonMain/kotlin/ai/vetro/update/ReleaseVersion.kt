@@ -13,7 +13,7 @@ data class ReleaseVersion(
     val raw: String,
 ) : Comparable<ReleaseVersion> {
 
-    val isPrerelease: Boolean get() = stageRank < STAGE_STABLE
+    val isPrerelease: Boolean get() = stageRank < STAGE_STABLE * 100
 
     override fun compareTo(other: ReleaseVersion): Int {
         if (major != other.major) return major.compareTo(other.major)

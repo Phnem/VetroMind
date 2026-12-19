@@ -19,7 +19,10 @@ class LiveUpdateTest {
     fun installed03FindsDownloadsAndVerifies04() = runBlocking {
         val expected = System.getenv("VETRO_LIVE_UPDATE") ?: return@runBlocking
         val installed = "0.3-Alpha"
-        val release = GithubReleaseFetcher().fetchLatest(PlatformKind.Windows, includePrereleases = true)
+        val release = GithubReleaseFetcher().fetchLatest(
+            PlatformKind.Windows,
+            ReleaseVersion.includesPrereleasesByDefault(installed),
+        )
         assertNotNull(release, "GitHub returned no Windows release")
         println("LIVE latest=${release.tag} asset=${release.assetName} size=${release.sizeBytes} sha=${release.sha256}")
         assertTrue(ReleaseVersion.isNewer(release.tag, installed), "${release.tag} must be newer than $installed")

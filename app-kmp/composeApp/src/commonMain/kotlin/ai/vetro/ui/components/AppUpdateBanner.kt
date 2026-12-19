@@ -3,6 +3,8 @@ package ai.vetro.ui.components
 import ai.vetro.AppMeta
 import ai.vetro.ui.glass.GlassSurfaceKind
 import ai.vetro.ui.glass.VetroBackdropState
+import ai.vetro.ui.glass.rememberVetroBackdrop
+import ai.vetro.ui.glass.vetroBackdropSource
 import ai.vetro.ui.glass.vetroFrostedGlass
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.motion.MotionTokens
@@ -197,6 +199,25 @@ fun AppUpdateFloatingBanner(
                 }
             }
         }
+    }
+}
+
+/**
+ * A screen shown before the main one (onboarding, connection, route setup) with the update plate above it.
+ * An old app may be unable to reach its host precisely because it needs the update.
+ */
+@Composable
+fun WithUpdateBanner(content: @Composable () -> Unit) {
+    val backdrop = rememberVetroBackdrop()
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxSize().vetroBackdropSource(backdrop)) { content() }
+        AppUpdateFloatingBanner(
+            backdrop = backdrop,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .windowInsetsPadding(WindowInsets.statusBars)
+                .padding(top = 12.dp, start = 20.dp, end = 20.dp),
+        )
     }
 }
 

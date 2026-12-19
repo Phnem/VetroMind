@@ -71,8 +71,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 5
-        versionName = "0.5-Alpha"
+        versionCode = 6
+        versionName = "0.5.1-Alpha"
     }
 
     compileOptions {
@@ -128,7 +128,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.5.0"
+                msiPackageVersion = "0.5.1"
             }
             linux {
                 packageName = "vetro-mind"
@@ -168,6 +168,10 @@ val stageDesktopHost by tasks.registering(Sync::class) {
 }
 tasks.matching { it.name == "prepareAppResources" }.configureEach {
     dependsOn(stageDesktopHost)
+}
+// The Compose plugin does not track the bundled host, so a new one would leave the old installer in place.
+tasks.matching { it.name in setOf("createDistributable", "packageMsi", "packageDeb", "packageDmg") }.configureEach {
+    inputs.files(stageDesktopHost)
 }
 tasks.withType<Test>().configureEach {
     if (name == "desktopTest") {

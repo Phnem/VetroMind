@@ -3,6 +3,9 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Same as AppMeta.VERSION in the app.
+pub const APP_VERSION: &str = "0.5.1-Alpha";
+
 /// Класс обновляемой сущности в единой системе обновлений Vetro AI (док. 03, раздел 6)
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -114,7 +117,7 @@ pub fn default_update_statuses(
             id: "vetro-mind-app".into(),
             kind: UpdateComponentKind::App,
             display_name: "Vetro Mind (App & Daemon)".into(),
-            current_version: "0.5-Alpha".into(),
+            current_version: APP_VERSION.into(),
             policy: "auto_with_rollback".into(),
             state: UnifiedUpdateState::UpToDate { checked_at_ms: now },
         },

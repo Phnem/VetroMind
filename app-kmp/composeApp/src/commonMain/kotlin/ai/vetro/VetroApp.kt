@@ -86,7 +86,11 @@ internal fun VetroApp(host: LocalHost? = null) {
         mutableStateOf(readDeviceConnection().takeIf { it.validForDevice(host != null) } ?: DeviceConnection())
     }
     LaunchedEffect(Unit) {
-        AppUpdateManager.checkOnStartup()
+        // The app can stay open for days, in the tray or in recents.
+        while (true) {
+            AppUpdateManager.checkAuto()
+            delay(5 * 60_000L)
+        }
     }
     var startNow by remember { mutableStateOf(false) }
     var saveError by remember { mutableStateOf(false) }
@@ -106,7 +110,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                 else -> OnboardingStep.Connect
             }
             VetroTheme(darkTheme = profile.darkTheme) {
-                VetroOnboardingFlow(
+                WithUpdateBanner { VetroOnboardingFlow(
                     initialStep = initialStep,
                     initialLanguage = profile.language.ifEmpty { "ru" },
                     initialDarkTheme = profile.darkTheme,
@@ -126,7 +130,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                         startNow = false
                         select(profile.copy(role = "remote_client", address = address, token = token, tunnel = tunnel, themeChosen = true))
                     },
-                )
+                ) }
             }
         } else {
             key(profile.role, profile.address, profile.tunnel) {
@@ -474,7 +478,7 @@ private fun HostSession(
 
         // Connecting / unreachable recovery screen
         if (settings.deviceRole == "unset") {
-            VetroAtmosphericCanvas {
+            WithUpdateBanner { VetroAtmosphericCanvas {
                 Box(Modifier.fillMaxSize().vetroBackdropSource(backdrop))
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     val shape = RoundedCornerShape(VetroRadii.CardOuter)
@@ -536,12 +540,12 @@ private fun HostSession(
                         }
                     }
                 }
-            }
+            } }
             return@VetroTheme
         }
 
         if (hostConnected && !remoteReady) {
-            RemoteSetupGate(client, strings.langCode == "en") { remoteReady = true }
+            WithUpdateBanner { RemoteSetupGate(client, strings.langCode == "en") { remoteReady = true } }
             return@VetroTheme
         }
 

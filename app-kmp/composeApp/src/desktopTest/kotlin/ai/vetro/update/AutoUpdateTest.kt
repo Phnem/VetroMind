@@ -27,6 +27,38 @@ class AutoUpdateTest {
         assertTrue(ReleaseVersion.isNewer("1.0-Alpha", "0.9-Stable"))
         assertFalse(ReleaseVersion.isNewer("v0.2-Alpha", "0.2-Alpha"))
         assertFalse(ReleaseVersion.isNewer("0.1-Stable", "0.2-Alpha"))
+        assertTrue(ReleaseVersion.isNewer("v0.5.1-Alpha", "0.5-Alpha"))
+        assertTrue(ReleaseVersion.isNewer("v0.5.1-Alpha", "0.4-Alpha"))
+        assertFalse(ReleaseVersion.isNewer("v0.5-Alpha", "0.5.1-Alpha"))
+    }
+
+    @Test
+    fun alphaBuildIsOfferedPrereleasesAndStableIsNot() {
+        listOf("0.4-Alpha", "0.5.1-Alpha", "0.6-Beta", "0.6-Beta.2", "1.0-RC").forEach {
+            assertTrue(ReleaseVersion.includesPrereleasesByDefault(it), it)
+        }
+        assertFalse(ReleaseVersion.includesPrereleasesByDefault("1.0"))
+        assertFalse(ReleaseVersion.includesPrereleasesByDefault("1.0-Stable"))
+
+        val payload = """[{"tag_name":"v0.5-Alpha","prerelease":true,"assets":[
+            {"name":"a.apk","browser_download_url":"https://example.test/a.apk","size":1}]}]"""
+        fun offered(installed: String) = GithubReleaseFetcher().selectBestRelease(
+            payload, PlatformKind.Android, ReleaseVersion.includesPrereleasesByDefault(installed),
+        )?.tag
+        assertEquals("v0.5-Alpha", offered("0.4-Alpha"))
+        assertEquals(null, offered("0.4-Stable"))
+    }
+
+    @Test
+    fun checksAgainWhileTheAppStaysOpen() {
+        val minute = 60_000L
+        val last = 1_000_000_000L
+        assertTrue(AppUpdateManager.checkDue(last, 0L, ok = false))
+        assertFalse(AppUpdateManager.checkDue(last + 59 * minute, last, ok = true))
+        assertTrue(AppUpdateManager.checkDue(last + 60 * minute, last, ok = true))
+        assertFalse(AppUpdateManager.checkDue(last + 4 * minute, last, ok = false))
+        assertTrue(AppUpdateManager.checkDue(last + 5 * minute, last, ok = false))
+        assertTrue(AppUpdateManager.checkDue(last - minute, last, ok = true))
     }
 
     @Test

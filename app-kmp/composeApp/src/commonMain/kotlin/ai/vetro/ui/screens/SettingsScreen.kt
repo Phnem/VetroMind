@@ -36,7 +36,7 @@ import androidx.compose.ui.unit.sp
  * Vetro Fixik–styled Settings screen:
  * Centered 680dp editorial column with grouped Vetro cards, live EN/RU & Dark/Light segmented controls,
  * real scannable QR pairing preview + modal trigger, native modules switchboard, OS Keychain secrets,
- * updates, and Vetro Mind 0.5-Alpha info.
+ * updates, and Vetro Mind info.
  */
 @Composable
 fun SettingsScreen(

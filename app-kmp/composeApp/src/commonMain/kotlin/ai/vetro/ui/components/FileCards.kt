@@ -90,6 +90,11 @@ internal class FileActions(
     val spaceId get() = space
     val notify get() = chat.notify
     var viewing by mutableStateOf<SpaceFile?>(null)
+    /** A project that waits for the user to agree to its commands. */
+    var launch by mutableStateOf<Pair<SpaceFile, VetroHostClient.LaunchPlan>?>(null)
+    /** Digest of the commands the user agreed to; null when a project file is only being read. */
+    var approved: String? = null
+        private set
     var busy by mutableStateOf(false)
         private set
 
@@ -113,18 +118,27 @@ internal class FileActions(
     fun open(file: SpaceFile) {
         val kind = kindOf(file)
         when {
-            kind == FileKind.Site || kind == FileKind.Project ->
-                if (sitePagesSupported) viewing = file
-                else run { client ->
-                    if (kind == FileKind.Project) chat.notify("Запускаю проект")
-                    val site = client.startSite(space, file.path)
-                    if (chat.onPc) browse(site.url) else chat.notify("Страница открывается на самом компьютере: ${site.url}")
-                }
+            kind == FileKind.Project -> run { launch = file to it.launchPlan(space, file.path) }
+            kind == FileKind.Site -> show(file, null)
             chat.onPc -> run { it.openOnHost(space, file.path, "open") }
             kind == FileKind.Image || isText(file) || kind == FileKind.Audio || kind == FileKind.Video && videoSupported -> viewing = file
             else -> openWith(file, choose = false)
         }
     }
+
+    /** The user agreed to the commands on the screen. */
+    fun start(file: SpaceFile, plan: VetroHostClient.LaunchPlan) = show(file, plan.digest)
+
+    private fun show(file: SpaceFile, digest: String?) {
+        if (sitePagesSupported) { approved = digest; viewing = file }
+        else run { client ->
+            if (digest != null) chat.notify("Запускаю проект")
+            val site = client.startSite(space, file.path, digest)
+            if (chat.onPc) browse(site.url) else chat.notify("Страница открывается на самом компьютере: ${site.url}")
+        }
+    }
+
+    fun closeViewer() { viewing = null; approved = null }
 
     fun reveal(file: SpaceFile) = run { it.openOnHost(space, file.path, "reveal") }
 
@@ -157,8 +171,28 @@ internal fun rememberFileActions(space: String): FileActions {
     val scope = rememberCoroutineScope()
     val uri = LocalUriHandler.current
     val actions = remember(space, chat) { FileActions(space, chat, scope) { url -> runCatching { uri.openUri(url) }.onFailure { chat.notify("Браузер не открылся") } } }
-    actions.viewing?.let { FileViewer(it, actions) { actions.viewing = null } }
+    actions.viewing?.let { FileViewer(it, actions, actions::closeViewer) }
+    actions.launch?.let { (file, plan) -> LaunchCard(plan, { actions.launch = null }) { actions.start(file, plan) } }
     return actions
+}
+
+/** The model wrote these commands, so nothing runs until the user has read them. */
+@Composable
+internal fun LaunchCard(plan: VetroHostClient.LaunchPlan, close: () -> Unit, start: () -> Unit) {
+    CollectionSheet("Запустить проект?", close) {
+        val c = LocalVetroColors.current
+        val dismiss = LocalSheetDismiss.current
+        Text("На компьютере выполнятся команды, которые написала модель:", color = c.textSecondary, fontSize = 15.sp)
+        SelectionContainer {
+            Text(plan.commands.joinToString("\n"), color = c.textPrimary, fontSize = 14.sp, lineHeight = 21.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                modifier = Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(18.dp)).padding(16.dp))
+        }
+        Text("Запускайте, только если эти команды вам понятны.", color = c.textSecondary, fontSize = 13.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            VetroPrimaryButton("Запустить", { start(); dismiss() }, Modifier.weight(1f))
+            VetroSecondaryButton("Отмена", dismiss, Modifier.weight(1f), height = 44.dp)
+        }
+    }
 }
 
 /** The same menu as behind the three dots, opened by a link in the text. */
@@ -345,7 +379,8 @@ private fun FileViewer(file: SpaceFile, actions: FileActions, close: () -> Unit)
     val c = LocalVetroColors.current.reading()
     val kind = kindOf(file)
     val client = actions.client
-    val readable = kind !in setOf(FileKind.Site, FileKind.Project, FileKind.Image, FileKind.Audio, FileKind.Video)
+    val page = kind == FileKind.Site || kind == FileKind.Project && actions.approved != null
+    val readable = !page && kind !in setOf(FileKind.Image, FileKind.Audio, FileKind.Video)
     FullScreenDialog(c.canvas, c.isDark, close) { CompositionLocalProvider(LocalVetroColors provides c) {
         val text by produceState<Result<String>?>(null, file) { if (readable && client != null) value = runCatching { client.spaceText(actions.spaceId, file.path) } }
         val ready = text?.getOrNull()
@@ -355,8 +390,8 @@ private fun FileViewer(file: SpaceFile, actions: FileActions, close: () -> Unit)
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 when {
                     client == null -> Text("Нет связи с компьютером", color = c.textSecondary)
-                    kind == FileKind.Site || kind == FileKind.Project -> {
-                        val site by produceState<Result<VetroHostClient.SiteAddress>?>(null, file) { value = runCatching { client.startSite(actions.spaceId, file.path) } }
+                    page -> {
+                        val site by produceState<Result<VetroHostClient.SiteAddress>?>(null, file) { value = runCatching { client.startSite(actions.spaceId, file.path, actions.approved) } }
                         val ready = site?.getOrNull()
                         if (ready != null) SitePage(client, ready.remote, Modifier.fillMaxSize())
                         else Waiting(site?.exceptionOrNull(), if (kind == FileKind.Project) "Запускаю проект" else "Открываю страницу")

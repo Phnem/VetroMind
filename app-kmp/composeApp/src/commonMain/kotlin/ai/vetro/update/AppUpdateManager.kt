@@ -69,7 +69,17 @@ object AppUpdateManager {
     }
     private val downloadMutex = Mutex()
     private var downloadJob: Job? = null
+    private val checkMutex = Mutex()
+
+    @Volatile
     private var lastCheckMs: Long = 0L
+
+    @Volatile
+    private var lastCheckOk = false
+
+    // The download the user stopped: automatic checks must not start it again.
+    @Volatile
+    private var stoppedTag: String? = null
 
     private val _state = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
     val state: StateFlow<AppUpdateState> = _state.asStateFlow()
@@ -82,19 +92,27 @@ object AppUpdateManager {
 
     val installedVersion: String get() = AppMeta.VERSION
 
-    fun checkOnStartup() {
-        val now = System.currentTimeMillis()
-        if (now - lastCheckMs < STARTUP_MIN_INTERVAL_MS && _state.value !is AppUpdateState.Idle) return
+    /** Silent check. Safe to call often: it only reaches GitHub when the last answer is old enough. */
+    fun checkAuto() {
+        if (!checkDue(System.currentTimeMillis(), lastCheckMs, lastCheckOk)) return
         scope.launch {
-            checkInternal(force = false, autoDownload = true)
+            if (!checkMutex.tryLock()) return@launch
+            try {
+                checkInternal(force = false, autoDownload = true)
+            } finally {
+                checkMutex.unlock()
+            }
         }
     }
 
     fun checkNow() {
         scope.launch {
-            checkInternal(force = true, autoDownload = false)
+            checkMutex.withLock { checkInternal(force = true, autoDownload = false) }
         }
     }
+
+    internal fun checkDue(now: Long, last: Long, ok: Boolean): Boolean =
+        last == 0L || now < last || now - last >= if (ok) CHECK_INTERVAL_MS else RETRY_INTERVAL_MS
 
     private suspend fun checkInternal(force: Boolean, autoDownload: Boolean) {
         val cur = _state.value
@@ -109,6 +127,9 @@ object AppUpdateManager {
             )
         }
         lastCheckMs = System.currentTimeMillis()
+        lastCheckOk = result.isSuccess
+        // The user may have started a download or an install while GitHub was answering.
+        if (_state.value != cur && !force) return
         val release = result.getOrElse { err ->
             if (force) {
                 _state.value = AppUpdateState.Failed(null, UpdateFailureKind.CHECK, err.message)
@@ -121,6 +142,13 @@ object AppUpdateManager {
             return
         }
 
+        if ((cur is AppUpdateState.Ready && cur.release.tag == release.tag && cur.file.isFile) ||
+            (cur is AppUpdateState.NeedsPermission && cur.release.tag == release.tag && cur.file.isFile)
+        ) {
+            _state.value = cur
+            return
+        }
+
         // Check if this exact release was already downloaded & verified on disk
         val cached = downloader.downloaded(release.tag)
         if (cached != null && verifyDownloadedPackage(cached) is PackageVerdict.Ok) {
@@ -129,8 +157,8 @@ object AppUpdateManager {
         }
 
         _state.value = AppUpdateState.Available(release)
-        if (autoDownload && isUnmeteredNetwork()) {
-            runDownload(release)
+        if (autoDownload && release.tag != stoppedTag && isUnmeteredNetwork()) {
+            downloadJob = scope.launch { runDownload(release) }
         }
     }
 
@@ -142,10 +170,12 @@ object AppUpdateManager {
             else -> null
         } ?: return
         _dismissedTag.value = null
+        stoppedTag = null
         downloadJob = scope.launch { runDownload(release) }
     }
 
     fun cancelDownload() {
+        stoppedTag = _state.value.activeRelease()?.tag
         downloadJob?.cancel()
         downloadJob = null
     }
@@ -183,6 +213,7 @@ object AppUpdateManager {
         if (cur is AppUpdateState.NeedsPermission && canInstallUpdate()) {
             _state.value = AppUpdateState.Ready(cur.release, cur.file)
         }
+        checkAuto()
     }
 
     private suspend fun runDownload(release: UpdateRelease) {
@@ -235,6 +266,7 @@ object AppUpdateManager {
         }
     }
 
-    private const val STARTUP_MIN_INTERVAL_MS = 5 * 60 * 1000L
+    private const val CHECK_INTERVAL_MS = 60 * 60 * 1000L
+    private const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
     private const val SPEED_WINDOW_MS = 500L
 }

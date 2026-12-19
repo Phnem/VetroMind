@@ -316,11 +316,22 @@ class VetroHostClient(
     @Serializable
     class SiteAddress(val url: String, val remote: String)
 
-    suspend fun startSite(space: String, path: String): SiteAddress =
+    /** What starting a project would run on the computer. [digest] goes back to [startSite] once the user agrees. */
+    @Serializable
+    class LaunchPlan(val commands: List<String>, val digest: String)
+
+    suspend fun launchPlan(space: String, path: String): LaunchPlan =
+        client.get("$baseUrl/api/v1/workspaces/$space/launch?path=" + path.encodeURLParameter()).checked().body()
+
+    @Serializable
+    private data class SiteBody(val path: String, val approved: String? = null)
+
+    suspend fun startSite(space: String, path: String, approved: String? = null): SiteAddress =
         client.post("$baseUrl/api/v1/workspaces/$space/site") {
-            timeout { requestTimeoutMillis = 180_000 }
+            // The first start of a project also installs its packages.
+            timeout { requestTimeoutMillis = 420_000 }
             contentType(ContentType.Application.Json)
-            setBody(OpenBody(path))
+            setBody(SiteBody(path, approved))
         }.checked().body()
 
     @Serializable
