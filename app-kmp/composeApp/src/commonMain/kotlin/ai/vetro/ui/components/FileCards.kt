@@ -187,7 +187,7 @@ internal fun LaunchCard(plan: VetroHostClient.LaunchPlan, close: () -> Unit, sta
             Text(plan.commands.joinToString("\n"), color = c.textPrimary, fontSize = 14.sp, lineHeight = 21.sp, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                 modifier = Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(18.dp)).padding(16.dp))
         }
-        Text("Запускайте, только если эти команды вам понятны.", color = c.textSecondary, fontSize = 13.sp)
+        Text("Они запустят и код из файлов проекта с правами вашей учётной записи. Запускайте, только если доверяете ему.", color = c.textSecondary, fontSize = 13.sp)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             VetroPrimaryButton("Запустить", { start(); dismiss() }, Modifier.weight(1f))
             VetroSecondaryButton("Отмена", dismiss, Modifier.weight(1f), height = 44.dp)

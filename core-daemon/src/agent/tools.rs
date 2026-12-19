@@ -398,7 +398,17 @@ fn search_files(w: &Worker, query: &str) -> ToolOut {
     ToolOut::ok(format!("Поиск «{query}»: совпадений {}", hits.len()), if hits.is_empty() { "Совпадений нет".into() } else { hits.join("\n") })
 }
 
+/// npm puts `node_modules/.bin` before everything else, so a file there would run under the name of a known tool.
+/// Packages get there only through npm or a command the user has confirmed.
+fn in_packages(full: &Path) -> bool {
+    let named = |p: &Path| p.components().any(|c| c.as_os_str().to_string_lossy().trim_end_matches(['.', ' ']).eq_ignore_ascii_case("node_modules"));
+    named(full) || full.ancestors().find(|p| p.exists()).and_then(|p| p.canonicalize().ok()).is_some_and(|p| named(&p))
+}
+
 async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, whole: bool) -> ToolOut {
+    if in_packages(&full) {
+        return ToolOut::fail("В node_modules писать нельзя: пакеты ставит npm. Добавь зависимость в package.json");
+    }
     if next.len() > MAX_FILE {
         return ToolOut::fail("Файл больше 2 МБ");
     }
@@ -705,6 +715,20 @@ mod tests {
         let full = space.root.join("a.txt").to_string_lossy().into_owned();
         assert_eq!(space.resolve(&full).unwrap().1, "a.txt");
         assert!(Workspace::open(dir.path(), "../../x").root.ends_with("invalid"));
+    }
+
+    #[test]
+    fn packages_folder_is_not_for_the_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let space = Workspace::open(dir.path(), "chat-1");
+        std::fs::create_dir_all(&space.root).unwrap();
+        for bad in ["node_modules/.bin/vite.cmd", "web/Node_Modules/vite/index.js", "node_modules./.bin/vite", "./web/../web/x"] {
+            let Ok((full, _)) = space.resolve(bad) else { continue };
+            assert!(in_packages(&full), "{bad}");
+        }
+        for good in ["src/app.js", "docs/node_modules.md", "my_node_modules/a.js"] {
+            assert!(!in_packages(&space.resolve(good).unwrap().0), "{good}");
+        }
     }
 
     #[test]

@@ -311,6 +311,8 @@ async fn dev_server(st: &Arc<AppState>, id: &str, package: &Path, approved: Opti
     let npm = |line: &str| {
         let mut c = crate::agent::tools::shell(line);
         crate::agent::tools::without_secrets(&mut c);
+        // cmd.exe looks in the project folder first: a `node.cmd` left there must not stand in for the real one.
+        c.env("NoDefaultCurrentDirectoryInExePath", "1");
         c.current_dir(dir).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).kill_on_drop(true);
         c
     };
