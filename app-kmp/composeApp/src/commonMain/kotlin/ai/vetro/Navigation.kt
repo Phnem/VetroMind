@@ -64,14 +64,31 @@ internal val PhoneSections = listOf(
  * its neighbour, which sinks back (scale, parallax, dim) instead of travelling along with the finger.
  */
 @Composable
-internal fun SectionPager(active: NavSection, onActive: (NavSection) -> Unit, content: @Composable (NavSection) -> Unit) {
-    val pager = androidx.compose.foundation.pager.rememberPagerState(PhoneSections.indexOf(active)) { PhoneSections.size }
-    LaunchedEffect(active) {
-        val target = PhoneSections.indexOf(active)
+internal fun SectionPager(
+    active: NavSection,
+    onActive: (NavSection) -> Unit,
+    historyVisible: Boolean,
+    onHistory: (Boolean) -> Unit,
+    history: @Composable () -> Unit,
+    content: @Composable (NavSection) -> Unit,
+) {
+    // One pager owns the entire swipe. History is a destination next to Chat, without a dock item.
+    val target = when (active) {
+        NavSection.Chat -> if (historyVisible) 1 else 0
+        else -> PhoneSections.indexOf(active) + 1
+    }
+    val pager = androidx.compose.foundation.pager.rememberPagerState(target) { PhoneSections.size + 1 }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    PageBack(active == NavSection.Chat && historyVisible) { onHistory(false) }
+    LaunchedEffect(target) {
         if (pager.targetPage != target) pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
     }
     LaunchedEffect(pager) {
-        snapshotFlow { pager.settledPage }.collect { onActive(PhoneSections[it]) }
+        snapshotFlow { pager.settledPage }.collect { page ->
+            if (page == 1) focus.clearFocus()
+            onHistory(page == 1)
+            onActive(PhoneSections[(page - 1).coerceAtLeast(0)])
+        }
     }
     androidx.compose.foundation.pager.HorizontalPager(
         state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
@@ -84,14 +101,17 @@ internal fun SectionPager(active: NavSection, onActive: (NavSection) -> Unit, co
                     val depth = (-offset).coerceIn(0f, 1f)
                     val scale = 1f - .06f * depth
                     scaleX = scale; scaleY = scale
-                    translationX = size.width * depth * .75f
+                    // A fully covered page must no longer intercept touches in transparent areas.
+                    translationX = if (depth < 1f) size.width * depth * .75f else 0f
                 }
             }
             .drawWithContent {
                 drawContent()
                 val offset = (index - pager.currentPage) - pager.currentPageOffsetFraction
                 if (offset < 0f) drawRect(Color.Black, alpha = .28f * (-offset).coerceIn(0f, 1f))
-            }) { content(PhoneSections[index]) }
+            }) {
+            if (index == 1) history() else content(PhoneSections[(index - 1).coerceAtLeast(0)])
+        }
     }
 }
 

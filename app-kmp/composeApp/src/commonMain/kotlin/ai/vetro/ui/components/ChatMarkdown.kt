@@ -1,6 +1,7 @@
 package ai.vetro.ui.components
 
 import ai.vetro.model.FilesBlock
+import ai.vetro.model.GenBlock
 import ai.vetro.model.SpaceFile
 import ai.vetro.model.StepsSummary
 import ai.vetro.ui.theme.LocalVetroColors
@@ -46,6 +47,8 @@ sealed interface RenderedBlock {
     data class Pending(val label: String) : RenderedBlock
     data class Error(val message: String) : RenderedBlock
     data class Suggest(val options: List<String>) : RenderedBlock
+    /** A photo or a video the assistant made. */
+    data class GenMedia(val gen: GenBlock) : RenderedBlock
 }
 
 internal data class ListBlock(val items: List<ListItem>) : RenderedBlock
@@ -206,6 +209,7 @@ private fun fenced(info: String, body: String, closed: Boolean): RenderedBlock? 
             .takeIf { it.isNotEmpty() }?.let { RenderedBlock.Suggest(it) }
         "vetro-steps" -> read { StepsBlock(blockJson.decodeFromString<StepsSummary>(body)) }
         "vetro-files" -> read { blockJson.decodeFromString<FilesBlock>(body) }?.let { FilesListBlock(it.chat, it.files) }
+        "vetro-gen" -> read { blockJson.decodeFromString<GenBlock>(body) }?.takeIf { it.path.isNotBlank() }?.let { RenderedBlock.GenMedia(it) }
         "vetro-error" -> read { RenderedBlock.Error(blockJson.parseToJsonElement(body).jsonObject["message"]!!.jsonPrimitive.content) }
         "a2ui", "vetro-a2ui" -> RenderedBlock.A2UiSurface(body)
         "vetro-file" -> read {
@@ -316,7 +320,7 @@ private fun Block(block: RenderedBlock, streaming: Boolean) {
     val colors = LocalVetroColors.current
     val message = LocalMessage.current
     when (block) {
-        is RenderedBlock.Heading -> InlineText(block.text, Modifier.padding(top = 2.dp),
+        is RenderedBlock.Heading -> InlineText(block.text, Modifier.quoteHeading(block.text).padding(top = 2.dp),
             size = when (block.level) { 1 -> 21f; 2 -> 18f; else -> 16f }, weight = FontWeight.SemiBold)
         is RenderedBlock.Paragraph -> InlineText(block.text)
         is RenderedBlock.Quote -> Box(Modifier.drawBehind { drawRect(colors.textQuaternary, size = Size(2.dp.toPx(), size.height)) }.padding(start = 14.dp)) {
@@ -333,6 +337,7 @@ private fun Block(block: RenderedBlock, streaming: Boolean) {
         is RenderedBlock.Error -> ErrorCard(block.message, retry = message.last && !streaming)
         is RenderedBlock.Suggest -> if (message.last && !streaming) SuggestChips(block.options)
         is RenderedBlock.CodeBlock -> VetroCodeBlockCard(block.infoLang, block.code, block.closed)
+        is RenderedBlock.GenMedia -> GenMediaCard(block.gen.shot())
         is RenderedBlock.FileArtifact -> VetroFileArtifactCard(block)
         is RenderedBlock.A2UiSurface -> VetroA2UiSurfaceCard(block.rawJson)
     }

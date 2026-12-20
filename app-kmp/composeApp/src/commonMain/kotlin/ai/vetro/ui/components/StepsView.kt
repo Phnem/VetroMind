@@ -49,7 +49,7 @@ private fun iconOf(kind: String): ImageVector = when (kind) {
     "command" -> Icons.Outlined.Terminal
     "web" -> Icons.Outlined.Public
     "ask" -> Icons.Outlined.Quiz
-    "compact" -> Icons.Outlined.Compress
+    "compact", "forget" -> Icons.Outlined.Compress
     "engine" -> MindIcons.System
     else -> MindIcons.Check
 }

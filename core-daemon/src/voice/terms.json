@@ -1,0 +1,15 @@
+{
+  "vetro": ["Vetro Mind", "Rust", "Kotlin", "Cloudflare Workers", "D1", "R2", "GGUF", "VRAM", "API", "Whisper", "llama.cpp", "MCP", "Vetro Collection", "Hugging Face", "OpenRouter", "Claude Code", "Qwen", "CUDA", "Vulkan", "Silero VAD", "Vetro Studio", "ComfyUI", "OpenAI", "ChatGPT", "Codex"],
+  "web-dev": ["React", "Vue", "Angular", "TypeScript", "JavaScript", "Next.js", "Nuxt", "Svelte", "GraphQL", "REST", "WebSocket", "Webpack", "Vite", "Tailwind", "Sass", "Node.js", "Deno", "Bun", "Express", "Remix", "Astro", "SvelteKit", "Vercel", "Netlify", "Supabase"],
+  "dotnet": [".NET", "C#", "Blazor", "MAUI", "WPF", "ASP.NET", "Entity Framework", "EF Core", "NuGet", "Roslyn", "LINQ", "SignalR", "Minimal API", "gRPC", "Kestrel", "MediatR", "Dapper", "xUnit", "Moq", "CommunityToolkit", "Avalonia", "Orleans"],
+  "devops": ["Kubernetes", "Docker", "Terraform", "Ansible", "Jenkins", "GitHub Actions", "GitLab CI", "Prometheus", "Grafana", "Helm", "Istio", "ArgoCD", "Pulumi", "Vault", "Consul"],
+  "data-ai": ["TensorFlow", "PyTorch", "LangChain", "Hugging Face", "Embeddings", "Transformer", "GPT", "BERT", "Ollama", "MLflow", "Jupyter", "Pandas", "NumPy", "Scikit-learn", "RAG"],
+  "design": ["Figma", "Sketch", "Tailwind", "WCAG", "Wireframe", "Lottie", "Storybook", "Framer", "Radix", "Shadcn", "Material Design", "Accessibility", "Responsive", "Breakpoint", "Viewport"],
+  "gamedev": ["Unity", "Unreal", "Godot", "OpenGL", "Vulkan", "DirectX", "Shader", "Raytracing", "PhysX", "Blender", "Maya", "Sprite", "Tilemap", "NavMesh", "GameLoop"],
+  "mobile": ["Flutter", "React Native", "Kotlin", "Swift", "SwiftUI", "Jetpack Compose", "Expo", "Capacitor", "Xamarin", "CoreData", "Room", "Firebase", "TestFlight", "CocoaPods"],
+  "security": ["OWASP", "CVE", "Pentest", "Firewall", "Zero Trust", "OAuth", "JWT", "SAML", "XSS", "CSRF", "SQL Injection", "SIEM", "SOC", "Ransomware", "Phishing"],
+  "databases": ["PostgreSQL", "MongoDB", "Redis", "Elasticsearch", "Cassandra", "DynamoDB", "SQLite", "MySQL", "MariaDB", "CockroachDB", "InfluxDB", "Neo4j", "Supabase", "PlanetScale", "Prisma", "Drizzle"],
+  "medical": ["ECG", "MRI", "CT", "ICD-10", "PCR", "HbA1c", "ЭКГ", "МРТ", "КТ", "УЗИ", "ПЦР", "МКБ-10", "DICOM", "ЭЭГ"],
+  "finance": ["EBITDA", "ETF", "IPO", "P&L", "cash flow", "FinTech", "NASDAQ", "S&P 500", "SWIFT", "МСФО", "НДС", "НДФЛ", "ИИС", "ОФЗ", "ВВП"],
+  "music": ["DAW", "MIDI", "Equalizer", "Compressor", "VST", "Synthesizer", "Reverb", "Delay", "Sidechain", "Mastering", "Mixing", "Limiter", "Chorus", "Phaser", "Arpeggiator"]
+}

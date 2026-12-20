@@ -1,7 +1,8 @@
 pub mod install;
+pub mod diffusion;
 pub mod llamacpp;
 pub mod localai;
-mod guard;
+pub(crate) mod guard;
 pub mod polystrata;
 #[cfg(test)]
 mod tests;

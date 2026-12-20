@@ -17,6 +17,12 @@ internal expect fun shareFile(file: File, mime: String): String?
 
 internal expect val shareTitle: String
 
+/** The first frame of a video, or null where the device cannot read one. */
+internal expect suspend fun videoPoster(file: File): ImageBitmap?
+
+/** Puts the picture itself, not its address, on the clipboard. False when the system refused. */
+internal expect fun copyPicture(file: File, mime: String): Boolean
+
 /** A page over the whole screen, system bars included. [canvas] is the colour of the page, [dark] tells the tone of the system icons. */
 @Composable
 internal expect fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit)

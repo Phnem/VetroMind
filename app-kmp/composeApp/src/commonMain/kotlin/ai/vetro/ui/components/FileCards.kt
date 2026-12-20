@@ -316,10 +316,10 @@ private val pictures = object : LinkedHashMap<String, ImageBitmap>(16, .75f, tru
     override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ImageBitmap>) = size > 12
 }
 
-private class Loaded(val picture: ImageBitmap?, val failed: Boolean)
+internal class Loaded(val picture: ImageBitmap?, val failed: Boolean)
 
 @Composable
-private fun rememberPicture(key: String, load: suspend (VetroHostClient) -> ByteArray): Loaded {
+internal fun rememberPicture(key: String, load: suspend (VetroHostClient) -> ByteArray): Loaded {
     val client = LocalChatActions.current.client
     return produceState(Loaded(pictures[key], false), key, client) {
         if (value.picture != null) return@produceState

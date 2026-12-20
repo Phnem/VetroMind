@@ -103,6 +103,8 @@ data class AppSettings(
     @SerialName("module_voice_enabled") val moduleVoiceEnabled: Boolean = false,
     @SerialName("engine_variant") val engineVariant: String = "auto",
     @SerialName("auto_compact_enabled") val autoCompactEnabled: Boolean = true,
+    @SerialName("agent_forget_enabled") val agentForgetEnabled: Boolean = true,
+    @SerialName("agent_forget_excluded_models") val agentForgetExcludedModels: List<String> = emptyList(),
     @SerialName("auto_compact_percent") val autoCompactPercent: Int = 80,
 )
 
@@ -718,6 +720,29 @@ data class McpCallResult(
     @SerialName("is_error") val isError: Boolean = false,
     val content: JsonElement? = null,
     @SerialName("duration_ms") val durationMs: Long = 0,
+)
+
+@Serializable
+data class NativeToolStatus(
+    val id: String,
+    val name: String,
+    val version: String,
+    val license: String = "",
+    val description: String = "",
+    @SerialName("size_hint") val sizeHint: String = "",
+    val supported: Boolean = true,
+    val installed: Boolean = false,
+    val source: String = "none",
+    @SerialName("binary_path") val binaryPath: String? = null,
+)
+
+@Serializable
+data class SkillSummary(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val source: String = "builtin_role",
+    val path: String? = null,
 )
 
 @Serializable

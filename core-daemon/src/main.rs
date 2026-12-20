@@ -9,6 +9,7 @@ mod cloudflare;
 mod config;
 mod db;
 mod downloader;
+mod generation;
 mod gguf;
 mod graft_mod;
 mod hardware;
@@ -19,12 +20,15 @@ mod launch;
 mod mcp;
 mod media;
 mod pairing;
+mod providers;
 mod pipelines;
 mod rag;
 mod remote;
 mod scheduler;
 mod secrets;
 mod sites;
+mod skills;
+mod tool_binaries;
 mod updater;
 mod voice;
 mod webfetch;
@@ -109,6 +113,7 @@ async fn main() -> Result<()> {
     let state = Arc::new(AppState {
         cloud: Cloud::new(bind_host.parse::<std::net::IpAddr>()?.is_loopback() && !settings.lan_remote_enabled)?,
         backends: BackendManager::new(http.clone(), paths.engines_dir.clone()),
+        mcp: crate::mcp::McpPool::new(paths.data_dir.join("tools")),
         paths,
         bind_port,
         primary_is_wildcard,
@@ -123,6 +128,8 @@ async fn main() -> Result<()> {
         remote: Default::default(),
         agent: Default::default(),
         sites: Default::default(),
+        gateway: Default::default(),
+        voice: Default::default(),
         engine_install: Default::default(),
     });
 
@@ -155,6 +162,7 @@ async fn main() -> Result<()> {
                     .events_tx
                     .send(HostEvent::HardwareTick { snapshot: snap });
                 if let Ok(settings) = bg_state.db.load_settings() {
+                    bg_state.voice.sweep(pressure, settings.module_voice_enabled);
                     bg_state
                         .backends
                         .scheduler
@@ -165,6 +173,7 @@ async fn main() -> Result<()> {
                             .backends
                             .unload_idle_models(settings.auto_unload_minutes)
                             .await;
+                        bg_state.mcp.evict_idle().await;
                     }
                 }
             }
@@ -211,6 +220,7 @@ async fn main() -> Result<()> {
             if let Err(e) = state.cloud.tick(&state, true).await {
                 tracing::warn!("Cloud cleanup: {e}");
             }
+            state.mcp.shutdown_all().await;
             state.sites.stop_all().await;
             state.backends.stop_all().await;
         })

@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const MAX_FILE: usize = 2 * 1024 * 1024;
@@ -187,11 +187,11 @@ impl ToolOut {
         Self { detail: super::context::clip(&text, 400), text: format!("Ошибка: {text}"), status: "fail", ..Default::default() }
     }
 
-    fn ok(title: String, text: String) -> Self {
+    pub(super) fn ok(title: String, text: String) -> Self {
         Self { text, status: "ok", title: Some(title), ..Default::default() }
     }
 
-    fn refused(title: String, answer: &Value) -> Self {
+    pub(super) fn refused(title: String, answer: &Value) -> Self {
         let comment = answer["comment"].as_str().map(str::trim).filter(|c| !c.is_empty());
         Self {
             text: format!("Пользователь отклонил это действие.{} Не повторяй его: выбери другой путь или заверши работу.", comment.map(|c| format!(" Комментарий: {c}.")).unwrap_or_default()),
@@ -208,7 +208,7 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
         "parameters": { "type": "object", "properties": properties, "required": required } } })
 }
 
-pub fn definitions(st: &AppState, agent: bool) -> Vec<Value> {
+pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
     if !agent {
         return vec![];
     }
@@ -230,10 +230,85 @@ pub fn definitions(st: &AppState, agent: bool) -> Vec<Value> {
                 "min": { "type": "number" }, "max": { "type": "number" }, "step": { "type": "number" }, "unit": { "type": "string" }
             }, "required": ["question", "type"] } }
         }), &["title", "questions"]),
+        tool("load_skill", "Загрузить полные инструкции роли специалиста или скилла SKILL.md по его id.", json!({
+            "id": { "type": "string", "description": "Идентификатор роли или скилла из списка в системном промпте" }
+        }), &["id"]),
     ];
-    if st.db.load_settings().is_ok_and(|s| s.module_web_search_enabled) {
+    let settings = st.db.load_settings().unwrap_or_default();
+    if external || settings.module_web_search_enabled {
+        out.push(tool("find_skills", "Поиск на skills.sh по публичным ключевым словам. Не передавай в запросе личные данные, файлы и ключи.", json!({"query":{"type":"string"}}), &["query"]));
+        out.push(tool("install_skill", "Скачать SKILL.md из результата find_skills в проект после подтверждения пользователем.",json!({"id":{"type":"string"}}), &["id"]));
+    }
+    if settings.module_web_search_enabled {
         out.push(tool("web_search", "Найти страницы в интернете.", json!({ "query": { "type": "string" } }), &["query"]));
         out.push(tool("web_fetch", "Прочитать страницу по адресу.", json!({ "url": { "type": "string" } }), &["url"]));
+    }
+    let makes = crate::generation::available(st);
+    if !makes.is_empty() {
+        out.push(tool(
+            "generate_media",
+            "Создать фото или видео локальной моделью. В чате сразу появится карточка с прогрессом, а готовый файл покажется на её месте: не вставляй ссылку и не описывай результат подробно. Описание пиши по-английски: объект, действие, свет, стиль, камера. Генерация идёт минуты, вызывай её один раз на каждую картинку.",
+            json!({
+                "kind": { "type": "string", "enum": makes, "description": "image — фото, video — видео" },
+                "prompt": { "type": "string", "description": "Подробное описание результата" },
+                "negative": { "type": "string", "description": "Чего не должно быть. Необязательно" },
+                "aspect": { "type": "string", "description": "Соотношение сторон: 1:1, 16:9, 9:16, 3:4. По умолчанию 1:1 для фото и 16:9 для видео" },
+                "seconds": { "type": "number", "description": "Длина видео в секундах" },
+                "seed": { "type": "integer", "description": "Число для повторяемости: тот же seed и описание дают ту же картинку" },
+                "model": { "type": "string", "description": "Название или id модели. Не указывай, если пользователь не просил конкретную" }
+            }),
+            &["kind", "prompt"],
+        ));
+    }
+    let tools_dir = st.paths.data_dir.join("tools");
+    if crate::tool_binaries::resolve_managed_or_path("agent-browser", Some(&tools_dir)).is_some() {
+        out.push(tool(
+            "browser",
+            "Быстрый браузер (agent-browser) с Accessibility-ссылками @e1. Используй: open -> snapshot -> click/fill/read -> close.",
+            json!({
+                "action": { "type": "string", "enum": ["open", "snapshot", "read", "click", "fill", "type", "press", "get_title", "get_url", "screenshot", "close"] },
+                "url": { "type": "string", "description": "URL (http/https) для open" },
+                "target": { "type": "string", "description": "Ссылка @e1 или селектор для click/fill/type" },
+                "text": { "type": "string", "description": "Текст для fill/type или клавиша для press (например Enter)" },
+                "path": { "type": "string", "description": "Относительный путь PNG в рабочей папке для screenshot" }
+            }),
+            &["action"],
+        ));
+    }
+    if settings.module_mcp_enabled {
+        let has_enabled = st
+            .db
+            .with_conn(crate::mcp::list_servers)
+            .unwrap_or_default()
+            .iter()
+            .any(|s| s.enabled);
+        if has_enabled {
+            out.push(tool(
+                "mcp_list",
+                "Показать компактный индекс инструментов включённых MCP-серверов (без тяжёлых JSON-схем).",
+                json!({ "server_id": { "type": "string", "description": "Необязательно: фильтр по id сервера" } }),
+                &[],
+            ));
+            out.push(tool(
+                "mcp_inspect",
+                "Получить полную JSON-схему и описание одного конкретного MCP-инструмента перед вызовом.",
+                json!({
+                    "server_id": { "type": "string" },
+                    "tool_name": { "type": "string" }
+                }),
+                &["server_id", "tool_name"],
+            ));
+            out.push(tool(
+                "mcp_call",
+                "Вызвать инструмент MCP-сервера. Опасные операции автоматически запросят подтверждение в карточке.",
+                json!({
+                    "server_id": { "type": "string" },
+                    "tool_name": { "type": "string" },
+                    "arguments": { "type": "object", "description": "Аргументы инструмента по схеме из mcp_inspect" }
+                }),
+                &["server_id", "tool_name"],
+            ));
+        }
     }
     out
 }
@@ -248,7 +323,12 @@ pub fn kind_of(name: &str) -> &'static str {
         "delete_file" => "delete",
         "run_command" => "command",
         "ask_user" => "ask",
-        "web_search" | "web_fetch" => "web",
+        "forget" => "forget",
+        "web_search" | "web_fetch" | "browser" => "web",
+        "find_skills" => "web",
+        "install_skill" => "tool",
+        "load_skill" => "read",
+        "mcp_list" | "mcp_inspect" | "mcp_call" => "tool",
         _ => "tool",
     }
 }
@@ -291,8 +371,18 @@ pub fn live_title(name: &str, args: &str) -> String {
         "search_files" => format!("Ищу «{}»", partial_str(args, "query").unwrap_or_default()),
         "run_command" => format!("Команда: {}", partial_str(args, "command").unwrap_or_default()),
         "ask_user" => "Готовлю вопросы".into(),
+        "forget" => "Освобождаю контекст".into(),
         "web_search" => format!("Ищу в сети «{}»", partial_str(args, "query").unwrap_or_default()),
         "web_fetch" => format!("Открываю {}", partial_str(args, "url").unwrap_or_default()),
+        "find_skills" => "Ищу навыки на skills.sh".into(),
+        "install_skill" => "Установка навыка".into(),
+        "load_skill" => format!("Загружаю скилл {}", partial_str(args, "id").unwrap_or_default()),
+        "generate_media" if partial_str(args, "kind").as_deref() == Some("video") => "Создаю видео".into(),
+        "generate_media" => "Создаю изображение".into(),
+        "browser" => format!("Браузер: {}", partial_str(args, "action").unwrap_or_default()),
+        "mcp_list" => "Индекс инструментов MCP".into(),
+        "mcp_inspect" => format!("Схема MCP {}", partial_str(args, "tool_name").unwrap_or_default()),
+        "mcp_call" => format!("MCP: {}", partial_str(args, "tool_name").unwrap_or_default()),
         other => other.to_string(),
     }
 }
@@ -356,7 +446,84 @@ pub async fn execute(w: &Worker, step: u32, name: &str, raw_args: &str) -> ToolO
         "run_command" => run_command(w, step, &args).await,
         "ask_user" => ask_user(w, step, &args).await,
         "web_search" | "web_fetch" => web(w, name, &args).await,
+        "find_skills" | "install_skill" => super::catalog::execute(w, name, &args).await,
+        "load_skill" => load_skill_tool(w, &args),
+        "generate_media" => generate_media(w, step, &args).await,
+        "browser" => browser_tool(w, step, &args).await,
+        "mcp_list" => mcp_list_tool(w, &args).await,
+        "mcp_inspect" => mcp_inspect_tool(w, &args).await,
+        "mcp_call" => mcp_call_tool(w, step, &args).await,
         other => ToolOut::fail(format!("Инструмента {other} нет")),
+    }
+}
+
+/// Stops the engine when the run is dropped (cancelled) while a picture is being made.
+struct StopOnDrop(Arc<crate::generation::Job>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        if self.0.snapshot().status == "run" {
+            self.0.cancel();
+        }
+    }
+}
+
+/// Makes a picture or a video and mirrors every stage of the work into the run, so each device that watches the
+/// chat draws the same placeholder card with the same progress.
+async fn generate_media(w: &Worker, step: u32, args: &Value) -> ToolOut {
+    let text = |key: &str| args[key].as_str().map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
+    let req = crate::generation::Request {
+        chat_id: w.chat.id.clone(),
+        kind: text("kind").unwrap_or_default(),
+        prompt: text("prompt").unwrap_or_default(),
+        negative: text("negative").unwrap_or_default(),
+        model: text("model"),
+        aspect: text("aspect"),
+        seconds: args["seconds"].as_f64().map(|v| v as f32),
+        steps: args["steps"].as_u64().map(|v| v as u32),
+        seed: args["seed"].as_u64(),
+    };
+    let video = req.kind == "video";
+    let job = match crate::generation::start(&w.st, req).await {
+        Ok(job) => job,
+        Err(e) => return ToolOut::fail(format!("{e:#}")),
+    };
+    let _stop = StopOnDrop(job.clone());
+    let first = job.snapshot();
+    let id = first.id.clone();
+    w.run.update(step, |s| s.title = if video { "Создаю видео".into() } else { "Создаю изображение".into() });
+    w.run.change(|r| r.gens.push(first));
+    let mut rx = job.watch();
+    let last = loop {
+        let now = rx.borrow_and_update().clone();
+        w.run.change(|r| {
+            if let Some(g) = r.gens.iter_mut().find(|g| g.id == id) {
+                *g = now.clone();
+            }
+        });
+        if now.status != "run" || rx.changed().await.is_err() {
+            break job.snapshot();
+        }
+    };
+    if !job.unloaded.lock().unwrap().is_empty() && !w.req.model.starts_with("api:") {
+        let back = w.run.step("engine", "Возвращаю модель в память");
+        crate::generation::restore(&w.st, &job, &w.req.model).await;
+        w.run.update(back, |s| s.status = "ok".into());
+    }
+    match last.status.as_str() {
+        "done" => {
+            let what = if video { "Видео" } else { "Изображение" };
+            let size = format!("{}×{}", last.width, last.height);
+            ToolOut::ok(
+                format!("{what} готово · {size}"),
+                format!(
+                    "{what} создано моделью {} за {} с: {}, seed {}. Пользователь уже видит результат в чате, ссылку не вставляй и картинку подробно не описывай: скажи одной-двумя фразами, что получилось, и предложи, что можно изменить. Чтобы изменить результат, вызови generate_media ещё раз с тем же seed и поправленным описанием.",
+                    last.model, last.ms / 1000, size, last.seed
+                ),
+            )
+        }
+        "cancelled" => ToolOut::fail("Генерацию остановили. Не запускай её заново без просьбы пользователя."),
+        _ => ToolOut::fail(last.error.unwrap_or_else(|| "Генерация не удалась".into())),
     }
 }
 
@@ -418,12 +585,15 @@ async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, 
         return ToolOut::ok(format!("{rel} без изменений"), "Содержимое уже такое".into());
     }
     let (plus, minus) = diff_stat(&diff);
+    let sec_warnings = super::guards::scan_written_code(&rel, &next);
+    let sec_note = super::guards::format_security_warnings(&sec_warnings);
+    let diff = super::guards::redact(&diff);
     // A file that existed before this run belongs to the user: show the change first.
-    if old.is_some() && w.before.contains_key(&rel) && !w.space.trusted.lock().unwrap().contains(&rel) {
+    if !sec_warnings.is_empty() || old.is_some() && w.before.contains_key(&rel) && !w.space.trusted.lock().unwrap().contains(&rel) {
         w.run.update(step, |s| s.title = format!("Правка {rel} ждёт подтверждения"));
         let answer = w.run.ask(json!({
             "type": "approval", "kind": "edit", "title": format!("Изменить {rel}?"),
-            "detail": format!("+{plus} −{minus}"), "path": rel, "diff": diff, "always": "Принимать правки этого файла до конца задачи",
+            "detail": format!("+{plus} −{minus}{sec_note}"), "path": rel, "diff": diff, "always": sec_warnings.is_empty().then_some("Принимать правки этого файла до конца задачи"),
         })).await;
         if answer["decision"] != "approve" {
             return ToolOut { diff: Some(diff), path: Some(rel.clone()), ..ToolOut::refused(format!("Правка {rel} отклонена"), &answer) };
@@ -437,10 +607,15 @@ async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, 
         return ToolOut::fail(format!("Не удалось записать {rel}: {e}"));
     }
     let title = if old.is_none() { format!("Создан {rel} · {}", size_text(next.len())) } else { format!("Изменён {rel} · +{plus} −{minus}") };
+    let msg = format!(
+        "Файл {rel} {}, {} байт{sec_note}",
+        if whole { "записан" } else { "изменён" },
+        next.len()
+    );
     ToolOut {
         path: Some(rel.clone()),
         diff: old.is_some().then_some(diff),
-        ..ToolOut::ok(title, format!("Файл {rel} {}, {} байт", if whole { "записан" } else { "изменён" }, next.len()))
+        ..ToolOut::ok(title, msg)
     }
 }
 
@@ -522,12 +697,32 @@ async fn run_command(w: &Worker, step: u32, args: &Value) -> ToolOut {
         text.push_str(&format!("\n[stderr]\n{}", err.trim_end()));
     }
     let code = out.status.code().unwrap_or(-1);
-    let shown = super::context::clip(text.trim(), 3000);
+    let text = super::guards::redact(&text);
+    let comp = super::guards::compress_command_output(text.trim(), 6000);
+    let mut model_body = if comp.text.trim().is_empty() {
+        "(вывода нет)".to_string()
+    } else {
+        comp.text.clone()
+    };
+    if comp.compressed {
+        let log_rel = format!(".vetro-logs/cmd-{}-{step}.log", uuid::Uuid::new_v4());
+        if let Ok((log_path,_)) = w.space.resolve(&log_rel) {
+        if log_path.parent().map_or(Ok(()), std::fs::create_dir_all).is_ok()
+            && std::fs::write(&log_path, text.as_bytes()).is_ok()
+        {
+            model_body.push_str(&format!(
+                "\n[Вывод сжат: {} -> {} симв.; полный лог сохранён в {}]",
+                comp.raw_chars, comp.out_chars, log_rel
+            ));
+        }
+        }
+    }
+    let shown = super::context::clip(comp.text.trim(), 3000);
     ToolOut {
         status: if out.status.success() { "ok" } else { "fail" },
         title: Some(format!("{}: {short}", if out.status.success() { "Выполнено" } else { "Ошибка" })),
         detail: if shown.is_empty() { format!("Код {code}, вывода нет") } else { shown },
-        text: format!("Код завершения: {code}\n{}", if text.trim().is_empty() { "(вывода нет)" } else { text.trim() }),
+        text: format!("Код завершения: {code}\n{model_body}"),
         ..Default::default()
     }
 }
@@ -630,6 +825,371 @@ async fn web(w: &Worker, name: &str, args: &Value) -> ToolOut {
             ToolOut::ok(format!("Поиск в сети «{query}»: {}", r.results.len()), text)
         }
         Err(e) => ToolOut::fail(e.to_string()),
+    }
+}
+
+fn load_skill_tool(w: &Worker, args: &Value) -> ToolOut {
+    let id = args["id"].as_str().unwrap_or_default().trim();
+    if id.is_empty() {
+        return ToolOut::fail("Укажи id роли или скилла");
+    }
+    match crate::skills::load_skill(id, Some(&w.space.root), Some(&w.st.paths.data_dir)) {
+        Some(doc) => ToolOut {
+            detail: format!("{} ({})", doc.summary.name, doc.summary.source),
+            ..ToolOut::ok(
+                format!("Загружен скилл «{}»", doc.summary.name),
+                format!("# {} ({})\n\n{}", doc.summary.name, doc.summary.id, doc.content),
+            )
+        },
+        None => ToolOut::fail(format!("Скилл или роль «{id}» не найдены")),
+    }
+}
+
+async fn mcp_list_tool(w: &Worker, args: &Value) -> ToolOut {
+    let settings = w.st.db.load_settings().unwrap_or_default();
+    if !settings.module_mcp_enabled {
+        return ToolOut::fail("Менеджер MCP выключен в Настройках");
+    }
+    let filter = args["server_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
+    let servers: Vec<_> = w
+        .st
+        .db
+        .with_conn(crate::mcp::list_servers)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| s.enabled && filter.is_none_or(|f| s.id == f || s.name.eq_ignore_ascii_case(f)))
+        .collect();
+    if servers.is_empty() {
+        return ToolOut::fail("Нет включённых MCP-серверов");
+    }
+    let mut lines = Vec::new();
+    let mut total_tools = 0usize;
+    for srv in &servers {
+        match w.st.mcp.cached_or_discover_tools(&w.st.http, srv).await {
+            Ok(tools) => {
+                total_tools += tools.len();
+                let names: Vec<String> = tools
+                    .iter()
+                    .map(|t| {
+                        if t.dangerous {
+                            format!("{}[!]", t.name)
+                        } else {
+                            t.name.clone()
+                        }
+                    })
+                    .collect();
+                lines.push(format!(
+                    "- {} (server_id=`{}`): {} шт. — {}",
+                    srv.name,
+                    srv.id,
+                    tools.len(),
+                    names.join(", ")
+                ));
+            }
+            Err(e) => {
+                lines.push(format!("- {} (server_id=`{}`): ошибка подключения ({e})", srv.name, srv.id));
+            }
+        }
+    }
+    let body = format!(
+        "Компактный индекс MCP ([!] — требует подтверждения пользователя):\n{}\n\nДля просмотра параметров вызови mcp_inspect(server_id, tool_name).",
+        lines.join("\n")
+    );
+    ToolOut {
+        detail: format!("Серверов: {}, инструментов: {total_tools}", servers.len()),
+        ..ToolOut::ok(format!("Индекс MCP: {total_tools} инстр."), body)
+    }
+}
+
+async fn resolve_mcp_server(w: &Worker, id_or_name: &str) -> Result<crate::mcp::McpServerRecord, String> {
+    let settings = w.st.db.load_settings().unwrap_or_default();
+    if !settings.module_mcp_enabled {
+        return Err("Менеджер MCP выключен в Настройках".into());
+    }
+    let servers = w.st.db.with_conn(crate::mcp::list_servers).unwrap_or_default();
+    servers
+        .into_iter()
+        .find(|s| s.enabled && (s.id == id_or_name || s.name.eq_ignore_ascii_case(id_or_name)))
+        .ok_or_else(|| format!("Включённый MCP-сервер «{id_or_name}» не найден. Проверь через mcp_list"))
+}
+
+async fn mcp_inspect_tool(w: &Worker, args: &Value) -> ToolOut {
+    let srv_key = args["server_id"].as_str().unwrap_or_default().trim();
+    let tool_name = args["tool_name"].as_str().unwrap_or_default().trim();
+    if srv_key.is_empty() || tool_name.is_empty() {
+        return ToolOut::fail("Укажи server_id и tool_name");
+    }
+    let srv = match resolve_mcp_server(w, srv_key).await {
+        Ok(s) => s,
+        Err(e) => return ToolOut::fail(e),
+    };
+    let tools = match w.st.mcp.cached_or_discover_tools(&w.st.http, &srv).await {
+        Ok(t) => t,
+        Err(e) => return ToolOut::fail(format!("Ошибка опроса MCP «{}»: {e}", srv.name)),
+    };
+    let Some(t) = tools.into_iter().find(|t| t.name == tool_name) else {
+        return ToolOut::fail(format!("Инструмент «{tool_name}» не найден на сервере «{}»", srv.name));
+    };
+    let schema = serde_json::to_string_pretty(&t.input_schema).unwrap_or_default();
+    let body = format!(
+        "Сервер: {} (id={})\nИнструмент: {}\nОпасный: {}\nОписание: {}\nСхема аргументов:\n{}",
+        srv.name,
+        srv.id,
+        t.name,
+        if t.dangerous { "да (покажет карточку подтверждения)" } else { "нет" },
+        t.description,
+        super::context::clip(&schema, 4000)
+    );
+    ToolOut::ok(format!("Схема MCP: {}", t.name), body)
+}
+
+async fn mcp_call_tool(w: &Worker, step: u32, args: &Value) -> ToolOut {
+    let srv_key = args["server_id"].as_str().unwrap_or_default().trim();
+    let tool_name = args["tool_name"].as_str().unwrap_or_default().trim();
+    if srv_key.is_empty() || tool_name.is_empty() {
+        return ToolOut::fail("Укажи server_id и tool_name");
+    }
+    let srv = match resolve_mcp_server(w, srv_key).await {
+        Ok(s) => s,
+        Err(e) => return ToolOut::fail(e),
+    };
+    let call_args = if args["arguments"].is_object() {
+        args["arguments"].clone()
+    } else {
+        json!({})
+    };
+
+    // Ensure tool metadata is cached for accurate readOnlyHint / destructiveHint detection.
+    let _ = w.st.mcp.cached_or_discover_tools(&w.st.http, &srv).await;
+    let (dangerous, reason) = if let Some(meta) = w.st.mcp.cached_tool_meta(&srv.id, tool_name).await {
+        (meta.dangerous, meta.danger_reason)
+    } else {
+        crate::mcp::classify_tool_danger(tool_name, "", None)
+    };
+
+    let trust_key = format!("mcp:{}:{tool_name}", srv.id);
+    let sensitive = crate::mcp::sensitive_tool(tool_name);
+    let mut confirmed = !sensitive && (!dangerous || !srv.require_confirm_dangerous || w.space.trusted.lock().unwrap().contains(&trust_key));
+    if !confirmed {
+        let preview = super::context::clip(&super::guards::redact(&serde_json::to_string(&call_args).unwrap_or_default()), 300);
+        w.run.update(step, |s| s.title = format!("MCP {tool_name} ждёт подтверждения"));
+        let answer = w.run.ask(json!({
+            "type": "approval",
+            "kind": "command",
+            "title": format!("Вызвать MCP «{tool_name}» ({})?", srv.name),
+            "command": format!("{}.{tool_name}({preview})", srv.name),
+            "detail": reason.unwrap_or_else(|| "Инструмент может изменять состояние системы или приложений.".into()),
+            "always": (!sensitive).then(||format!("Разрешить «{tool_name}» до конца задачи")),
+            "warning": if w.req.model.starts_with("api:") { "Результат будет отправлен внешнему API. Проверьте параметры и доступ к данным." } else { "Инструмент получит доступ к приложениям на хосте." },
+        })).await;
+        if answer["decision"] != "approve" {
+            return ToolOut::refused(format!("MCP {tool_name} отклонён"), &answer);
+        }
+        if answer["always"] == true {
+            w.space.trusted.lock().unwrap().insert(trust_key);
+        }
+        confirmed = true;
+    }
+
+    w.run.update(step, |s| s.title = format!("MCP: {}.{}", srv.name, tool_name));
+    match w.st.mcp.call_tool(&w.st.http, &srv, tool_name, call_args, confirmed).await {
+        Ok(res) => {
+            let raw = super::guards::redact(&extract_mcp_text(&res.content));
+            let comp = super::guards::compress_command_output(&raw, 7000);
+            let status = if res.is_error { "fail" } else { "ok" };
+            ToolOut {
+                status,
+                title: Some(format!("MCP {}: {} ({} мс)", srv.name, tool_name, res.duration_ms)),
+                detail: super::context::clip(&comp.text, 600),
+                text: comp.text,
+                ..Default::default()
+            }
+        }
+        Err(e) => ToolOut::fail(format!("Ошибка MCP «{tool_name}»: {e}")),
+    }
+}
+
+fn extract_mcp_text(content: &Value) -> String {
+    if let Some(arr) = content.as_array() {
+        let parts: Vec<String> = arr
+            .iter()
+            .filter_map(|item| {
+                if let Some(t) = item["text"].as_str() {
+                    Some(t.to_string())
+                } else if item["type"].as_str() == Some("image") {
+                    let mime = item["mimeType"].as_str().unwrap_or("image/png");
+                    let len = item["data"].as_str().map_or(0, str::len);
+                    Some(format!("[изображение {mime}, base64 {len} байт]"))
+                } else {
+                    Some(item.to_string())
+                }
+            })
+            .collect();
+        if !parts.is_empty() {
+            return parts.join("\n");
+        }
+    }
+    serde_json::to_string_pretty(content).unwrap_or_else(|_| content.to_string())
+}
+
+async fn browser_tool(w: &Worker, step: u32, args: &Value) -> ToolOut {
+    let tools_dir = w.st.paths.data_dir.join("tools");
+    let Some(bin) = crate::tool_binaries::resolve_managed_or_path("agent-browser", Some(&tools_dir)) else {
+        return ToolOut::fail("Бинарник agent-browser не установлен. Установите его в Настройки → Нативные модули.");
+    };
+    let action = args["action"].as_str().unwrap_or_default().trim();
+    let session = format!(
+        "vetro-{}",
+        w.space
+            .root
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("chat")
+    );
+
+    let mut cli_args: Vec<String> = vec!["--session".into(), session];
+    if let Some(chrome) = crate::tool_binaries::find_system_browser() {
+        cli_args.push("--executable-path".into());
+        cli_args.push(chrome.to_string_lossy().to_string());
+    }
+
+    let mut is_mutating = false;
+    let mut screenshot_rel: Option<String> = None;
+    match action {
+        "open" => {
+            let url = args["url"].as_str().unwrap_or_default().trim();
+            if !(url.starts_with("http://") || url.starts_with("https://")) {
+                return ToolOut::fail("Для browser(open) разрешены только адреса http:// или https://");
+            }
+            cli_args.push("open".into());
+            cli_args.push(url.into());
+        }
+        "snapshot" => {
+            cli_args.push("snapshot".into());
+            cli_args.push("-i".into());
+        }
+        "read" => {
+            cli_args.push("read".into());
+        }
+        "get_title" => {
+            cli_args.push("get".into());
+            cli_args.push("title".into());
+        }
+        "get_url" => {
+            cli_args.push("get".into());
+            cli_args.push("url".into());
+        }
+        "click" => {
+            let target = args["target"].as_str().unwrap_or_default().trim();
+            if target.is_empty() {
+                return ToolOut::fail("Укажи target (например @e1) для click");
+            }
+            is_mutating = true;
+            cli_args.push("click".into());
+            cli_args.push(target.into());
+        }
+        "fill" | "type" => {
+            let target = args["target"].as_str().unwrap_or_default().trim();
+            let val = args["text"].as_str().unwrap_or_default();
+            if target.is_empty() {
+                return ToolOut::fail("Укажи target (например @e2) и text");
+            }
+            is_mutating = true;
+            cli_args.push(action.into());
+            cli_args.push(target.into());
+            cli_args.push(val.into());
+        }
+        "press" => {
+            let key = args["text"].as_str().unwrap_or_default().trim();
+            if key.is_empty() {
+                return ToolOut::fail("Укажи клавишу в text (например Enter)");
+            }
+            is_mutating = true;
+            cli_args.push("press".into());
+            cli_args.push(key.into());
+        }
+        "screenshot" => {
+            let raw_path = args["path"].as_str().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("browser-screenshot.png");
+            let (full, rel) = match w.space.file(raw_path) {
+                Ok(p) => p,
+                Err(e) => return ToolOut::fail(e),
+            };
+            if let Some(parent) = full.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            screenshot_rel = Some(rel);
+            cli_args.push("screenshot".into());
+            cli_args.push(full.to_string_lossy().to_string());
+        }
+        "close" => {
+            cli_args.push("close".into());
+        }
+        other => return ToolOut::fail(format!("Неизвестное действие browser: {other}")),
+    }
+
+    if is_mutating && !w.space.trusted.lock().unwrap().contains("browser:interact") {
+        w.run.update(step, |s| s.title = format!("Браузер ({action}) ждёт подтверждения"));
+        let desc = format!(
+            "{action} {} {}",
+            args["target"].as_str().unwrap_or_default(),
+            args["text"].as_str().unwrap_or_default()
+        );
+        let answer = w.run.ask(json!({
+            "type": "approval",
+            "kind": "command",
+            "title": format!("Выполнить действие в браузере ({action})?"),
+            "command": format!("browser {}", desc.trim()),
+            "detail": "Интерактивное действие на открытой веб-странице (клик, ввод текста или нажатие клавиши).",
+            "always": "Разрешить действия в браузере до конца задачи",
+        })).await;
+        if answer["decision"] != "approve" {
+            return ToolOut::refused(format!("Действие браузера ({action}) отклонено"), &answer);
+        }
+        if answer["always"] == true {
+            w.space.trusted.lock().unwrap().insert("browser:interact".into());
+        }
+    }
+
+    w.run.update(step, |s| s.title = format!("Браузер: {action}"));
+    let _lease = w.st.mcp.binary_use().await;
+    let mut cmd = tokio::process::Command::new(&bin);
+    #[cfg(windows)]
+    cmd.creation_flags(0x08000000);
+    without_secrets(&mut cmd);
+    cmd.args(&cli_args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true);
+
+    let out = match tokio::time::timeout(Duration::from_secs(30), cmd.output()).await {
+        Ok(Ok(o)) => o,
+        Ok(Err(e)) => return ToolOut::fail(format!("Не удалось запустить agent-browser: {e}")),
+        Err(_) => return ToolOut::fail("Таймаут команды agent-browser (30 с)"),
+    };
+    let mut text = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+    if !err.is_empty() && !out.status.success() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&err);
+    }
+    let comp = super::guards::compress_command_output(&text, 6000);
+    if !out.status.success() {
+        return ToolOut::fail(if comp.text.is_empty() {
+            format!("agent-browser завершился с кодом {}", out.status.code().unwrap_or(-1))
+        } else {
+            comp.text
+        });
+    }
+    ToolOut {
+        path: screenshot_rel,
+        detail: super::context::clip(&comp.text, 500),
+        ..ToolOut::ok(
+            format!("Браузер: {action}"),
+            if comp.text.is_empty() { "Выполнено".into() } else { comp.text },
+        )
     }
 }
 

@@ -14,6 +14,10 @@ internal class ChatActions(
     val retry: () -> Unit = {},
     val answer: (JsonObject) -> Unit = {},
     val check: (messageId: String, index: Int, checked: Boolean) -> Unit = { _, _, _ -> },
+    /** Puts a passage, or a picture to change, into the composer as a quote. */
+    val quote: (ai.vetro.PendingQuote) -> Unit = {},
+    /** A picture or video of the chat was deleted: the saved messages are read again. */
+    val refresh: () -> Unit = {},
 )
 
 /** The message a block sits in. [space] is the folder of its chat on the host. */

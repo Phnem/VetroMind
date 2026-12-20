@@ -1,0 +1,19 @@
+{
+  "agent-browser-darwin-arm64": "2d066f18d715ef7e89eb5bd4026cd2a266e9532c9e1dcd07fe018bdf87183fc7",
+  "agent-browser-darwin-x64": "8bedfd15ffc822f171ea835272d2afb0524489ecbf1204ea4d52d8c8dcf17e7b",
+  "agent-browser-linux-arm64": "dfb777dc8730ed24ddbb9f832265307d3027c302660a04bd6c83f60fc7dc78c3",
+  "agent-browser-linux-x64": "02a8212b11c45807eea77cee4dd3cd394f5b7574106d3b7f9d289fc23b934603",
+  "agent-browser-win32-x64.exe": "a90d64f8b010b0fcba570b4835ccbf8e5b6ca3b0ac9bc325ecb03fa96b19fa29",
+  "cua-driver-rs-0.79.3-darwin-universal-binary.tar.gz": "0988f1818c5c0f1be0cb559123842f2721e19a8af76c01ec3bd7a3472c6a44e8",
+  "cua-driver-rs-0.79.3-linux-arm64-binary.tar.gz": "eaf1479eb9804438527b3f0d614f5dd3b42fc2bce2946177081a31de293334d4",
+  "cua-driver-rs-0.79.3-linux-x86_64-binary.tar.gz": "31b8f9d647087e6e6902b486f742610f17c8776c817e365085ddf71525389bb0",
+  "cua-driver-rs-0.79.3-windows-arm64-binary.zip": "a8d774c838ab3aae1858012cc6c5e22884d52e145801f28f1aa8b15b192bf508",
+  "cua-driver-rs-0.79.3-windows-x86_64-binary.zip": "667966bce189e6fe86032096f5a632bdc05508064a04062476e77a15aa01c10d",
+  "cua_driver-0.79.3-py3-none-macosx_13_0_universal2.whl": "f1af2b97915f2e94a8a4de72ea8d322fe73733bbe31f788ba76ba50416a19b8b",
+  "cua_driver-0.79.3-py3-none-manylinux_2_31_aarch64.whl": "97daa94228359a5f11165d63677fc9a7ec5340cda0dd9d1bfc367c275a801ce8",
+  "cua_driver-0.79.3-py3-none-manylinux_2_31_x86_64.whl": "24d4e659bad7e66734a235b8719666c04a95ca02af83f396c187b62a24d5ae16",
+  "munim-computer-use-linux-arm64.tar.gz": "c805d85063b91df68ab8721d57fcdbff79693c2502a8e64eaebd1f9034b9507a",
+  "munim-computer-use-linux-x64.tar.gz": "e8d9962dc1d30346ed37b19f93f6d1415973e29a49779571f10975827def4aef",
+  "munim-computer-use-macos-universal.zip": "f2337644664bc57c6ce9d77541c2b1af0b25389cd0a561fe8bffc2605dc1cca4",
+  "munim-computer-use-windows-x64.zip": "18769c305a15e5a6d5c44152bec1f777c549f27b77acde4c898b6178c20be6d3"
+}

@@ -216,3 +216,22 @@ impl SecretStore {
             .collect()
     }
 }
+
+// Account keys have no generic REST name and must survive a host restart.
+// Never fall back to the temporary store for a persisted source.
+impl SecretStore {
+    pub(crate) fn provider_key(&self, id: uuid::Uuid) -> Result<Option<String>> {
+        self.primary.get_secret(&format!("provider-{id}"))
+            .map_err(|_| anyhow!("Не удалось прочитать системное хранилище"))
+    }
+
+    pub(crate) fn save_provider_key(&self, id: uuid::Uuid, key: &str) -> Result<()> {
+        self.primary.set_secret(&format!("provider-{id}"), key)
+            .map_err(|_| anyhow!("Системное хранилище недоступно. Ключ не сохранён"))
+    }
+
+    pub(crate) fn delete_provider_key(&self, id: uuid::Uuid) -> Result<()> {
+        self.primary.delete_secret(&format!("provider-{id}"))
+            .map_err(|_| anyhow!("Не удалось удалить ключ из системного хранилища"))
+    }
+}

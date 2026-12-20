@@ -4,6 +4,11 @@
 //! the chat is never taken for an answer.
 
 pub mod context;
+pub mod guards;
+mod catalog;
+mod memory;
+#[cfg(test)]
+mod benchmark;
 pub mod tools;
 
 use crate::api::AppState;
@@ -68,6 +73,8 @@ pub struct RunState {
     pub error: Option<String>,
     pub message: Option<ChatMessageRecord>,
     pub started_at_ms: i64,
+    /// Photos and videos being made by this run: the chat draws a placeholder card for each.
+    pub gens: Vec<crate::generation::GenState>,
 }
 
 #[derive(Default)]
@@ -201,7 +208,7 @@ impl AgentHub {
         self.runs.lock().unwrap().get(id).cloned()
     }
 
-    fn active_in(&self, chat_id: &str) -> bool {
+    pub fn active_in(&self, chat_id: &str) -> bool {
         self.runs.lock().unwrap().values().any(|r| r.active() && r.live.lock().unwrap().state.chat_id == chat_id)
     }
 
@@ -214,6 +221,7 @@ impl AgentHub {
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/v1/agent/revisions", post(start_run))
         .route("/api/v1/agent/runs", get(list_runs).post(start_run))
         .route("/api/v1/agent/runs/{id}", axum::routing::delete(cancel_run))
         .route("/api/v1/agent/runs/{id}/events", get(run_events))
@@ -233,9 +241,16 @@ pub struct StartRun {
     pub model: String,
     #[serde(default)]
     pub agent: bool,
+    /// Override the host default for one run (e.g. a small model or an A/B comparison).
+    #[serde(default)]
+    pub forget: Option<bool>,
     /// Runs the last user message again after an error, without adding a new one.
     #[serde(default)]
     pub retry: bool,
+    #[serde(default)]
+    pub revision_target: Option<String>,
+    #[serde(default)]
+    pub expected_last: Option<String>,
     #[serde(default)]
     pub temperature: Option<f32>,
     #[serde(default)]
@@ -247,6 +262,11 @@ pub struct StartRun {
 }
 
 async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -> Response {
+    if req.model.starts_with("api:") {
+        if let Err(e) = crate::providers::context(&st.db, &req.model) {
+            return fail(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
     if req.text.trim().is_empty() && !req.retry {
         return fail(StatusCode::BAD_REQUEST, "Пустое сообщение");
     }
@@ -274,9 +294,13 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
         return fail(StatusCode::CONFLICT, "В этом чате уже идёт работа. Ответьте в карточке или остановите её");
     }
     let mut message = None;
+    let mut revision = None;
     if req.retry {
-        if let Err(e) = st.db.drop_failed_tail(&chat.id) {
-            return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        let text = (!req.text.is_empty()).then_some(req.text.as_str());
+        match st.db.list_messages(&chat.id).and_then(|rows|
+            crate::db::Revision::prepare(rows, req.revision_target.as_deref(), text, req.expected_last.as_deref())) {
+            Ok(draft) => revision = Some(draft),
+            Err(e) => return fail(StatusCode::CONFLICT, e.to_string()),
         }
     } else {
         let msg = ChatMessageRecord {
@@ -307,6 +331,7 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
     tokio::spawn(async move {
         let mut cancelled = run.cancel.subscribe();
         let mut worker = Worker::new(st.clone(), run.clone(), req, chat);
+        worker.revision = revision;
         let outcome = tokio::select! {
             _ = cancelled.wait_for(|c| *c) => None,
             r = worker.drive() => Some(r),
@@ -441,6 +466,9 @@ pub struct Worker {
     started: Instant,
     before: HashMap<String, (u64, u128)>,
     compactions: u32,
+    memory: memory::Memory,
+    catalog: Mutex<std::collections::BTreeSet<String>>,
+    revision: Option<crate::db::Revision>,
 }
 
 impl Worker {
@@ -448,9 +476,9 @@ impl Worker {
         let space = tools::Workspace::open(&st.paths.data_dir, &chat.id);
         let before = space.listing().into_iter().map(|f| (f.path, (f.size, f.modified))).collect();
         Self {
-            st, run, req, chat, space, before,
+            st, run, req, chat, space, before, revision: None, catalog: Default::default(),
             history: vec![], tail: vec![], summary: String::new(), run_summary: String::new(),
-            native_tools: true, ratio: 1.0, ctx: 8192, default_effort: None, generated: 0, started: Instant::now(), compactions: 0,
+            native_tools: true, ratio: 1.0, ctx: 8192, default_effort: None, generated: 0, started: Instant::now(), compactions: 0, memory: Default::default(),
         }
     }
 
@@ -458,6 +486,11 @@ impl Worker {
         if self.req.model.is_empty() || self.req.model == "auto" {
             let running = self.st.backends.list_running().await;
             self.req.model = running.first().map(|m| m.model_id.clone()).ok_or_else(|| anyhow!("Нет запущенной модели"))?;
+        }
+        if self.req.model.starts_with("api:") {
+            self.ctx = crate::providers::context(&self.st.db, &self.req.model)?;
+            self.run.usage(|u| u.context = self.ctx);
+            return Ok(());
         }
         let info = match self.st.backends.get_running(&self.req.model).await {
             Some(info) => info,
@@ -481,12 +514,20 @@ impl Worker {
 
     async fn drive(&mut self) -> Result<String> {
         self.ensure_model().await?;
-        self.load_history()?;
-        let tool_defs = tools::definitions(&self.st, self.req.agent);
+        if let Some(boundary) = self.load_history()? {
+            self.migrate_context(boundary).await?;
+        }
+        let mut tool_defs = tools::definitions(&self.st, self.req.agent, self.req.model.starts_with("api:"));
+        self.memory.enabled = self.req.agent && self.req.forget.unwrap_or_else(|| {
+            let settings = self.st.db.load_settings().unwrap_or_default();
+            settings.agent_forget_enabled && !settings.agent_forget_excluded_models.contains(&self.req.model)
+        });
+        if self.memory.enabled { tool_defs.push(memory::definition()); }
+        let mut invalid_forgets = 0;
         let mut nudged = false;
-        let mut repeats: HashMap<String, u32> = HashMap::new();
         let mut overflow_retries = 0;
         for turn in 0..MAX_STEPS {
+            self.memory.turn = turn;
             self.make_room(&tool_defs, false).await?;
             let last_chance = turn + 1 == MAX_STEPS;
             let reply = match self.stream(if last_chance { &[] } else { &tool_defs }).await {
@@ -518,18 +559,33 @@ impl Worker {
             }
             self.record_calls(&reply);
             for call in reply.calls {
-                let key = format!("{}\u{0}{}", call.name, call.args);
-                let count = repeats.entry(key).or_default();
-                *count += 1;
+                let (key, permitted) = self.memory.permit(&call.name, &call.args);
                 let step = call.step.unwrap_or_else(|| self.run.step(tools::kind_of(&call.name), tools::live_title(&call.name, &call.args)));
                 let t = Instant::now();
                 let waited = *self.run.waited.lock().unwrap();
                 self.run.status("tool");
-                let out = if *count > 2 {
+                let mut out = if !permitted {
                     tools::ToolOut::fail("Этот же вызов с теми же аргументами уже выполнялся дважды. Измени подход или заверши работу отчётом.")
+                } else if call.name == "forget" {
+                    self.memory.forget(&mut self.tail, &call.args)
                 } else {
                     tools::execute(self, step, &call.name, &call.args).await
                 };
+                // Small models can get stuck retrying IDs lost to automatic compaction.
+                if call.name == "forget" && self.memory.enabled {
+                    if out.status == "ok" {
+                        invalid_forgets = 0;
+                    } else {
+                        invalid_forgets += 1;
+                        if invalid_forgets >= 2 {
+                            self.memory.flush(&mut self.tail, true);
+                            self.memory.enabled = false;
+                            tool_defs.retain(|tool| tool["function"]["name"] != "forget");
+                            out.text.push_str(" До конца задачи forget отключён. Продолжай основную задачу. Контекст сожмётся автоматически при необходимости.");
+                            out.title = Some("Освобождение контекста приостановлено до конца задачи".into());
+                        }
+                    }
+                }
                 let waited = *self.run.waited.lock().unwrap() - waited;
                 self.run.update(step, |s| {
                     s.ms = t.elapsed().saturating_sub(waited).as_millis() as u64;
@@ -540,30 +596,71 @@ impl Worker {
                     if !out.detail.is_empty() { s.detail = out.detail.clone() }
                 });
                 let limit = (self.ctx as usize * 3 / 4).clamp(2500, 16_000);
-                self.record_result(&call, context::clip(&out.text, limit));
+                let body = self.memory.label(self.tail.len(), &call.name, key, if permitted { out.status } else { "skip" }, context::clip(&out.text, limit));
+                self.record_result(&call, body);
             }
         }
         bail!("Достигнут предел в {MAX_STEPS} шагов")
     }
 
-    fn load_history(&mut self) -> Result<()> {
-        let rows = self.st.db.list_messages(&self.chat.id)?;
-        let saved = self.st.db.chat_summary(&self.chat.id)?;
+    // Switch on the first send, never when browsing a model list. The complete original
+    // transcript stays in SQLite. Commit the new boundary only after a usable summary.
+    async fn migrate_context(&mut self, boundary: i64) -> Result<()> {
+        let step = self.run.step("compact", "Переношу контекст в новую модель");
+        let start = Instant::now();
+        let n = self.history.len() - 1;
+        let result = self.summarise(&self.summary, &self.history[..n]).await;
+        let detail = match result {
+            Ok(summary) => {
+                if self.revision.is_none() { self.st.db.save_chat_summary(&self.chat.id, boundary, &summary)?; }
+                self.summary = summary;
+                self.history.drain(..n);
+                self.compactions += 1;
+                "Предыдущая переписка перенесена в сводку"
+            }
+            Err(_) => "Сводка недоступна, использую историю диалога",
+        };
+        self.run.update(step, |s| {
+            s.status = "ok".into();
+            s.detail = detail.into();
+            s.ms = start.elapsed().as_millis() as u64;
+        });
+        Ok(())
+    }
+
+    fn load_history(&mut self) -> Result<Option<i64>> {
+        let rows = match &self.revision {
+            Some(draft) => draft.rows.clone(),
+            None => self.st.db.list_messages(&self.chat.id)?,
+        };
+        let saved = self.st.db.chat_summary(&self.chat.id)?.filter(|(ts,_)|
+            self.revision.is_none() || rows.last().is_some_and(|r| r.created_at_ms > *ts));
         let cut = saved.as_ref().map_or(0, |s| s.0);
         self.summary = saved.map(|s| s.1).unwrap_or_default();
         let space = &self.space;
         let agent = self.req.agent;
-        self.history = context::history(rows.iter().filter(|r| r.created_at_ms > cut), |text| {
-            if agent { tools::materialize(space, text) } else { text.to_string() }
+        self.history = context::history(&rows, cut, |expanded| {
+            if agent { tools::materialize(space, &expanded) } else { expanded }
         });
         if self.history.is_empty() {
             bail!("Нет сообщения для ответа");
         }
-        Ok(())
+        let last = rows.iter().rev().find(|r| r.role == "user");
+        let prev = rows.iter().rev().find(|r| r.role == "assistant" && r.created_at_ms > cut);
+        Ok(match (prev, last) {
+            (Some(prev), Some(last)) if self.history.len() >= 2
+                && prev.created_at_ms < last.created_at_ms
+                && prev.model_id.as_deref().is_some_and(|id| id != self.req.model) => Some(prev.created_at_ms),
+            _ => None,
+        })
     }
 
     fn messages(&self, tool_defs: &[Value]) -> Vec<Value> {
-        let mut system = context::system_prompt(self.req.agent, &self.space, &self.st);
+        let mut system = context::system_prompt(self.req.agent, self.req.model.starts_with("api:"), &self.space, &self.st);
+        let can_forget = self.memory.enabled && tool_defs.iter().any(|t| t["function"]["name"] == "forget");
+        if can_forget {
+            system.push_str(memory::GUIDE);
+        }
         if !self.native_tools && !tool_defs.is_empty() {
             system.push_str(&context::textual_tools(tool_defs));
         }
@@ -576,12 +673,29 @@ impl Worker {
         let mut out = vec![json!({ "role": "system", "content": system })];
         out.extend(self.history.iter().cloned());
         out.extend(self.tail.iter().cloned());
+        // Volatile hints belong only to this request, after the cacheable prefix.
+        if can_forget {
+            let cost = self.cost(&out, tool_defs);
+            if let Some(hint) = self.memory.hint(&self.tail, cost, self.ctx, self.ratio) {
+                if let Some(last) = out.last_mut().filter(|m| {
+                    (m["role"] == "tool" && m["name"] != "forget") ||
+                        m["content"].as_str().is_some_and(|s| s.starts_with("<tool_response ") && !s.starts_with("<tool_response name=\"forget\">") && s.ends_with("</tool_response>"))
+                }) {
+                    let text = last["content"].as_str().unwrap_or_default();
+                    last["content"] = format!("{text}\n{hint}").into();
+                }
+            }
+        }
         out
     }
 
     fn estimate(&self, tool_defs: &[Value]) -> u32 {
+        self.cost(&self.messages(tool_defs), tool_defs)
+    }
+
+    fn cost(&self, messages: &[Value], tool_defs: &[Value]) -> u32 {
         let tools: usize = if self.native_tools { tool_defs.iter().map(context::tokens_of).sum() } else { 0 };
-        let total: usize = self.messages(tool_defs).iter().map(context::tokens_of).sum::<usize>() + tools;
+        let total: usize = messages.iter().map(context::tokens_of).sum::<usize>() + tools;
         (total as f64 * self.ratio) as u32
     }
 
@@ -589,12 +703,15 @@ impl Worker {
     /// summarises earlier turns (kept in the database for the next message) and earlier steps of this run.
     async fn make_room(&mut self, tool_defs: &[Value], force: bool) -> Result<()> {
         let settings = self.st.db.load_settings().unwrap_or_default();
-        let used = self.estimate(tool_defs);
+        let limit = (u64::from(self.ctx) * u64::from(settings.auto_compact_percent.clamp(40, 95)) / 100) as u32;
+        let mut used = self.estimate(tool_defs);
+        if self.memory.flush(&mut self.tail, force || used >= limit) {
+            used = self.estimate(tool_defs);
+        }
         self.run.usage(|u| u.used = used);
         if !settings.auto_compact_enabled && !force {
             return Ok(());
         }
-        let limit = self.ctx * u32::from(settings.auto_compact_percent.clamp(40, 95)) / 100;
         if used < limit && !force {
             return Ok(());
         }
@@ -613,7 +730,7 @@ impl Worker {
                     let rows = self.st.db.list_messages(&self.chat.id)?;
                     let last_user = rows.iter().rposition(|r| r.role == "user").unwrap_or(0);
                     if let Some(prev) = last_user.checked_sub(1).and_then(|i| rows.get(i)) {
-                        self.st.db.save_chat_summary(&self.chat.id, prev.created_at_ms, &self.summary)?;
+                        if self.revision.is_none() { self.st.db.save_chat_summary(&self.chat.id, prev.created_at_ms, &self.summary)?; }
                     }
                 }
                 Err(e) => {
@@ -627,6 +744,7 @@ impl Worker {
         if after > target && self.tail.len() > 4 {
             let cut = context::safe_cut(&self.tail, 4);
             if cut > 0 {
+                self.memory.drain(cut);
                 let old: Vec<Value> = self.tail.drain(..cut).collect();
                 match self.summarise(&self.run_summary.clone(), &old).await {
                     Ok(text) => self.run_summary = text,
@@ -660,7 +778,7 @@ impl Worker {
             "stream": false, "temperature": 0.2, "max_tokens": 900,
             "chat_template_kwargs": { "enable_thinking": false },
         });
-        let (resp, _ticket) = self.st.backends.forward_raw(&self.req.model, body).await?;
+        let (resp, _ticket) = crate::providers::forward(&self.st, &self.req.model, body).await?;
         let ok = resp.status().is_success();
         let value: Value = resp.json().await?;
         let text = context::split_think(value["choices"][0]["message"]["content"].as_str().unwrap_or_default()).1;
@@ -681,7 +799,11 @@ impl Worker {
 
     fn record_calls(&mut self, reply: &Reply) {
         if !self.native_tools {
-            let calls: String = reply.calls.iter().map(|c| format!("\n<tool_call>{{\"name\":\"{}\",\"arguments\":{}}}</tool_call>", c.name, if c.args.is_empty() { "{}" } else { &c.args })).collect();
+            let calls: String = reply.calls.iter().map(|c| {
+                let args = serde_json::from_str::<Value>(&c.args).ok().filter(Value::is_object).unwrap_or_else(|| json!({}));
+                let call = json!({"name":c.name,"arguments":args});
+                format!("\n<tool_call>{call}</tool_call>")
+            }).collect();
             self.tail.push(json!({ "role": "assistant", "content": format!("{}{calls}", reply.text) }));
             return;
         }
@@ -707,9 +829,11 @@ impl Worker {
         let mut attempt = 0;
         let (resp, ticket) = loop {
             let messages = self.messages(tool_defs);
-            let used = self.estimate(tool_defs);
+            let used = self.cost(&messages, tool_defs);
             let room = self.ctx.saturating_sub(used).saturating_sub(64).max(256);
-            let max_tokens = if self.req.agent { room } else { self.req.max_tokens.unwrap_or(2048).min(room) };
+            let max_tokens = if self.req.model.starts_with("api:") {
+                self.req.max_tokens.unwrap_or(if self.req.agent { 4096 } else { 2048 }).min(room)
+            } else if self.req.agent { room } else { self.req.max_tokens.unwrap_or(2048).min(room) };
             let mut body = json!({
                 "model": self.req.model, "messages": messages, "stream": true,
                 "stream_options": { "include_usage": true },
@@ -719,7 +843,7 @@ impl Worker {
             });
             if let Some(effort) = self.req.reasoning_effort.as_deref().or(self.default_effort) { body["reasoning_effort"] = effort.into() }
             if self.native_tools && !tool_defs.is_empty() { body["tools"] = tool_defs.into() }
-            match self.st.backends.forward_raw(&self.req.model, body).await {
+            match crate::providers::forward(&self.st, &self.req.model, body).await {
                 Ok((resp, ticket)) if resp.status().is_success() => break (resp, ticket),
                 Ok((resp, _)) => {
                     let status = resp.status();
@@ -734,7 +858,12 @@ impl Worker {
                         .and_then(|v| v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string)).unwrap_or(text);
                     bail!("Движок ответил {status}: {}", context::clip(&msg, 400));
                 }
-                Err(e) if attempt < 1 => {
+                Err(e) if self.req.model.starts_with("api:") && self.native_tools && !tool_defs.is_empty()
+                    && e.to_string().contains("tools") => {
+                    self.native_tools = false;
+                    continue;
+                }
+                Err(e) if attempt < 1 && !self.req.model.starts_with("api:") => {
                     attempt += 1;
                     tracing::warn!("Model request failed, trying once more: {e}");
                     // The model may have been unloaded while a card was waiting for its answer.
@@ -807,6 +936,7 @@ impl Worker {
                 if payload == b"[DONE]" { done = true; break }
                 let Ok(v) = serde_json::from_slice::<Value>(payload) else { continue };
                 if !v["error"].is_null() {
+                    if self.req.model.starts_with("api:") { bail!("Провайдер прервал генерацию") }
                     bail!("{}", v["error"]["message"].as_str().unwrap_or("Ошибка генерации"));
                 }
                 if let Some(p) = v.get("prompt_progress").filter(|p| p.is_object()) {
@@ -938,7 +1068,9 @@ impl Worker {
         for s in &mut state.steps {
             if s.status == "run" { s.status = "skip".into() }
         }
-        let files = self.space.changed(&self.before);
+        // Pictures and videos have their own card; they are not listed as plain files as well.
+        let files: Vec<_> = self.space.changed(&self.before).into_iter().filter(|f| !f.path.starts_with("generated/")).collect();
+        let made: Vec<_> = state.gens.iter().filter(|g| g.status == "done" && g.path.is_some()).collect();
         let mut out = String::new();
         // A plain answer without any work needs no steps header.
         let worked = state.steps.iter().any(|s| s.kind != "think") || self.generated > 0;
@@ -948,6 +1080,10 @@ impl Worker {
                 "tokens": self.generated, "tps": state.usage.tps, "compactions": self.compactions, "status": status,
             });
             out.push_str(&format!("```vetro-steps\n{head}\n```\n\n"));
+        }
+        // The picture or video comes first, as it did while it was being made; the words under it.
+        for gen in made {
+            out.push_str(&format!("{}\n\n", crate::generation::fence(gen)));
         }
         out.push_str(body.trim());
         if status == "cancelled" { out.push_str("\n\n_Остановлено_") }
@@ -966,16 +1102,21 @@ impl Worker {
             created_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         // The chat may have been deleted while the run was going: nothing to save then.
-        let saved = self.st.db.add_message(&record);
+        let commit = match &self.revision {
+            Some(draft) if status == "done" && !body.trim().is_empty() => Some(self.st.db.commit_revision(draft, &record)),
+            Some(_) => None,
+            None => Some(self.st.db.add_message(&record)),
+        };
+        let saved = commit.transpose();
         if let Err(e) = &saved { tracing::warn!("Could not save the answer: {e}") }
         self.space.drop_if_empty();
         *self.run.finished.lock().unwrap() = Some(Instant::now());
         self.run.change(|s| {
             s.steps = state.steps;
             s.pending = None;
-            s.error = error;
-            s.status = status.into();
-            s.message = saved.is_ok().then_some(record);
+            s.error = saved.as_ref().err().map(ToString::to_string).or(error);
+            s.status = if saved.is_err() { "error" } else { status }.into();
+            s.message = matches!(saved, Ok(Some(()))).then_some(record);
         });
     }
 

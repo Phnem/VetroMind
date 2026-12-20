@@ -54,6 +54,8 @@ pub enum HostEvent {
 }
 
 pub struct AppState {
+    pub(crate) gateway: local_mcp::Gateway,
+    pub voice: crate::voice::dictation::Runtime,
     pub cloud: Cloud,
     pub paths: HostPaths,
     pub bind_port: u16,
@@ -69,6 +71,7 @@ pub struct AppState {
     pub lan_listener: tokio::sync::Mutex<Option<(String, tokio::sync::oneshot::Sender<()>)>>,
     pub remote: crate::remote::RemoteAccess,
     pub agent: crate::agent::AgentHub,
+    pub mcp: crate::mcp::McpPool,
     pub sites: crate::sites::Sites,
     pub engine_install: Mutex<EngineInstall>,
 }
@@ -136,6 +139,8 @@ pub async fn sync_lan_listener(state: &Arc<AppState>, enabled: bool) -> Option<S
     }
 }
 
+pub(crate) mod local_mcp;
+
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         // Health & Hardware
@@ -188,6 +193,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/chats/{id}/messages",
             get(list_chat_messages).post(append_chat_message),
         )
+        .route("/api/v1/chats/{chat_id}/revision", post(commit_chat_revision))
         .route("/v1/models", get(openai_list_models))
         .route("/v1/chat/completions", post(openai_chat_completions))
         // Vetro Pipelines (Visual DAG Compiler + Workflow Engine)
@@ -230,11 +236,24 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/mcp/servers/{id}", delete(mcp_delete_server))
         .route("/api/v1/mcp/servers/{id}/discover", post(mcp_discover_tools))
         .route("/api/v1/mcp/servers/{id}/call", post(mcp_call_tool))
+        .route("/api/v1/tools/binaries", get(list_native_binaries))
+        .route("/api/v1/tools/binaries/{id}/install", post(install_native_binary))
+        .route("/api/v1/tools/binaries/{id}", delete(uninstall_native_binary))
+        .route("/api/v1/skills", get(list_skills))
         .route("/api/v1/kv/snapshots", get(kv_list_snapshots))
         .route("/api/v1/kv/snapshots/save", post(kv_save_snapshot))
         .route("/api/v1/kv/snapshots/{id}/restore", post(kv_restore_snapshot))
         .route("/api/v1/kv/snapshots/{id}", delete(kv_delete_snapshot))
         .route("/api/v1/voice/status", get(voice_status))
+        .route("/api/v1/voice/dictionary", get(voice_dictionary).put(save_voice_dictionary))
+        .route("/api/v1/voice/download", post(voice_download))
+        .route("/api/v1/voice/prepare", post(voice_prepare))
+        .route("/api/v1/voice/cancel", post(voice_cancel))
+        .route("/voice/status", get(voice_status))
+        .route("/voice/download", post(voice_download))
+        .route("/voice/prepare", post(voice_prepare))
+        .route("/voice/cancel", post(voice_cancel))
+        .route("/voice/transcribe", post(voice_transcribe))
         .route("/api/v1/voice/install", post(voice_install))
         .route("/api/v1/voice/transcribe", post(voice_transcribe))
         .route("/api/v1/voice/speak", post(voice_speak))
@@ -253,7 +272,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/updates/status", get(updates_status))
         // Live WebSocket stream
         .route("/api/v1/ws", get(ws_handler))
+        .merge(local_mcp::routes())
+        .merge(crate::providers::routes())
         .merge(crate::agent::routes())
+        .merge(crate::generation::routes())
         .merge(crate::sites::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
@@ -277,6 +299,21 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
+    if !local && (path.starts_with("/mcp") || path.starts_with("/api/v1/local-mcp")) {
+        return err_resp(StatusCode::FORBIDDEN, "Локальный MCP доступен только на хосте");
+    }
+    if !local && path.starts_with("/api/v1/mcp/") && req.method() != axum::http::Method::GET {
+        return err_resp(StatusCode::FORBIDDEN, "MCP-серверами управляет только хост");
+    }
+    if !local
+        && path.starts_with("/api/v1/tools/binaries/")
+        && req.method() != axum::http::Method::GET
+    {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Установка и удаление нативных бинарников доступны только на хосте",
+        );
+    }
     if local {
         // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
         // as 127.0.0.1/localhost. A web page that reaches this port through DNS rebinding or a local
@@ -289,6 +326,10 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
             .is_some_and(|h| matches!(h, "127.0.0.1" | "localhost" | "[::1]"));
         if !host_ok || req.headers().contains_key(header::ORIGIN) {
             return err_resp(StatusCode::FORBIDDEN, "Запрос из браузера или с чужим адресом отклонён");
+        }
+        if !path.starts_with("/mcp") && req.headers().get(header::AUTHORIZATION)
+            .and_then(|h| h.to_str().ok()).is_some_and(|v| v.starts_with("Bearer vmcp_")) {
+            return err_resp(StatusCode::FORBIDDEN, "Ключ MCP действует только на /mcp");
         }
         return next.run(req).await;
     }
@@ -795,6 +836,7 @@ pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::
         Err(e) => return Err((StatusCode::INTERNAL_SERVER_ERROR, e.to_string())),
     };
 
+    st.voice.sweep(true, true);
     let settings = st.db.load_settings().unwrap_or_default();
     st.backends
         .unload_idle_models(settings.auto_unload_minutes)
@@ -1029,7 +1071,7 @@ fn spawn_download(st: &Arc<AppState>, rec: DownloadRecord, quant: Option<String>
                 display_name: last.model_name.clone(),
                 hf_repo_id: Some(last.hf_repo_id.clone()),
                 hf_revision: Some("main".into()),
-                task,
+                task: task.clone(),
                 format: if is_gguf { "gguf" } else { "safetensors" }.into(),
                 architecture: traits.architecture,
                 quantization: quant.or(traits.quantization),
@@ -1042,7 +1084,7 @@ fn spawn_download(st: &Arc<AppState>, rec: DownloadRecord, quant: Option<String>
                 source: "huggingface".into(),
                 license: None,
                 description: Some(format!("Загружено из {}", last.hf_repo_id)),
-                engine_hint: if is_gguf { "llama_cpp" } else { "localai" }.into(),
+                engine_hint: if task == "text-to-image" { "stable-diffusion.cpp" } else if is_gguf { "llama_cpp" } else { "localai" }.into(),
                 created_at_ms: chrono::Utc::now().timestamp_millis(),
             })
         });
@@ -1307,6 +1349,35 @@ async fn append_chat_message(
     match st.db.add_message(&msg) {
         Ok(()) => Json(msg).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct RevisionBody {
+    target: String,
+    expected_last: String,
+    edit: Option<String>,
+    answer: String,
+    model: String,
+}
+
+async fn commit_chat_revision(
+    State(st): State<Arc<AppState>>, Path(chat_id): Path<String>, Json(body): Json<RevisionBody>,
+) -> Response {
+    if st.agent.active_in(&chat_id) {
+        return err_resp(StatusCode::CONFLICT, "Чат занят");
+    }
+    let result = st.db.list_messages(&chat_id).and_then(|rows| {
+        let draft = crate::db::Revision::prepare(rows, Some(&body.target), body.edit.as_deref(), Some(&body.expected_last))?;
+        st.db.commit_revision(&draft, &ChatMessageRecord {
+            id: uuid::Uuid::new_v4().to_string(), chat_id: chat_id.clone(), role: "assistant".into(),
+            model_id: Some(body.model), content: body.answer, created_at_ms: chrono::Utc::now().timestamp_millis(),
+        })?;
+        st.db.list_messages(&chat_id)
+    });
+    match result {
+        Ok(rows) => Json(rows).into_response(),
+        Err(e) => err_resp(StatusCode::CONFLICT, e.to_string()),
     }
 }
 
@@ -1662,6 +1733,7 @@ async fn modules_overview(State(st): State<Arc<AppState>>) -> impl IntoResponse 
         "mcp": {
             "enabled": settings.module_mcp_enabled,
             "servers_count": mcp_servers,
+            "active_sessions": st.mcp.active_session_count().await,
         },
         "kv_cache": {
             "enabled": settings.module_kv_cache_enabled,
@@ -1875,15 +1947,22 @@ async fn mcp_upsert_server(
     if rec.created_at_ms == 0 {
         rec.created_at_ms = chrono::Utc::now().timestamp_millis();
     }
+    let rec_id = rec.id.clone();
     match st.db.with_conn(|c| crate::mcp::upsert_server(c, &rec)) {
-        Ok(()) => Json(rec).into_response(),
+        Ok(()) => {
+            st.mcp.invalidate_server(&rec_id).await;
+            Json(rec).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
 async fn mcp_delete_server(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
     match st.db.with_conn(|c| crate::mcp::delete_server(c, &id)) {
-        Ok(deleted) => Json(serde_json::json!({ "deleted": deleted })).into_response(),
+        Ok(deleted) => {
+            st.mcp.invalidate_server(&id).await;
+            Json(serde_json::json!({ "deleted": deleted })).into_response()
+        }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
@@ -1898,7 +1977,7 @@ async fn mcp_discover_tools(State(st): State<Arc<AppState>>, Path(id): Path<Stri
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "MCP-сервер не найден"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match crate::mcp::discover_tools(&st.http, &srv).await {
+    match st.mcp.discover_tools(&st.http, &srv).await {
         Ok(tools) => Json(tools).into_response(),
         Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
     }
@@ -1927,18 +2006,70 @@ async fn mcp_call_tool(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "MCP-сервер не найден"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match crate::mcp::call_tool(
-        &st.http,
-        &srv,
-        &body.tool_name,
-        body.arguments,
-        body.confirmed_by_user,
-    )
-    .await
+    match st
+        .mcp
+        .call_tool(
+            &st.http,
+            &srv,
+            &body.tool_name,
+            body.arguments,
+            body.confirmed_by_user,
+        )
+        .await
     {
         Ok(res) => Json(res).into_response(),
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
+}
+
+// ---- Native Tool Binaries (agent-browser, cua-driver, munim-computer-use) & Skills ----
+
+async fn list_native_binaries(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let dir = st.paths.data_dir.join("tools");
+    Json(crate::tool_binaries::list_statuses(&dir))
+}
+
+async fn install_native_binary(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let _exclusive = st.mcp.binary_change().await;
+    let servers = st.db.with_conn(crate::mcp::list_servers).unwrap_or_default();
+    for srv in servers {
+        if srv.transport == "stdio" && std::path::Path::new(&srv.command).file_stem()
+            .is_some_and(|name| name == id.as_str()) {
+            st.mcp.invalidate_server(&srv.id).await;
+        }
+    }
+    let dir = st.paths.data_dir.join("tools");
+    match crate::tool_binaries::install_binary(&st.http, &dir, &id).await {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
+    }
+}
+
+async fn uninstall_native_binary(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+) -> Response {
+    let _exclusive = st.mcp.binary_change().await;
+    let servers = st.db.with_conn(crate::mcp::list_servers).unwrap_or_default();
+    for srv in servers {
+        if srv.transport == "stdio" && std::path::Path::new(&srv.command).file_stem()
+            .is_some_and(|name| name == id.as_str()) {
+            st.mcp.invalidate_server(&srv.id).await;
+        }
+    }
+    let dir = st.paths.data_dir.join("tools");
+    match crate::tool_binaries::uninstall_binary(&dir, &id) {
+        Ok(removed) => Json(serde_json::json!({ "removed": removed })).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+async fn list_skills(State(st): State<Arc<AppState>>) -> impl IntoResponse {
+    let skills = crate::skills::discover_skills(None, Some(&st.paths.data_dir));
+    Json(skills)
 }
 
 // ---- Prompt Caching / KV-Cache Snapshots ----
@@ -2029,8 +2160,65 @@ async fn kv_delete_snapshot(State(st): State<Arc<AppState>>, Path(id): Path<Stri
 
 // ---- Voice Loop (ASR + TTS, Lazy Install) ----
 
-async fn voice_status(State(st): State<Arc<AppState>>) -> impl IntoResponse {
-    Json(crate::voice::detect_voice_status(&st.paths.engines_dir))
+use crate::voice::dictation::{Lang, Runtime as VoiceRuntime};
+use crate::voice::dictionary::{Settings as VoiceDictionary, CATALOG as VOICE_TERMS};
+
+async fn voice_dictionary(State(st): State<Arc<AppState>>) -> Response {
+    match VoiceDictionary::read(&st.db) {
+        Ok(settings) => Json(serde_json::json!({
+            "catalog": &*VOICE_TERMS, "packs": settings.packs, "entries": settings.entries,
+        })).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn save_voice_dictionary(
+    State(st): State<Arc<AppState>>,
+    Json(settings): Json<VoiceDictionary>,
+) -> Response {
+    match settings.save(&st.db) {
+        Ok(()) => Json(settings).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct VoiceQuery {
+    lang: Option<Lang>,
+}
+
+async fn voice_status(State(st): State<Arc<AppState>>, Query(q): Query<VoiceQuery>) -> Response {
+    let mut value = st.voice.status(&st, q.lang.unwrap_or_default());
+    if q.lang.is_none() {
+        let legacy = crate::voice::detect_voice_status(&st.paths.engines_dir);
+        value.as_object_mut().unwrap().extend(serde_json::json!(legacy).as_object().unwrap().clone());
+    }
+    Json(value).into_response()
+}
+
+fn start_voice(st: Arc<AppState>, q: VoiceQuery, download: bool) -> Response {
+    if !st.db.load_settings().unwrap_or_default().module_voice_enabled {
+        return err_resp(StatusCode::FORBIDDEN, "Голосовой контур выключен в Настройках");
+    }
+    let lang = q.lang.unwrap_or_default();
+    match VoiceRuntime::start(st.clone(), lang, download) {
+        Ok(()) => Json(st.voice.status(&st, lang)).into_response(),
+        Err(e) => err_resp(StatusCode::CONFLICT, e.to_string()),
+    }
+}
+
+async fn voice_download(State(st): State<Arc<AppState>>, Query(q): Query<VoiceQuery>) -> Response {
+    start_voice(st, q, true)
+}
+
+async fn voice_prepare(State(st): State<Arc<AppState>>, Query(q): Query<VoiceQuery>) -> Response {
+    start_voice(st, q, false)
+}
+
+async fn voice_cancel(State(st): State<Arc<AppState>>, Query(q): Query<VoiceQuery>) -> Response {
+    let lang = q.lang.unwrap_or_default();
+    st.voice.cancel(lang);
+    Json(st.voice.status(&st, lang)).into_response()
 }
 
 #[derive(Deserialize)]
@@ -2045,6 +2233,9 @@ async fn voice_install(
     let settings = st.db.load_settings().unwrap_or_default();
     if !settings.module_voice_enabled {
         return err_resp(StatusCode::FORBIDDEN, "Голосовой контур выключен в Настройках");
+    }
+    if matches!(body.component.as_str(), "asr" | "whisper") {
+        return start_voice(st, VoiceQuery { lang: None }, true);
     }
     let engines = st.paths.engines_dir.clone();
     let res = tokio::task::spawn_blocking(move || {
@@ -2067,21 +2258,20 @@ struct VoiceTranscribeBody {
 
 async fn voice_transcribe(
     State(st): State<Arc<AppState>>,
+    Query(q): Query<VoiceQuery>,
     Json(body): Json<VoiceTranscribeBody>,
 ) -> Response {
     let settings = st.db.load_settings().unwrap_or_default();
     if !settings.module_voice_enabled {
         return err_resp(StatusCode::FORBIDDEN, "Голосовой контур выключен в Настройках");
     }
-    let engines = st.paths.engines_dir.clone();
-    let res = tokio::task::spawn_blocking(move || {
-        crate::voice::transcribe_wav_b64(&engines, &body.audio_wav_b64, body.language.as_deref())
-    })
-    .await;
-    match res {
-        Ok(Ok(out)) => Json(out).into_response(),
-        Ok(Err(e)) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    let lang = q.lang.unwrap_or_else(|| match body.language.as_deref() {
+        Some("en") => Lang::En,
+        _ => Lang::Ru,
+    });
+    match st.voice.transcribe(&st, lang, &body.audio_wav_b64).await {
+        Ok(out) => Json(out).into_response(),
+        Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
     }
 }
 

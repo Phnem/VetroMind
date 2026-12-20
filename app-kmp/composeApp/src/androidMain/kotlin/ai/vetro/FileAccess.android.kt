@@ -81,6 +81,25 @@ internal actual fun shareFile(file: File, mime: String): String? {
     else "Некуда отправить файл"
 }
 
+internal actual suspend fun videoPoster(file: File): ImageBitmap? = withContext(Dispatchers.IO) {
+    val reader = android.media.MediaMetadataRetriever()
+    try {
+        reader.setDataSource(file.path)
+        reader.getFrameAtTime(0, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.asImageBitmap()
+    } catch (e: Exception) {
+        null
+    } finally {
+        runCatching { reader.release() }
+    }
+}
+
+internal actual fun copyPicture(file: File, mime: String): Boolean = runCatching {
+    val context = app()
+    val uri = FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file)
+    val manager = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+    manager.setPrimaryClip(android.content.ClipData.newUri(context.contentResolver, file.name, uri))
+}.isSuccess
+
 @Composable
 internal actual fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit) =
     androidx.compose.ui.window.Dialog(close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {

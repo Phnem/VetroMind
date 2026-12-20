@@ -69,12 +69,16 @@ fun ModelsHubScreen(
     onInstallEngine: (variant: String, modelId: String) -> Unit = { _, _ -> },
     onEngineDetails: (modelId: String) -> Unit = {},
     /** Set on a phone: the model is picked among the files of the host. */
+    onBackToSources: (() -> Unit)? = null,
     browseHost: (suspend (String) -> ai.vetro.model.HostFolder)? = null,
 ) {
     val colors = LocalVetroColors.current
     var picking by remember { mutableStateOf(false) }
     if (picking && browseHost != null) HostPickerSheet(browseHost, { onImportLocalModel(it.path) }) { picking = false }
     var activeTab by remember { mutableStateOf(0) } // 0 = Обзор, 1 = Мои модели
+    LaunchedEffect(Unit) {
+        if (hfResults.isEmpty() && !hfLoading) onSearchHf("GGUF", "all")
+    }
     var searchQuery by remember { mutableStateOf("GGUF") }
     var selectedTask by remember { mutableStateOf("all") }
 
@@ -95,7 +99,8 @@ fun ModelsHubScreen(
             .padding(horizontal = 16.dp).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        ScreenTitle("Модели")
+        if (onBackToSources == null) ScreenTitle("Модели")
+        else CatalogTitle("Hugging Face", onBackToSources)
         Box(Modifier.widthIn(max=420.dp)) {
             Segments(listOf("Обзор","Мои модели · ${myModels.size}"),activeTab){ activeTab=it }
         }
@@ -557,7 +562,10 @@ private fun LocalModelCard(
         }
 
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            if (running != null) {
+            if (model.engineHint == "stable-diffusion.cpp" && running == null) {
+                ModelPill("Изображения · MCP", accent = true)
+                VetroSecondaryButton("Копировать ID", { ai.vetro.copyToClipboard(model.id) }, height = 38.dp)
+            } else if (running != null) {
                 VetroPrimaryButton("Открыть чат", onOpenChat, height = 38.dp)
                 VetroSecondaryButton("Остановить", onStop, height = 38.dp)
             } else {

@@ -71,8 +71,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 7
-        versionName = "0.5.2-Alpha"
+        versionCode = 8
+        versionName = "0.6-Alpha"
     }
 
     compileOptions {
@@ -94,6 +94,10 @@ android {
     }
 
     buildTypes {
+        getByName("debug") {
+            // Side by side with the signed release on a test phone: a debug build can't update it.
+            applicationIdSuffix = ".debug"
+        }
         getByName("release") {
             isMinifyEnabled = false
             if (keystorePropsFile.isFile) {
@@ -118,7 +122,7 @@ compose.desktop {
             appResourcesRootDir.set(layout.buildDirectory.dir("desktopHost"))
             modules("jdk.unsupported", "jdk.crypto.ec", "java.net.http")
             packageName = "Vetro Mind"
-            packageVersion = "1.0.3"
+            packageVersion = "1.0.4"
             vendor = "Vetro"
             description = "Vetro Mind — Local & Hybrid AI Workspace"
             windows {
@@ -128,7 +132,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.5.2"
+                msiPackageVersion = "0.6.0"
             }
             linux {
                 packageName = "vetro-mind"
@@ -137,6 +141,12 @@ compose.desktop {
             }
             macOS {
                 bundleID = "ai.vetro.mind"
+                infoPlist {
+                    extraKeysRawXml = """
+                        <key>NSMicrophoneUsageDescription</key>
+                        <string>Vetro Mind records dictation and sends it to your connected PC to prepare a draft.</string>
+                    """.trimIndent()
+                }
                 dmgPackageVersion = "1.0.3"
             }
         }

@@ -4,6 +4,15 @@ import ai.vetro.model.ChatMessageRecord
 import kotlin.test.*
 
 class ChatMediaTest {
+    @Test fun voiceLevelFollowsSignedSamplesAndIgnoresStaleBytes() {
+        val bytes = byteArrayOf(0, 0, 0, -128)
+        assertEquals(0f, pcmLevel(bytes, 2))
+        assertEquals(1f, pcmLevel(bytes, 4))
+        val quiet = pcmLevel(byteArrayOf(0, 1), 2)
+        assertTrue(quiet > 0f && quiet < pcmLevel(byteArrayOf(0, 9), 2))
+        assertEquals(quiet, pcmLevel(byteArrayOf(0, -1), 2))
+    }
+
     @Test fun markdownPreservesBothSidesAndOrder() {
         val rows = listOf(ChatMessageRecord("a","c","user","Привет\n*тест*"),
             ChatMessageRecord("b","c","assistant","Ответ"))
@@ -33,5 +42,82 @@ class ChatMediaTest {
         assertFails { attachment("a",byteArrayOf(0)) }
         assertFails { attachment("a",byteArrayOf(-1)) }
         assertFails { attachment("a",ByteArray(MAX_TEXT_BYTES+1)) }
+    }
+
+    @Test fun pendingAttachmentsComposeAndTrackState() {
+        val inline = PendingAttachment("notes.md", 12, "text/markdown", isImage = false, inlineText = "[notes.md]\nHello", id = "1")
+        assertTrue(inline.isReady)
+        assertFalse(inline.isUploading)
+
+        val photo = PendingAttachment("shot.png", 2048, "image/png", isImage = true, id = "2")
+        assertFalse(photo.isReady)
+        assertTrue(photo.isUploading)
+        photo.ref = MediaRef("abc", "shot.png", 2048, DeliveryRoute.Local)
+        assertTrue(photo.isReady)
+        assertFalse(photo.isUploading)
+
+        val broken = PendingAttachment("bad.bin", 10, id = "3").apply { error = "timeout" }
+        assertFalse(broken.isReady)
+        assertFalse(broken.isUploading)
+
+        val out = composeOutgoingMessage("  Проверь это  ", listOf(photo, inline))
+        assertEquals("${photo.ref!!.marker}\n[notes.md]\nHello\nПроверь это", out)
+        assertEquals(photo.ref!!.marker, composeOutgoingMessage("", listOf(photo)))
+        assertEquals("2 КБ", formatFileSize(2048, en = false))
+        assertEquals("2 KB", formatFileSize(2048, en = true))
+    }
+
+    @Test fun quoteExtractsSectionContextAndGroundsLlm() {
+        val report = """
+            ## 1. Обзор
+            Краткое введение по проекту.
+
+            ## 2. Архитектура MCP
+            Каждый stdio-процесс теперь хранится в пуле и переиспользуется между вызовами. Это снижает задержку в 20 раз.
+        """.trimIndent()
+        val quote = buildPendingQuote("a1", report, "переиспользуется между вызовами")
+        assertEquals("a1", quote.messageId)
+        assertEquals("2. Архитектура MCP", quote.section)
+        assertTrue(quote.contextSnippet.orEmpty().contains("снижает задержку"))
+
+        val outgoing = composeOutgoingMessage("А через сколько он закрывается?", emptyList(), quote)
+        val parts = splitMedia(outgoing)
+        assertEquals(2, parts.size)
+        val parsed = (parts[0] as MessagePart.Quote).quote
+        assertEquals(quote.excerpt, parsed.excerpt)
+        assertEquals("2. Архитектура MCP", parsed.section)
+        assertTrue(plainMessage(outgoing).startsWith("> переиспользуется между вызовами"))
+
+        val history = listOf(
+            ChatMessageRecord("a1", "c1", "assistant", report),
+            ChatMessageRecord("a2", "c1", "assistant", "Ещё один ответ позже."),
+        )
+        val expanded = expandQuotesForLlm(outgoing, history)
+        assertTrue(expanded.contains("ТВОЕГО собственного ответа"))
+        assertTrue(expanded.contains("ответ №1 выше"))
+        assertTrue(expanded.contains("раздел «2. Архитектура MCP»"))
+        assertTrue(expanded.contains("А через сколько он закрывается?"))
+    }
+
+    @Test fun repeatedQuoteUsesSelectedHeadingAndVerifiesSource() {
+        val report = "## Part A\nSame phrase.\n## Part B\nSame phrase."
+        val q = buildPendingQuote("a", report, "phrase", "Part B")
+        assertEquals("Part B", q.section)
+        assertEquals(null, buildPendingQuote("a", report, "phrase").section)
+        assertTrue(expandQuotesForLlm(quoteMarker(q), emptyList()).contains("не подтверждён"))
+    }
+
+    @Test fun draftsDoNotShareFilesOrText() {
+        val drafts = ai.vetro.ui.screens.ChatDrafts()
+        val draft = drafts.forChat("one")
+        draft.restore(mediaMarker("id", "file.txt", 7L) + "\nhello")
+        assertEquals("hello", draft.text.value)
+        assertEquals("id", draft.files.single().ref?.id)
+        assertTrue(drafts.forChat("two").files.isEmpty())
+        assertTrue(drafts.forChat(null).text.value.isEmpty())
+        val edit = ai.vetro.ui.screens.ChatDraft()
+        edit.restore("test")
+        edit.discard()
+        assertEquals("hello", drafts.forChat("one").text.value)
     }
 }

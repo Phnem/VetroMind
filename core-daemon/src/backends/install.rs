@@ -149,7 +149,7 @@ async fn download(response: reqwest::Response, archive: &Path, digest: &str, lim
     save(response, archive, Some(digest), limit, progress).await
 }
 
-pub(super) async fn save(mut response: reqwest::Response, archive: &Path, digest: Option<&str>, limit: u64, mut progress: impl FnMut(u64)) -> Result<()> {
+pub(crate) async fn save(mut response: reqwest::Response, archive: &Path, digest: Option<&str>, limit: u64, mut progress: impl FnMut(u64)) -> Result<()> {
     let mut hasher = Sha256::new();
     let mut size = 0;
     let mut file = tokio::fs::File::create_new(archive).await?;
@@ -185,7 +185,7 @@ async fn run(mut command: Command) -> Result<()> {
     Ok(())
 }
 
-pub(super) async fn unpack(archive: &Path, into: &Path) -> Result<()> {
+pub(crate) async fn unpack(archive: &Path, into: &Path) -> Result<()> {
     #[cfg(windows)]
     let tar = PathBuf::from(std::env::var_os("SystemRoot").context("SystemRoot не задан")?)
         .join("System32/tar.exe");

@@ -71,6 +71,8 @@ pub struct AppSettings {
     pub engine_variant: String,
     /// Summarise earlier messages before the context window overflows.
     pub auto_compact_enabled: bool,
+    pub agent_forget_enabled: bool,
+    pub agent_forget_excluded_models: Vec<String>,
     pub auto_compact_percent: u8,
     pub auto_update_models_require_confirm: bool,
 
@@ -118,6 +120,8 @@ impl Default for AppSettings {
             auto_update_engines: true,
             engine_variant: "auto".to_string(),
             auto_compact_enabled: true,
+            agent_forget_enabled: true,
+            agent_forget_excluded_models: Vec::new(),
             auto_compact_percent: 80,
             auto_update_models_require_confirm: true,
             module_graft_enabled: true,

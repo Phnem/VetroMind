@@ -81,6 +81,19 @@ pub struct Engine {
     pub strengths: Vec<String>,
     #[serde(default)]
     pub caveats: Vec<String>,
+    /// Where the engine itself comes from. An empty `sha256` means a page, not a file.
+    #[serde(default)]
+    pub downloads: Vec<Download>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct Download {
+    pub label: String,
+    pub url: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default)]
+    pub size_bytes: u64,
 }
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]

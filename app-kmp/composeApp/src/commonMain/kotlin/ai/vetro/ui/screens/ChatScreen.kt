@@ -14,6 +14,9 @@ import kotlinx.coroutines.launch
 import ai.vetro.AppMeta
 import ai.vetro.ToolKind
 import ai.vetro.copyToClipboard
+import ai.vetro.model.ApiAccount
+import ai.vetro.model.chatModels
+import ai.vetro.model.chatModel
 import ai.vetro.model.ChatMessageRecord
 import ai.vetro.model.ChatSession
 import ai.vetro.model.RunningModelInfo
@@ -140,12 +143,20 @@ internal fun ChatScreen(
     agentMode: Boolean = false,
     onAgentMode: (Boolean) -> Unit = {},
     onRetry: () -> Unit = {},
+    onEditMessage: (messageId: String, newText: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit = { _, _, _, _, _ -> },
+    onRegenerateMessage: (messageId: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit = { _, _, _, _ -> },
     onAnswer: (kotlinx.serialization.json.JsonObject) -> Unit = {},
     onCheck: (String, Int, Boolean) -> Unit = { _, _, _ -> },
+    onRefreshMessages: () -> Unit = {},
     installedModels: List<ai.vetro.model.ModelRecord> = emptyList(),
     activeRuns: List<ai.vetro.model.AgentRunBrief> = emptyList(),
     /** Text of a message that could not be sent. It goes back into the field. */
+    apiSources: List<ApiAccount> = emptyList(),
     unsent: String? = null,
+    onOpenHistory: () -> Unit = {},
+    initialAttachments: List<PendingAttachment> = emptyList(),
+    initialQuote: PendingQuote? = null,
+    drafts: ChatDrafts = remember(client.baseUrl) { ChatDrafts() },
 ) {
     val working = isStreaming || run != null
     val colors = LocalVetroColors.current
@@ -158,7 +169,20 @@ internal fun ChatScreen(
         ?.takeIf { it in listOf("vast", "runpod", "tpu", "colab") }
         ?.let(::cloudName)
 
-    var inputText by remember { mutableStateOf("") }
+    val normal = drafts.forChat(selectedChatId)
+    remember(drafts) {
+        if (unsent != null && normal.text.value.isBlank()) normal.restore(unsent)
+        normal.files.addAll(initialAttachments)
+        if (initialQuote != null) normal.quote.value = initialQuote
+        Unit
+    }
+    var editingMessage by remember(drafts, selectedChatId) { mutableStateOf<ChatMessageRecord?>(null) }
+    val editDraft = remember(drafts, selectedChatId) { ChatDraft() }
+    DisposableEffect(editDraft) { onDispose { editDraft.discard() } }
+    val draft = if (editingMessage == null) normal else editDraft
+    var inputText by draft.text
+    var pendingQuote by draft.quote
+    val pending = draft.files
     var temperature by remember(selectedModelId) { mutableStateOf(0.7f) }
     var topP by remember(selectedModelId) { mutableStateOf(0.9f) }
     // 0 leaves the length to the model and its context.
@@ -173,79 +197,105 @@ internal fun ChatScreen(
     var showContext by remember { mutableStateOf(false) }
     var plus by remember { mutableStateOf(false) }
     var composerHeight by remember { mutableStateOf(66.dp) }
-    val capacity = usage?.context?.takeIf { it > 0 } ?: runningModels.firstOrNull { it.modelId == selectedModelId }?.contextLength?.takeIf { it > 0 }
+    val external = remember(apiSources, selectedModelId) { apiSources.chatModel(selectedModelId) }
+    val currentUsage = usage?.takeIf { messages.lastOrNull()?.modelId == selectedModelId }
+    val capacity = external?.second?.context?.takeIf { it > 0 }
+        ?: currentUsage?.context?.takeIf { it > 0 } ?: runningModels.firstOrNull { it.modelId == selectedModelId }?.contextLength?.takeIf { it > 0 }
     val historySize = remember(messages) { messages.filter { it.role != "tool" }.sumOf { estimateTokens(readable(it.content)) + 4 } }
-    val measured = usage?.used?.takeIf { it > 0 }
-    val used = (measured ?: (historySize + estimateTokens(streamingReply))) + estimateTokens(inputText)
+    val measured = currentUsage?.used?.takeIf { it > 0 }
+    var confirmRegenerate by remember(selectedChatId) { mutableStateOf<ChatMessageRecord?>(null) }
+    val pendingTokens = pending.sumOf { it.inlineText?.let(::estimateTokens) ?: 0 } +
+        (pendingQuote?.excerpt?.let(::estimateTokens) ?: 0)
+    val used = (measured ?: (historySize + estimateTokens(streamingReply))) + estimateTokens(inputText) + pendingTokens
     val percent = contextPercent(used, capacity)
-    var recording by remember { mutableStateOf(false) }
-    var finishRecording by remember { mutableStateOf(false) }
-    var busyVoice by remember { mutableStateOf(false) }
-    var installVoice by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(unsent) { if (unsent != null && inputText.isBlank()) inputText = unsent }
+    val lang = if (en) "en" else "ru"
+    val voiceScope = key(selectedChatId, lang, client.baseUrl) { rememberCoroutineScope() }
+    var recording by remember(voiceScope) { mutableStateOf(false) }
+    var finishRecording by remember(voiceScope) { mutableStateOf(false) }
+    var busyVoice by remember(voiceScope) { mutableStateOf(false) }
+    var processing by remember(voiceScope) { mutableStateOf(false) }
+    var voiceJob by remember(voiceScope) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var level by remember(voiceScope) { mutableFloatStateOf(0f) }
+    var installVoice by remember(voiceScope) { mutableStateOf<ai.vetro.net.VetroHostClient.VoicePack?>(null) }
     fun insert(text: String) { inputText = if (inputText.isBlank()) text else "$inputText\n$text" }
-    val pending = remember { mutableStateListOf<PendingAttachment>() }
     fun attachFile(file: PickedFile) {
-        val item = PendingAttachment(file.name, file.size)
+        val item = PendingAttachment(
+            name = file.name,
+            size = file.size,
+            mime = file.mime,
+            isImage = file.isImage,
+            inlineText = file.inlineText,
+        )
         pending.add(item)
+        if (file.inlineText != null) return
         item.job = scope.launch {
             try {
+                if (file.isImage) {
+                    item.thumbnail = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                        runCatching { decodePicture(file.file.readBytes()) }.getOrNull()
+                    }
+                }
                 item.ref = deliverAttachment(client, file, localHost)
             } catch (e: kotlinx.coroutines.CancellationException) {
+                item.error = if (en) "Interrupted" else "Передача прервана"
                 throw e
             } catch (e: Exception) {
                 item.error = e.message ?: "Не удалось передать файл"
                 notify(item.error.orEmpty())
             } finally {
-                runCatching { file.file.delete() }
+                if (file.ownsFile) runCatching { file.file.delete() }
             }
         }
     }
     val media = rememberChatMedia(::insert, notify, ::attachFile) {
-        if (!recording && !busyVoice) scope.launch {
+        if (!recording && !busyVoice) voiceJob = voiceScope.launch {
             finishRecording = false
+            level = 0f
             recording = true
             try {
-                val audio = recordVoice { finishRecording }
+                val audio = recordVoice({ level = it }) { finishRecording }
                 recording = false
+                processing = true
                 busyVoice = true
-                val text = client.transcribe(audio)
-                if (text.isBlank()) notify("Речь не распознана") else insert(text)
-            } catch (e: Exception) {
-                if (e is kotlinx.coroutines.CancellationException) throw e
-                notify(e.message ?: "Ошибка диктовки")
-            } finally { recording = false; busyVoice = false }
+                val text = client.transcribe(audio, lang)
+                if (text.isBlank()) notify(if (en) "No speech detected" else "Речь не распознана") else insert(text)
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { notify(if (en) "Dictation failed. Check the microphone and host." else "Ошибка диктовки. Проверьте микрофон и подключение к ПК.") }
+            finally { recording = false; busyVoice = false; processing = false }
         }
     }
+    suspend fun enableDictation() { if (!voiceEnabled) enableVoice() }
     fun requestVoice() {
-        scope.launch {
-            busyVoice = true
-            val status = runCatching { client.voiceStatus() }.onFailure { notify(it.message ?: "Whisper недоступен") }.getOrNull()
-            busyVoice = false
-            if (status != null) {
-                if (!status.asrReady || !voiceEnabled) installVoice = !status.asrReady
-                else media.microphone()
-            }
+        if (busyVoice || recording) return
+        busyVoice = true
+        voiceScope.launch {
+            try {
+                var status = client.voicePack(lang)
+                if (status.needsOffer) {
+                    installVoice = status
+                    return@launch
+                }
+                enableDictation()
+                if (status.status != "ready") {
+                    status = client.startVoice(lang, download = false)
+                    while (status.active) {
+                        delay(350)
+                        status = client.voicePack(lang)
+                    }
+                }
+                if (status.status != "ready") {
+                    installVoice = status
+                    return@launch
+                }
+                busyVoice = false
+                media.microphone()
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { notify(if (en) "Could not prepare voice input on the host" else "Не удалось подготовить голосовой ввод на ПК") }
+            finally { if (!processing) busyVoice = false }
         }
     }
-    installVoice?.let { download ->
-        CollectionSheet(if (download) "Скачать Whisper?" else "Включить диктовку?", { installVoice = null }) {
-            Text(if (download) "На хосте будет включён голосовой модуль и установлен faster-whisper с моделью small. Для установки нужен uv."
-                else "Включить голосовой модуль на хосте для распознавания речи?", color = colors.textPrimary)
-            Text("Аудио отправляется на подключённый хост. До 40 секунд за запись.", color = colors.textSecondary)
-            VetroPrimaryButton(text = if (download) "Включить и скачать" else "Включить", onClick = {
-                installVoice = null
-                busyVoice = true
-                scope.launch {
-                    try {
-                        if (!voiceEnabled) enableVoice()
-                        if (download) client.installVoiceComponent("asr")
-                        notify("Whisper готов. Нажмите микрофон для записи.")
-                    } catch (e: Exception) { notify(e.message ?: "Не удалось включить Whisper") }
-                    finally { busyVoice = false }
-                }
-            })
-        }
+    installVoice?.let { pack ->
+        VoicePackSheet(client, pack, ::enableDictation, notify) { installVoice = null }
     }
     if (rename != null && session != null) {
         CollectionSheet(if (en) "Rename" else "Переименовать чат", { rename = null }) {
@@ -256,6 +306,50 @@ internal fun ChatScreen(
             })
         }
     }
+    confirmRegenerate?.let { target ->
+        val followingCount = remember(messages, target.id) {
+            val idx = messages.indexOfFirst { it.id == target.id }
+            if (idx >= 0) (messages.size - idx - 1).coerceAtLeast(0) else 0
+        }
+        CollectionSheet(
+            title = if (en) "Regenerate response?" else "Перегенерировать ответ?",
+            close = { confirmRegenerate = null },
+        ) {
+            Text(
+                text = when {
+                    followingCount > 0 && en ->
+                        "A successful reply will replace this answer and the $followingCount messages after it."
+                    followingCount > 0 ->
+                        "Новый ответ заменит этот и все следующие сообщения ($followingCount шт.) только после успешной генерации."
+                    en ->
+                        "The current model response will be replaced with a newly generated answer."
+                    else ->
+                        "Текущий ответ будет заменён после успешной генерации."
+                },
+                color = colors.textSecondary,
+                fontSize = 13.5.sp,
+                lineHeight = 19.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                ai.vetro.ui.motion.MotionOutlinedButton(onClick = { confirmRegenerate = null }) {
+                    Text(if (en) "Cancel" else "Отмена")
+                }
+                VetroPrimaryButton(
+                    text = if (en) "Regenerate" else "Перегенерировать",
+                    onClick = {
+                        confirmRegenerate = null
+                        editingMessage = null
+                        editDraft.discard()
+                        onRegenerateMessage(target.id, temperature, topP, maxTokens)
+                    },
+                )
+            }
+        }
+    }
     if (showContext) CollectionSheet(if (en) "Context" else "Контекст", { showContext = false }) {
         Text("≈ $used / " + (capacity?.toString() ?: "—") + (percent?.let { "   ·   $it%" } ?: ""), color = colors.textPrimary)
         Text(if (capacity == null) "Выберите запущенную модель с заданным размером контекста."
@@ -264,6 +358,22 @@ internal fun ChatScreen(
             color = colors.textSecondary)
     }
     if (showModelPopover) CollectionSheet(strings.selectModel, { showModelPopover = false }) {
+        val online = apiSources.chatModels()
+        if (online.isNotEmpty()) {
+            Text(if (en) "On send, the selected API receives the conversation. Switching models may use extra tokens for a summary."
+                else "При отправке выбранный сервис получит переписку. Перенос контекста при смене модели может потратить дополнительные токены.",
+                color = colors.textSecondary, fontSize = 13.sp)
+            online.groupBy { it.first.id }.values.forEach { choices ->
+                val account = choices.first().first
+                Text(account.title, color = colors.accentText, fontSize = 13.sp)
+                choices.forEach { (_, model) ->
+                    val route = account.route(model.id)
+                    MenuAction(MindIcons.Models, model.name, selectedModelId == route) { onSelectModel(route) }
+                }
+            }
+            if (runningModels.isNotEmpty() || installedModels.isNotEmpty())
+                Text(if (en) "Host" else "Хост", color = colors.textSecondary, fontSize = 13.sp)
+        }
         runningModels.forEach { model ->
             MenuAction(MindIcons.Models, model.modelName + if (en) " · running" else " · запущена", selectedModelId == model.modelId) { onSelectModel(model.modelId) }
         }
@@ -303,15 +413,16 @@ internal fun ChatScreen(
             if (!more) stick = true else if (moving && back) stick = false
         }
     }
-    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, selectedChatId) {
+    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, run?.gens?.map { it.id to it.status }, selectedChatId) {
         val target = messages.size + if (streamingReply.isNotEmpty() || working) 1 else 0
         if (run?.pending == null && hadCard) { stick = true; hadCard = false } else if (run?.pending != null) hadCard = true
         if (target > 0 && stick) runCatching { listState.scrollToItem(target - 1, 1_000_000) }
     }
 
-    val activeModelLabel = remember(selectedModelId, runningModels, installedModels, cloudProvider) {
+    val activeModelLabel = remember(selectedModelId, runningModels, installedModels, cloudProvider, external) {
         val running = runningModels.firstOrNull { it.modelId == selectedModelId }
         when {
+            external != null -> external.first.title + " · " + external.second.name
             running != null -> running.modelName
             selectedModelId != null && installedModels.any { it.id == selectedModelId } -> installedModels.first { it.id == selectedModelId }.displayName
             cloudProvider != null -> "$cloudProvider · ${selectedModelId.substringAfter(':')}"
@@ -320,19 +431,37 @@ internal fun ChatScreen(
         }
     }
 
+    fun beginEditMessage(msg: ChatMessageRecord) {
+        editDraft.discard()
+        editDraft.restore(msg.content)
+        editingMessage = msg
+    }
+
     fun submitInput() {
         val typed = inputText.trim()
-        val ready = pending.filter { it.ref != null }
-        if ((typed.isEmpty() && ready.isEmpty()) || busyVoice || recording) return
+        val ready = pending.filter { it.isReady }
+        val quote = pendingQuote
+        val editing = editingMessage
+        if ((typed.isEmpty() && ready.isEmpty() && quote == null) || busyVoice || recording) return
         if (run?.pending != null) { notify(if (en) "Answer on the card above" else "Модель ждёт ответа на карточке"); return }
         if (working) return
-        if (pending.any { it.ref == null && it.error == null }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
+        if (pending.any { it.isUploading }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
         if (selectedModelId == null) { showModelPopover = true; return }
-        val text = (ready.joinToString(" ") { it.ref!!.marker } + "\n" + typed).trim()
+        if (pending.any { !it.isReady }) {
+            notify(if (en) "Remove failed attachments before sending" else "Удалите вложения с ошибкой перед отправкой")
+            return
+        }
+        val text = composeOutgoingMessage(typed, ready, quote)
         inputText = ""
         pending.clear()
+        pendingQuote = null
+        editingMessage = null
         stick = true
-        onSendMessage(text, temperature, topP, maxTokens)
+        if (editing != null) {
+            onEditMessage(editing.id, text, temperature, topP, maxTokens)
+        } else {
+            onSendMessage(text, temperature, topP, maxTokens)
+        }
     }
 
     // Sub-sheets
@@ -359,7 +488,7 @@ internal fun ChatScreen(
             save = onSaveTool,
         )
     }
-    if (showHistorySheet) {
+    if (!compactMode && showHistorySheet) {
         CollectionSheet(strings.navChat, { showHistorySheet = false }) {
             VetroSurfaceCard(contentPadding = PaddingValues(8.dp)) {
                 if (chats.isEmpty()) {
@@ -435,6 +564,7 @@ internal fun ChatScreen(
             ) {
                 VetroWelcomeCard(
                     activeModelLabel = activeModelLabel,
+                    external = external != null,
                     onPickStarter = { prompt ->
                         if (selectedModelId != null) {
                             onSendMessage(prompt, temperature, topP, maxTokens)
@@ -446,9 +576,9 @@ internal fun ChatScreen(
                 )
             }
         } else {
-            val chatActions = remember(client, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working) {
+            val chatActions = remember(client, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working, draft) {
                 ChatActions(client, localHost, notify, send = { text -> if (!working) onSendMessage(text, temperature, topP, maxTokens) },
-                    retry = onRetry, answer = onAnswer, check = onCheck)
+                    retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages)
             }
             CompositionLocalProvider(LocalChatActions provides chatActions) {
             LazyColumn(
@@ -466,13 +596,29 @@ internal fun ChatScreen(
                 items(messages, key = { it.id }) { msg ->
                     Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject()).widthIn(max = 780.dp).fillMaxWidth()) {
                         if (msg.role == "user") {
-                            VetroUserBubble(text = msg.content)
+                            VetroUserBubble(
+                                text = msg.content,
+                                en = en,
+                                isEditing = editingMessage?.id == msg.id,
+                                canEdit = !working,
+                                onEdit = { beginEditMessage(msg) },
+                            )
                         } else {
                             val place = remember(msg.id, selectedChatId, messages.size, working) {
                                 MessageScope(msg.id, selectedChatId.orEmpty(), last = !working && msg.id == messages.last().id)
                             }
                             CompositionLocalProvider(LocalMessage provides place) {
-                                VetroAssistantBubble(text = msg.content, isStreaming = false, onSpeak = onSpeakMessage, wide = compactMode)
+                                VetroAssistantBubble(
+                                    messageId = msg.id,
+                                    text = msg.content,
+                                    isStreaming = false,
+                                    onSpeak = onSpeakMessage,
+                                    onRegenerate = if (!working) ({ confirmRegenerate = msg }) else null,
+                                    en = en,
+                                    onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
+                                    onQuoteSelection = { pendingQuote = it },
+                                    wide = compactMode,
+                                )
                             }
                         }
                     }
@@ -481,9 +627,13 @@ internal fun ChatScreen(
                     item(key = "__streaming__") {
                         Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
                             VetroAssistantBubble(
+                                messageId = "__streaming__",
                                 text = streamingReply,
                                 isStreaming = isStreaming,
                                 onSpeak = null,
+                                en = en,
+                                onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
+                                onQuoteSelection = { pendingQuote = it },
                                 wide = compactMode,
                             )
                         }
@@ -495,7 +645,18 @@ internal fun ChatScreen(
                         CompositionLocalProvider(LocalMessage provides place) {
                             AssistantFrame(compactMode) {
                                 LiveSteps(run, runThink, writing = runText.isNotBlank())
-                                if (runText.isNotBlank()) SelectionContainer { VetroMessageRenderer(runText, streaming = true) }
+                                for (gen in run.gens) key(gen.id) { GenMediaCard(gen.shot()) }
+                                if (runText.isNotBlank()) {
+                                    ReportSelectionContainer(
+                                        messageId = "__run__",
+                                        fullMarkdown = runText,
+                                        en = en,
+                                        onCopied = { notify(if (en) "Copied" else "Скопировано") },
+                                        onQuote = { pendingQuote = it },
+                                    ) {
+                                        VetroMessageRenderer(runText, streaming = true)
+                                    }
+                                }
                                 run.pending?.let { card ->
                                     // A long form opens at its title, not at its last field.
                                     val top = remember(card) { BringIntoViewRequester() }
@@ -523,7 +684,7 @@ internal fun ChatScreen(
         val bubble = Modifier.vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { showHistorySheet = true },
+            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = true },
                 modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 val left = RoundedCornerShape(25.dp, 13.dp, 13.dp, 25.dp)
@@ -582,90 +743,122 @@ internal fun ChatScreen(
                 Text(if (en) "Agent" else "Агент", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 Icon(MindIcons.Close, null, Modifier.size(11.dp), tint = colors.textMuted)
             }
-            Spacer(Modifier.weight(1f))
-            if (speed != null || recording || busyVoice) {
-                val value = when {
-                    recording -> if (en) "Recording · tap to stop" else "Идёт запись · нажмите для остановки"
-                    busyVoice -> if (en) "Whisper · processing…" else "Whisper · обработка…"
-                    else -> (if (en) "≈ %.1f tok/s" else "≈ %.1f ток/с").format(java.util.Locale.ROOT, speed).let { if (en) it else it.replace('.', ',') }
-                }
+            if (external != null) {
+                Text(activeModelLabel.orEmpty(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                    color = colors.accentText, fontSize = 12.sp,
+                    modifier = Modifier.weight(1f).then(bubble).vetroClickable(CircleShape, enabled = !working) {
+                        showModelPopover = true
+                    }.padding(horizontal = 12.dp, vertical = 7.dp))
+            } else Spacer(Modifier.weight(1f))
+            if (speed != null && !recording && !busyVoice) {
+                val value = (if (en) "≈ %.1f tok/s" else "≈ %.1f ток/с").format(java.util.Locale.ROOT, speed).let { if (en) it else it.replace('.', ',') }
                 Text(value, color = colors.textPrimary, fontSize = 12.sp,
-                    modifier = Modifier.then(bubble).vetroClickable(shape = CircleShape, enabled = recording,
-                        onClick = { finishRecording = true }).padding(horizontal = 13.dp, vertical = 7.dp))
+                    modifier = Modifier.then(bubble).padding(horizontal = 13.dp, vertical = 7.dp))
             }
             }
-            if (pending.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)) {
-                pending.toList().forEach { item ->
-                    AttachmentChip(item) { item.job?.cancel(); pending.remove(item) }
-                }
+            editingMessage?.let { editing ->
+                EditMessageComposerBanner(
+                    originalPreview = plainMessage(editing.content),
+                    en = en,
+                    onCancel = {
+                        editingMessage = null
+                        editDraft.discard()
+                    },
+                )
             }
-            Row(Modifier.fillMaxWidth().vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, colors.isDark)
-                .animateContentSize(MotionTokens.springSurface()).padding(7.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box {
-                    VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
-                        modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
-                    ChatMenu(plus, { plus = false }) {
-                        MenuAction(Icons.Outlined.SmartToy, if (en) "Agent: files and commands" else "Агент: файлы и команды", agentMode) { plus = false; onAgentMode(!agentMode) }
-                        media.camera?.let { camera ->
-                            MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
-                        }
-                        MenuAction(Icons.Outlined.Image, if (en) "Photo" else "Фото") { plus = false; media.photo() }
-                        MenuAction(MindIcons.File, if (en) "Files" else "Файлы") { plus = false; media.pick() }
-                        if (modulesSheet != null || toolsEnabled) HorizontalDivider(color = colors.separator)
-                        if (modulesSheet != null && moduleItems.isNotEmpty()) MenuGroup(Icons.Outlined.Extension,
-                            if (en) "Modules" else "Модули") {
-                            moduleItems.forEach { (id, title) ->
-                                SubMenuAction(title) { plus = false; modulesFocus = id; showModulesSheet = true }
+            val solid = pending.isNotEmpty() || pendingQuote != null
+            val shell = if (solid) Modifier.background(if (colors.isDark) Color(0xFF202020) else Color.White, shape)
+                .border(1.dp, colors.textPrimary.copy(alpha = .14f), shape)
+                else Modifier.vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, colors.isDark)
+            Column(Modifier.fillMaxWidth().animateContentSize(MotionTokens.springSurface()).then(shell).clip(shape)) {
+            AttachmentTray(
+                modifier = Modifier.padding(top = 11.dp),
+                items = pending.toList(),
+                en = en,
+                onRemove = { item ->
+                    item.job?.cancel()
+                    pending.remove(item)
+                },
+            )
+            pendingQuote?.let { quote ->
+                QuoteComposerBanner(
+                    quote = quote,
+                    modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 11.dp),
+                    en = en,
+                    onClear = { pendingQuote = null },
+                )
+            }
+                if (recording || processing) {
+                    VoiceRecordingPanel({ level }, processing, { finishRecording = true }, {
+                        finishRecording = true
+                        voiceJob?.cancel()
+                    })
+                } else Row(Modifier.fillMaxWidth().padding(7.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box {
+                        VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
+                            modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
+                        ChatMenu(plus, { plus = false }) {
+                            MenuAction(Icons.Outlined.SmartToy, if (en) "Agent: files and commands" else "Агент: файлы и команды", agentMode) { plus = false; onAgentMode(!agentMode) }
+                            media.camera?.let { camera ->
+                                MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
                             }
-                        } else if (modulesSheet != null) MenuAction(Icons.Outlined.Extension, if (en) "Modules" else "Модули") {
-                            plus = false; modulesFocus = null; showModulesSheet = true
-                        }
-                        if (toolsEnabled) MenuGroup(MindIcons.Code, strings.quickTools) {
-                            ToolKind.entries.forEach { kind ->
-                                SubMenuAction(kind.label) { plus = false; activeTool = kind }
+                            MenuAction(Icons.Outlined.Image, if (en) "Photo" else "Фото") { plus = false; media.photo() }
+                            MenuAction(MindIcons.File, if (en) "Files" else "Файлы") { plus = false; media.pick() }
+                            if (modulesSheet != null || toolsEnabled) HorizontalDivider(color = colors.separator)
+                            if (modulesSheet != null && moduleItems.isNotEmpty()) MenuGroup(Icons.Outlined.Extension,
+                                if (en) "Modules" else "Модули") {
+                                moduleItems.forEach { (id, title) ->
+                                    SubMenuAction(title) { plus = false; modulesFocus = id; showModulesSheet = true }
+                                }
+                            } else if (modulesSheet != null) MenuAction(Icons.Outlined.Extension, if (en) "Modules" else "Модули") {
+                                plus = false; modulesFocus = null; showModulesSheet = true
+                            }
+                            if (toolsEnabled) MenuGroup(MindIcons.Code, strings.quickTools) {
+                                ToolKind.entries.forEach { kind ->
+                                    SubMenuAction(kind.label) { plus = false; activeTool = kind }
+                                }
                             }
                         }
                     }
-                }
-                Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
-                    if (inputText.isEmpty()) Text(if (en) "Message" else "Сообщение", color = colors.textMuted,
-                        fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    BasicTextField(inputText, { inputText = it }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
-                        textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
-                        modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
-                            if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
-                                submitInput()
-                                true
-                            } else false
-                        })
-                }
-                VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
-                    size = 42.dp, iconSize = 22.dp, enabled = !working,
-                    tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
-                val stop = working || recording
-                val send = !stop && (inputText.isNotBlank() || pending.any { it.ref != null })
-                val fill by androidx.compose.animation.animateColorAsState(when {
-                    stop -> colors.dangerActionFill
-                    send -> colors.actionFill
-                    else -> colors.card
-                }, MotionTokens.springSurface(), label = "composerAction")
-                Box(Modifier.size(44.dp).background(fill, CircleShape).vetroClickable(shape = CircleShape,
-                    enabled = !busyVoice, onClick = {
-                        when {
-                            recording -> finishRecording = true
-                            working -> onStopGeneration?.invoke()
-                            send -> submitInput()
-                            else -> requestVoice()
-                        }
-                    }), contentAlignment = Alignment.Center) {
-                    androidx.compose.animation.Crossfade(when { stop -> 0; send -> 1; else -> 2 },
-                        animationSpec = MotionTokens.tweenFast(), label = "microphone") { action ->
-                        when (action) {
-                            0 -> Icon(Icons.Rounded.Stop, strings.sendingStop, tint = Color.White)
-                            1 -> Icon(MindIcons.Send, if (en) "Send" else "Отправить", tint = colors.onActionFill)
-                            else -> Icon(Icons.Outlined.Mic, "Микрофон", tint = colors.textPrimary)
+                    Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
+                        if (inputText.isEmpty()) Text(if (en) "Message" else "Сообщение", color = colors.textMuted,
+                            fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        BasicTextField(inputText, { inputText = it }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
+                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
+                            modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
+                                if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
+                                    submitInput()
+                                    true
+                                } else false
+                            })
+                    }
+                    VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
+                        size = 42.dp, iconSize = 22.dp, enabled = !working,
+                        tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
+                    val stop = working
+                    val send = !stop && (inputText.isNotBlank() || pending.any { it.isReady } || pendingQuote != null)
+                    val fill by androidx.compose.animation.animateColorAsState(when {
+                        stop -> colors.dangerActionFill
+                        send -> colors.actionFill
+                        else -> colors.card
+                    }, MotionTokens.springSurface(), label = "composerAction")
+                    Box(Modifier.size(44.dp).background(fill, CircleShape).vetroClickable(shape = CircleShape,
+                        enabled = !busyVoice, onClick = {
+                            when {
+                                working -> onStopGeneration?.invoke()
+                                send -> submitInput()
+                                else -> requestVoice()
+                            }
+                        }), contentAlignment = Alignment.Center) {
+                        androidx.compose.animation.Crossfade(when { busyVoice -> 3; stop -> 0; send -> 1; else -> 2 },
+                            animationSpec = MotionTokens.tweenFast(), label = "microphone") { action ->
+                            when (action) {
+                                0 -> Icon(Icons.Rounded.Stop, strings.sendingStop, tint = Color.White)
+                                1 -> Icon(MindIcons.Send, if (en) "Send" else "Отправить", tint = colors.onActionFill)
+                                3 -> CircularProgressIndicator(Modifier.size(21.dp), color = colors.textPrimary, strokeWidth = 2.dp)
+                                else -> Icon(Icons.Outlined.Mic, if (en) "Microphone" else "Микрофон", tint = colors.textPrimary)
+                            }
                         }
                     }
                 }
@@ -677,6 +870,7 @@ internal fun ChatScreen(
 @Composable
 private fun VetroWelcomeCard(
     activeModelLabel: String?,
+    external: Boolean,
     onPickStarter: (String) -> Unit,
     onOpenModels: (() -> Unit)?,
 ) {
@@ -704,7 +898,11 @@ private fun VetroWelcomeCard(
         StarterPromptRow(MindIcons.Pipeline, strings.chatStarter1) { onPickStarter(strings.chatStarter1) }
         StarterPromptRow(MindIcons.Code, strings.chatStarter2) { onPickStarter(strings.chatStarter2) }
         StarterPromptRow(MindIcons.File, strings.chatStarter3) { onPickStarter(strings.chatStarter3) }
-        Text(strings.chatWelcomeFooter, color = colors.textMuted, fontSize = 12.sp, lineHeight = 16.sp,
+        Text(when {
+            !external -> strings.chatWelcomeFooter
+            strings.langCode == "en" -> "Messages are sent to the selected API provider."
+            else -> "Сообщения отправляются выбранному API-провайдеру."
+        }, color = colors.textMuted, fontSize = 12.sp, lineHeight = 16.sp,
             modifier = Modifier.padding(start = 6.dp, top = 4.dp))
     }
 }
@@ -745,21 +943,109 @@ private fun StarterPromptRow(
 }
 
 @Composable
-private fun VetroUserBubble(text: String) {
+private fun EditMessageComposerBanner(
+    originalPreview: String,
+    en: Boolean,
+    onCancel: () -> Unit,
+) {
     val colors = LocalVetroColors.current
+    val shape = RoundedCornerShape(16.dp)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(colors.menu, shape)
+            .border(1.dp, colors.rim, shape)
+            .padding(start = 10.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(
+            Modifier
+                .width(3.dp)
+                .height(34.dp)
+                .clip(CircleShape)
+                .background(colors.accentText),
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Icon(MindIcons.Edit, null, tint = colors.accentText, modifier = Modifier.size(13.dp))
+                Text(
+                    text = if (en) "A new reply replaces all later messages" else "Новый ответ заменит все сообщения ниже",
+                    color = colors.accentText,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (originalPreview.isNotBlank()) {
+                Text(
+                    text = originalPreview.replace('\n', ' '),
+                    color = colors.textMuted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        VetroIconAction(
+            icon = MindIcons.Close,
+            contentDescription = if (en) "Cancel editing" else "Отменить редактирование",
+            onClick = onCancel,
+            size = 30.dp,
+            iconSize = 14.dp,
+            tint = colors.textMuted,
+            shape = CircleShape,
+        )
+    }
+}
+
+@Composable
+private fun VetroUserBubble(
+    text: String,
+    en: Boolean = false,
+    isEditing: Boolean = false,
+    canEdit: Boolean = true,
+    onEdit: (() -> Unit)? = null,
+) {
+    val colors = LocalVetroColors.current
+    val strings = vetroStrings()
     val bubbleShape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomEnd = 6.dp, bottomStart = 18.dp)
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+    var copied by remember(text) { mutableStateOf(false) }
+    LaunchedEffect(copied) {
+        if (copied) {
+            kotlinx.coroutines.delay(1600)
+            copied = false
+        }
+    }
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.End,
+        verticalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
         SelectionContainer {
             Box(
                 modifier = Modifier
                     .widthIn(max = 520.dp)
                     .clip(bubbleShape)
                     .background(colors.bubbleUser, bubbleShape)
+                    .then(
+                        if (isEditing) Modifier.border(1.dp, colors.accentText.copy(alpha = 0.7f), bubbleShape)
+                        else Modifier
+                    )
                     .padding(horizontal = 15.dp, vertical = 10.dp),
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     splitMedia(text).forEach { part ->
                         when (part) {
+                            is MessagePart.Quote -> UserQuoteCard(quote = part.quote, en = en)
                             is MessagePart.Text -> if (part.text.isNotBlank()) Text(
                                 text = part.text.trim(),
                                 color = colors.textPrimary,
@@ -781,14 +1067,47 @@ private fun VetroUserBubble(text: String) {
                 }
             }
         }
+        Row(
+            modifier = Modifier.padding(end = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (onEdit != null) {
+                VetroIconAction(
+                    icon = MindIcons.Edit,
+                    contentDescription = if (en) "Edit message" else "Редактировать сообщение",
+                    size = 28.dp,
+                    iconSize = 14.dp,
+                    enabled = canEdit,
+                    tint = if (isEditing) colors.accentText else colors.textMuted,
+                    onClick = onEdit,
+                )
+            }
+            VetroIconAction(
+                icon = if (copied) MindIcons.Check else MindIcons.Copy,
+                contentDescription = strings.copyMessage,
+                size = 28.dp,
+                iconSize = 14.dp,
+                tint = if (copied) colors.onSuccess else colors.textMuted,
+                onClick = {
+                    copyToClipboard(plainMessage(text))
+                    copied = true
+                },
+            )
+        }
     }
 }
 
 @Composable
 private fun VetroAssistantBubble(
+    messageId: String,
     text: String,
     isStreaming: Boolean,
     onSpeak: ((String) -> Unit)?,
+    onRegenerate: (() -> Unit)? = null,
+    en: Boolean = false,
+    onCopiedSelection: () -> Unit = {},
+    onQuoteSelection: (PendingQuote) -> Unit = {},
     wide: Boolean = false,
 ) {
     val colors = LocalVetroColors.current
@@ -803,7 +1122,13 @@ private fun VetroAssistantBubble(
 
     AssistantFrame(wide) {
             if (text.isNotEmpty()) {
-                SelectionContainer {
+                ReportSelectionContainer(
+                    messageId = messageId,
+                    fullMarkdown = text,
+                    en = en,
+                    onCopied = onCopiedSelection,
+                    onQuote = onQuoteSelection,
+                ) {
                     VetroMessageRenderer(markdown = text)
                 }
             }
@@ -825,6 +1150,16 @@ private fun VetroAssistantBubble(
                             copied = true
                         },
                     )
+                    if (onRegenerate != null) {
+                        VetroIconAction(
+                            icon = Icons.Rounded.Refresh,
+                            contentDescription = if (en) "Regenerate response" else "Перегенерировать ответ",
+                            size = 28.dp,
+                            iconSize = 16.dp,
+                            tint = colors.textMuted,
+                            onClick = onRegenerate,
+                        )
+                    }
                     if (onSpeak != null) {
                         VetroIconAction(
                             icon = Icons.AutoMirrored.Outlined.VolumeUp,
@@ -859,35 +1194,5 @@ private fun AssistantFrame(wide: Boolean, content: @Composable ColumnScope.() ->
 private fun ChatMenu(open: Boolean, close: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ai.vetro.ui.components.VetroMenu(open, close, Modifier.width(255.dp)) {
         Column(Modifier.padding(horizontal = 8.dp), content = content)
-    }
-}
-
-internal class PendingAttachment(val name: String, val size: Long) {
-    var ref by mutableStateOf<MediaRef?>(null)
-    var error by mutableStateOf<String?>(null)
-    var job: kotlinx.coroutines.Job? = null
-}
-
-internal fun formatFileSize(bytes: Long): String = when {
-    bytes >= 1L shl 20 -> "%.1f МБ".format(bytes / 1048576.0)
-    bytes >= 1L shl 10 -> "${bytes shr 10} КБ"
-    else -> "$bytes Б"
-}
-
-@Composable
-private fun AttachmentChip(item: PendingAttachment, remove: () -> Unit) {
-    val c = LocalVetroColors.current
-    val failed = item.error != null
-    Row(
-        Modifier.background(if (failed) c.dangerSurface else c.card, CircleShape).padding(start = 12.dp, end = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp),
-    ) {
-        if (item.ref == null && !failed) CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp, color = c.accentText)
-        else Icon(if (failed) MindIcons.Close else MindIcons.Check, null, Modifier.size(14.dp),
-            tint = if (failed) c.onDanger else c.onSuccess)
-        Text(item.name, color = if (failed) c.onDanger else c.textPrimary, fontSize = 12.sp, maxLines = 1,
-            overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 170.dp))
-        Text(formatFileSize(item.size), color = c.textMuted, fontSize = 11.sp)
-        VetroIconAction(MindIcons.Close, "Убрать", remove, size = 30.dp, iconSize = 14.dp, shape = CircleShape)
     }
 }

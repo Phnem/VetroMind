@@ -55,6 +55,7 @@ class VetroHostClient(
     }
 
     private val client = HttpClient(CIO) {
+        followRedirects = false
         install(ContentNegotiation) {
             json(json)
         }
@@ -95,6 +96,42 @@ class VetroHostClient(
             contentType(ContentType.Application.Json)
             setBody(settings)
         }.body()
+
+    @Serializable
+    data class LocalMcp(val endpoint: String, val enabled: Boolean, val key: String? = null) {
+        override fun toString() = "LocalMcp(enabled=$enabled)"
+    }
+    private val localMcpUrl = "$baseUrl/api/v1/local-mcp"
+    suspend fun localMcp(): LocalMcp = client.get(localMcpUrl).checked().body()
+    suspend fun issueMcpKey(): LocalMcp = client.post(localMcpUrl).checked().body()
+    suspend fun revokeMcpKey(): LocalMcp = client.delete(localMcpUrl).checked().body()
+
+    private val providersUrl = "$baseUrl/api/v1/providers"
+
+    suspend fun providers(): List<ApiAccount> = client.get(providersUrl) {
+        timeout { requestTimeoutMillis = 10_000 }
+    }.checked().body()
+
+    suspend fun addProvider(provider: String, key: String): List<ApiAccount> =
+        client.post(providersUrl) {
+            contentType(ContentType.Application.Json)
+            setBody(mapOf("provider" to provider, "key" to key))
+        }.checked().body()
+
+    @Serializable
+    private data class ProviderChange(val selected: List<String>?, val activate: Boolean?)
+
+    suspend fun changeProvider(id: String, selected: List<String>? = null, activate: Boolean? = null): List<ApiAccount> =
+        client.patch("$providersUrl/$id") {
+            contentType(ContentType.Application.Json)
+            setBody(ProviderChange(selected, activate))
+        }.checked().body()
+
+    suspend fun refreshProvider(id: String): List<ApiAccount> =
+        client.post("$providersUrl/$id/refresh").checked().body()
+
+    suspend fun removeProvider(id: String): List<ApiAccount> =
+        client.delete("$providersUrl/$id").checked().body()
 
     suspend fun secretsStatus(): List<SecretStatus> = client.get("$baseUrl/api/v1/secrets/status").body()
 
@@ -210,14 +247,17 @@ class VetroHostClient(
         @SerialName("top_p") val topP: Float,
         @SerialName("max_tokens") val maxTokens: Int?,
         @SerialName("reasoning_effort") val effort: String?,
+        @SerialName("revision_target") val revisionTarget: String?,
+        @SerialName("expected_last") val expectedLast: String?,
     )
 
     suspend fun startRun(
         chatId: String?, text: String, model: String, agent: Boolean, retry: Boolean,
         temperature: Float, topP: Float, maxTokens: Int?, effort: String?,
-    ): StartedRun = client.post("$baseUrl/api/v1/agent/runs") {
+        revisionTarget: String? = null, expectedLast: String? = null,
+    ): StartedRun = client.post("$baseUrl/api/v1/agent/" + if (revisionTarget == null) "runs" else "revisions") {
         contentType(ContentType.Application.Json)
-        setBody(RunBody(chatId, text, model, agent, retry, temperature, topP, maxTokens, effort))
+        setBody(RunBody(chatId, text, model, agent, retry, temperature, topP, maxTokens, effort, revisionTarget, expectedLast))
     }.checked().body()
 
     suspend fun activeRuns(): List<AgentRunBrief> = client.get("$baseUrl/api/v1/agent/runs").checked().body()
@@ -260,6 +300,11 @@ class VetroHostClient(
             setBody(CheckBody(index, checked))
         }.checked()
         return json.parseToJsonElement(response.bodyAsText()).jsonObject["content"]?.jsonPrimitive?.content.orEmpty()
+    }
+
+    /** Removes a generated picture or video: the file, and its block in the saved message. */
+    suspend fun deleteGenerated(chatId: String, path: String) {
+        client.delete("$baseUrl/api/v1/chats/$chatId/generated?path=" + path.encodeURLParameter()).checked()
     }
 
     // ---- Files and pages the assistant made ----
@@ -451,6 +496,19 @@ class VetroHostClient(
             contentType(ContentType.Application.Json)
             setBody(AppendMsgBody(role, content, modelId))
         }.body()
+
+    @Serializable
+    private data class RevisionBody(
+        val target: String, @SerialName("expected_last") val expectedLast: String,
+        val edit: String?, val answer: String, val model: String,
+    )
+
+    suspend fun commitRevision(chat: String, target: String, expectedLast: String, edit: String?,
+                               answer: String, model: String): List<ChatMessageRecord> =
+        client.post("$baseUrl/api/v1/chats/$chat/revision") {
+            contentType(ContentType.Application.Json)
+            setBody(RevisionBody(target, expectedLast, edit, answer, model))
+        }.checked().body()
 
     @Serializable
     data class OpenAiMsg(val role: String, val content: String)
@@ -717,6 +775,19 @@ class VetroHostClient(
         setBody(McpCallBody(toolName, arguments, confirmedByUser))
     }.checked().body()
 
+    suspend fun listNativeBinaries(): List<NativeToolStatus> =
+        client.get("$baseUrl/api/v1/tools/binaries").body()
+
+    suspend fun installNativeBinary(id: String): NativeToolStatus =
+        client.post("$baseUrl/api/v1/tools/binaries/$id/install").checked().body()
+
+    suspend fun uninstallNativeBinary(id: String) {
+        client.delete("$baseUrl/api/v1/tools/binaries/$id").checked()
+    }
+
+    suspend fun listSkills(): List<SkillSummary> =
+        client.get("$baseUrl/api/v1/skills").body()
+
     suspend fun listKvSnapshots(): List<KvSnapshotRecord> = client.get("$baseUrl/api/v1/kv/snapshots").body()
 
     @Serializable
@@ -744,14 +815,56 @@ class VetroHostClient(
     private data class Recording(val audio_wav_b64: String)
 
     @Serializable
-    private data class Transcript(val text: String)
+    private data class Transcript(@SerialName("clean_text") val clean: String)
 
-    suspend fun transcribe(wav: ByteArray): String =
+    @Serializable
+    data class VoiceDictionary(
+        val packs: List<String>,
+        val entries: List<String>,
+        val catalog: Map<String, List<String>> = emptyMap(),
+    )
+
+    suspend fun voiceDictionary(): VoiceDictionary =
+        client.get("$baseUrl/api/v1/voice/dictionary").checked().body()
+
+    suspend fun saveVoiceDictionary(packs: List<String>, entries: List<String>) {
+        client.put("$baseUrl/api/v1/voice/dictionary") {
+            contentType(ContentType.Application.Json)
+            setBody(VoiceDictionary(packs, entries))
+        }.checked()
+    }
+
+    @Serializable
+    data class VoicePack(
+        val status: String,
+        val lang: String,
+        val installed: Boolean,
+        @SerialName("downloaded_bytes") val downloaded: Long,
+        @SerialName("total_bytes") val total: Long,
+        @SerialName("speed_bps") val speed: Long,
+    ) {
+        val active get() = status == "warming" || status == "downloading"
+    }
+
+    suspend fun voicePack(lang: String): VoicePack =
+        client.get("$baseUrl/api/v1/voice/status") { parameter("lang", lang) }.checked().body()
+
+    suspend fun startVoice(lang: String, download: Boolean): VoicePack {
+        val action = if (download) "download" else "prepare"
+        return client.post("$baseUrl/api/v1/voice/$action") { parameter("lang", lang) }.checked().body()
+    }
+
+    suspend fun cancelVoice(lang: String) {
+        client.post("$baseUrl/api/v1/voice/cancel") { parameter("lang", lang) }.checked()
+    }
+
+    suspend fun transcribe(wav: ByteArray, lang: String): String =
         client.post("$baseUrl/api/v1/voice/transcribe") {
+            parameter("lang", lang)
             timeout { requestTimeoutMillis = 180_000 }
             contentType(ContentType.Application.Json)
             setBody(Recording(kotlin.io.encoding.Base64.encode(wav)))
-        }.checked().body<Transcript>().text
+        }.checked().body<Transcript>().clean
 
     // ---- Global search & chat attachments ----
     suspend fun search(query: String): List<HostSearchHit> =

@@ -41,8 +41,58 @@ data class AgentRun(
     val error: String? = null,
     val message: ChatMessageRecord? = null,
     @SerialName("started_at_ms") val startedAtMs: Long = 0,
+    /** Photos and videos this run is making: each gets a placeholder card that fills in. */
+    val gens: List<GenProgress> = emptyList(),
 ) {
     val finished get() = status in setOf("done", "error", "cancelled")
+}
+
+/** The live state of one photo or video being generated on the host. */
+@Serializable
+data class GenProgress(
+    val id: String = "",
+    /** image | video */
+    val kind: String = "image",
+    val prompt: String = "",
+    val model: String = "",
+    val width: Int = 1024,
+    val height: Int = 1024,
+    /** prepare | download | loading | encoding | sampling | decoding | saving | done */
+    val stage: String = "prepare",
+    /** Share of the current stage, absent while nobody knows how long it takes. */
+    val progress: Float? = null,
+    val step: Int = 0,
+    val steps: Int = 0,
+    val detail: String = "",
+    /** run | done | error | cancelled */
+    val status: String = "run",
+    val path: String? = null,
+    val error: String? = null,
+    val seed: Long = 0,
+    val ms: Long = 0,
+) {
+    val isVideo get() = kind == "video"
+    val aspect get() = if (height > 0) (width.toFloat() / height).coerceIn(0.25f, 4f) else 1f
+}
+
+/** A finished photo or video as the saved message remembers it (the `vetro-gen` block). */
+@Serializable
+data class GenBlock(
+    val chat: String = "",
+    val path: String = "",
+    val kind: String = "image",
+    val width: Int = 1024,
+    val height: Int = 1024,
+    val frames: Int = 0,
+    val fps: Int = 0,
+    val prompt: String = "",
+    val seed: Long = 0,
+    val model: String = "",
+    val ms: Long = 0,
+) {
+    val isVideo get() = kind == "video"
+    val aspect get() = if (height > 0) (width.toFloat() / height).coerceIn(0.25f, 4f) else 1f
+    val name get() = path.substringAfterLast('/')
 }
 
 @Serializable

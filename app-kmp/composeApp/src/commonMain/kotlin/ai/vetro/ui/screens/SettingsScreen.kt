@@ -54,6 +54,9 @@ fun SettingsScreen(
     onGenerateQr: () -> Unit,
     onRevokeClient: (id: String) -> Unit,
     onResetRole: () -> Unit,
+    currentChatModel: Pair<String, String>? = null,
+    localMcpSection: (@Composable () -> Unit)? = null,
+    providerSection: (@Composable () -> Unit)? = null,
     modulesSection: (@Composable () -> Unit)? = null,
     currentLanguage: String = "ru",
     onChangeLanguage: ((String) -> Unit)? = null,
@@ -192,6 +195,26 @@ fun SettingsScreen(
                         }
 
                         val en = strings.langCode == "en"
+                        VetroSwitchRow(
+                            title = if (en) "Let the agent free context" else "Разрешить агенту освобождать контекст",
+                            subtitle = if (en) "The agent can replace tool results with notes. Turn off for models that lose details."
+                                else "Агент может заменять результаты инструментов заметками. Отключите, если модель теряет детали.",
+                            checked = settings.agentForgetEnabled,
+                            onCheckedChange = { onUpdateSettings(settings.copy(agentForgetEnabled = it)) },
+                        )
+                        if (settings.agentForgetEnabled && currentChatModel != null) {
+                            val (modelId, name) = currentChatModel
+                            val excluded = settings.agentForgetExcludedModels
+                            VetroSwitchRow(
+                                title = if (en) "Allow for this model" else "Разрешить для текущей модели",
+                                subtitle = name,
+                                checked = modelId !in excluded,
+                                onCheckedChange = { enabled ->
+                                    onUpdateSettings(settings.copy(agentForgetExcludedModels =
+                                        if (enabled) excluded - modelId else (excluded + modelId).distinct()))
+                                },
+                            )
+                        }
                         VetroSwitchRow(
                             title = if (en) "Compact context automatically" else "Автосжатие контекста",
                             subtitle = if (en) "A nearly full chat is summarised, so long tasks can go on" else "Почти заполненный чат сжимается в краткое изложение, и длинная задача продолжается",
@@ -387,6 +410,8 @@ fun SettingsScreen(
             }
 
             // Cloudflare relay (own account): media fallback when the phone is off the home network
+            if (index == 5 && providerSection != null) item { providerSection() }
+            if (index == 5 && localMcpSection != null) item { localMcpSection() }
             if (index == 5 && onOpenCloudflare != null) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

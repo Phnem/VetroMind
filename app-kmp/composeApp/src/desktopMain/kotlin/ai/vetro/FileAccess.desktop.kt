@@ -36,6 +36,19 @@ internal actual fun shareFile(file: File, mime: String): String? {
     return "Файл скопирован, вставьте его в чат или письмо"
 }
 
+/** The desktop has no video decoder of its own; the card shows a plate and the system player opens on a tap. */
+internal actual suspend fun videoPoster(file: File): ImageBitmap? = null
+
+internal actual fun copyPicture(file: File, mime: String): Boolean = runCatching {
+    val image = checkNotNull(javax.imageio.ImageIO.read(file)) { "format" }
+    val content = object : java.awt.datatransfer.Transferable {
+        override fun getTransferDataFlavors() = arrayOf(java.awt.datatransfer.DataFlavor.imageFlavor)
+        override fun isDataFlavorSupported(flavor: java.awt.datatransfer.DataFlavor) = flavor == java.awt.datatransfer.DataFlavor.imageFlavor
+        override fun getTransferData(flavor: java.awt.datatransfer.DataFlavor): Any = image
+    }
+    java.awt.Toolkit.getDefaultToolkit().systemClipboard.setContents(content, null)
+}.isSuccess
+
 @Composable
 internal actual fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit) =
     androidx.compose.ui.window.Dialog(close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false), content)

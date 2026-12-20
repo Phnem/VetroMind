@@ -263,7 +263,10 @@ pub(super) fn state(cloud: Cloud) -> (tempfile::TempDir, AppState) {
         lan_listener: tokio::sync::Mutex::new(None),
         remote: Default::default(),
         agent: Default::default(),
+        mcp: Default::default(),
         sites: Default::default(),
+        gateway: Default::default(),
+        voice: Default::default(),
         engine_install: Default::default(),
     };
     (dir, st)

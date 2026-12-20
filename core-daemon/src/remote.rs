@@ -246,7 +246,7 @@ pub async fn selftest_cf(state: &Arc<AppState>) -> Result<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::backends::BackendManager;
     use crate::cloud::Cloud;
@@ -257,7 +257,7 @@ mod tests {
     use reqwest::Client;
     use serde_json::json;
 
-    fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
+    pub(crate) fn test_state() -> (tempfile::TempDir, Arc<AppState>) {
         let dir = tempfile::tempdir().unwrap();
         let paths = HostPaths::from_data_dir(dir.path().into()).unwrap();
         let hw = serde_json::from_value(json!({"os":"test","arch":"x","cpu":{"brand":"","physical_cores":1,
@@ -281,7 +281,10 @@ mod tests {
             lan_listener: tokio::sync::Mutex::new(None),
             remote: Default::default(),
             agent: Default::default(),
+            mcp: Default::default(),
             sites: Default::default(),
+            gateway: Default::default(),
+            voice: Default::default(),
             engine_install: Default::default(),
         };
         (dir, Arc::new(state))

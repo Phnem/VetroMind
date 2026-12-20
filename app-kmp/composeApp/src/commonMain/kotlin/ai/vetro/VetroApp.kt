@@ -168,6 +168,7 @@ private fun HostSession(
     val scope = rememberCoroutineScope()
     val strings = LocalStrings.current
     val client = remember { VetroHostClient(profile.liveEndpoint(), profile.token.takeIf { !profile.local }) }
+    val library = remember(client) { ProviderLibrary(client, scope) }
     var remoteSettings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var connecting by remember { mutableStateOf(true) }
     // The host does not open before LAN, iroh and Cloudflare all work. VETRO_SKIP_REMOTE_GATE=1 is for development only.
@@ -209,7 +210,7 @@ private fun HostSession(
     var isStreaming by remember { mutableStateOf(false) }
     val runs = remember { RunSession(client, scope) }
     var activeRuns by remember { mutableStateOf<List<AgentRunBrief>>(emptyList()) }
-    var unsent by remember { mutableStateOf<String?>(null) }
+    val drafts = remember(client.baseUrl) { ai.vetro.ui.screens.ChatDrafts() }
     var engines by remember { mutableStateOf<Map<String, EngineChoice>>(emptyMap()) }
     var engineInstall by remember { mutableStateOf<EngineInstallStatus?>(null) }
     var engineSheet by remember { mutableStateOf<String?>(null) }
@@ -232,6 +233,7 @@ private fun HostSession(
     var updates by remember { mutableStateOf<List<ComponentUpdateStatus>>(emptyList()) }
 
     var activeSection by remember { mutableStateOf(NavSection.Chat) }
+    var historyVisible by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var settingsPage by remember { mutableIntStateOf(0) }
 
@@ -266,13 +268,64 @@ private fun HostSession(
     suspend fun refreshModels() {
         myModels = client.listModels()
         storage = client.storageSummary()
-        engines = myModels.filter { it.format == "gguf" }.mapNotNull { m -> runCatching { m.id to client.engineChoice(m.id) }.getOrNull() }.toMap()
+        engines = myModels.filter { it.format == "gguf" && it.task != "text-to-image" }.mapNotNull { m -> runCatching { m.id to client.engineChoice(m.id) }.getOrNull() }.toMap()
     }
 
     suspend fun runFinished(chatId: String) {
+        runs.live?.takeIf { it.chatId == chatId && it.message == null }?.error?.let { statusToast = it }
         chats = client.listChats()
         runningModels = client.listRunningModels()
         if (selectedChatId == chatId) messages = client.listMessages(chatId)
+    }
+
+    fun revise(target: String, edit: String?, temp: Float, topP: Float, max: Int) {
+        val chat = selectedChatId ?: return
+        val original = messages
+        val last = original.lastOrNull()?.id ?: return
+        val model = selectedModelId ?: original.lastOrNull()?.modelId ?: return
+        if (runs.live != null || isStreaming) return
+        val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
+        val remote = runningModels.any { it.modelId == model && it.isRemoteGpu } ||
+            model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab")
+        isStreaming = true
+        streamingReply = ""
+        generation = scope.launch {
+            try {
+                if (!remote) {
+                    val started = client.startRun(chat, edit.orEmpty(), model, profile.agentMode,
+                        true, temp, topP, max.takeIf { it > 0 }, reasoning, target, last)
+                    if (selectedChatId == chat) runs.follow(started.runId, chat, ::runFinished)
+                } else {
+                    val index = original.indexOfFirst { it.id == target }
+                    require(index >= 0)
+                    val end = if (edit != null) index else original.take(index).indexOfLast { it.role == "user" }
+                    require(end >= 0 && original[end].role == "user")
+                    val branch = original.take(end) + original[end].copy(content = edit ?: original[end].content)
+                    val request = VetroHostClient.OpenAiChatReq(
+                        model = model, messages = branch.filter { it.role != "tool" }.map {
+                            VetroHostClient.OpenAiMsg(it.role, if (it.role == "user") expandQuotesForLlm(it.content, branch.takeWhile { row -> row.id != it.id }) else it.content)
+                        }, temperature = temp, topP = topP, maxTokens = max.takeIf { it > 0 } ?: 4096,
+                        effort = reasoning, chatId = chat,
+                    )
+                    val answer = StringBuilder()
+                    client.streamChatCompletion(request).collect { token ->
+                        answer.append(token)
+                        streamingReply = answer.toString()
+                    }
+                    require(answer.isNotBlank()) { "Пустой ответ модели" }
+                    val saved = client.commitRevision(chat, target, last, edit, answer.toString(), model)
+                    if (selectedChatId == chat) messages = saved
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusToast = e.message ?: "Не удалось перегенерировать ответ"
+            } finally {
+                isStreaming = false
+                streamingReply = ""
+                generation = null
+            }
+        }
     }
 
     // Work started on another device shows up here by itself, and the other way round.
@@ -300,15 +353,18 @@ private fun HostSession(
 
     suspend fun refreshDownloads() {
         val moving = setOf("downloading", "queued", "verifying")
-        val before = downloads.filter { it.status in moving }
+        val previous = downloads
         downloads = client.listDownloads()
-        for (old in before) {
+        // An MCP download may both start and finish between polls.
+        var changed = downloads.any { now -> now.status == "completed" && previous.none { it.id == now.id } }
+        for (old in previous.filter { it.status in moving }) {
             val now = downloads.firstOrNull { it.id == old.id }
             if (now != null && now.status in moving) continue
             if (now?.status == "failed") statusToast = now.errorMessage ?: "Не удалось получить ${old.filename}"
             else if (now?.status != "cancelled") statusToast = "Готово: ${old.filename.substringAfterLast('/').substringAfterLast('\\')}"
-            refreshModels()
+            changed = true
         }
+        if (changed) refreshModels()
     }
 
     suspend fun pollLiveData() = kotlinx.coroutines.supervisorScope {
@@ -395,11 +451,26 @@ private fun HostSession(
         }
     }
 
+    var lastVoiceLanguage by remember { mutableStateOf(strings.langCode) }
+    LaunchedEffect(strings.langCode, hostConnected, client.baseUrl) {
+        if (hostConnected && lastVoiceLanguage != strings.langCode) {
+            val en = strings.langCode == "en"
+            val pack = runCatching { client.voicePack(if (en) "en" else "ru") }.getOrNull()
+            if (pack != null) {
+                lastVoiceLanguage = strings.langCode
+                if (settings.moduleVoiceEnabled && !pack.installed && !pack.active)
+                    statusToast = if (en) "Tap the microphone to download the English language pack."
+                        else "Нажмите микрофон, чтобы скачать русский языковой пакет."
+            }
+        }
+    }
     LaunchedEffect(activeSection, hostConnected) {
-        if (activeSection == NavSection.Models && hostConnected && hfResults.isEmpty() && !hfLoading) {
-            hfLoading = true
-            try { optional { hfResults = client.searchHf("GGUF", "all") } }
-            finally { hfLoading = false }
+        if (hostConnected && activeSection in listOf(NavSection.Models, NavSection.Settings, NavSection.Chat)) library.load()
+    }
+
+    LaunchedEffect(library.sources, library.loaded) {
+        if (library.loaded && selectedModelId?.startsWith("api:") == true && library.sources.chatModel(selectedModelId) == null) {
+            selectedModelId = null
         }
     }
 
@@ -466,7 +537,12 @@ private fun HostSession(
                     messages = rows
                     activeRuns.firstOrNull { it.chatId == id }?.let { runs.follow(it.id, id, ::runFinished) }
                     val model = rows.lastOrNull()?.modelId ?: chats.find { it.id == id }?.modelId
-                    if (runningModels.any { it.modelId == model } || myModels.any { it.id == model }) selectedModelId = model
+                    selectedModelId = when {
+                        model?.startsWith("api:") == true -> model.takeIf { library.sources.chatModel(it) != null }
+                        runningModels.any { it.modelId == model } || myModels.any { it.id == model } -> model
+                        selectedModelId?.startsWith("api:") == true -> null
+                        else -> selectedModelId
+                    }
                 }
             }.onFailure { statusToast = it.message }
         }
@@ -626,10 +702,45 @@ private fun HostSession(
                             }
 
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                val editSession: (String, String?, Boolean?) -> Unit = { id, title, pin ->
+                                    scope.launch {
+                                        runCatching {
+                                            client.editChat(id, title, pin)
+                                            chats = client.listChats()
+                                        }.onFailure { statusToast = it.message }
+                                    }
+                                }
+                                val createSession: () -> Unit = {
+                                    runs.detach()
+                                    scope.launch {
+                                        val c = runCatching {
+                                            client.createChat(strings.newChat, selectedModelId)
+                                        }.getOrNull()
+                                        if (c != null) {
+                                            chats = listOf(c) + chats
+                                            selectedChatId = c.id
+                                            messages = emptyList()
+                                        }
+                                    }
+                                }
+                                val deleteSession: (String) -> Unit = { id ->
+                                    scope.launch {
+                                        runCatching { client.deleteChat(id) }.onFailure {
+                                            statusToast = it.message
+                                            return@launch
+                                        }
+                                        chats = chats.filterNot { it.id == id }
+                                        if (selectedChatId == id) {
+                                            selectedChatId = null
+                                            messages = emptyList()
+                                        }
+                                    }
+                                }
                                 val sectionContent: @Composable (NavSection) -> Unit = { section ->
                                     VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
+                                            apiSources = library.sources,
                                             client = client,
                                             voiceEnabled = settings.moduleVoiceEnabled,
                                             enableVoice = {
@@ -641,14 +752,7 @@ private fun HostSession(
                                             speed = runs.live?.usage?.tps ?: speed.takeIf { speedChat == selectedChatId },
                                             effort = efforts[selectedModelId] ?: 0,
                                             onEffort = { level -> selectedModelId?.let { efforts[it] = level } },
-                                            onEditChat = { id, title, pin ->
-                                                scope.launch {
-                                                    runCatching {
-                                                        client.editChat(id, title, pin)
-                                                        chats = client.listChats()
-                                                    }.onFailure { statusToast = it.message }
-                                                }
-                                            },
+                                            onEditChat = editSession,
                                             toolsEnabled = profile.local && hostConnected,
                                             onPlanTool = selectedModelId?.takeIf { id ->
                                                 runningModels.any { it.modelId == id && !it.isRemoteGpu }
@@ -695,7 +799,7 @@ private fun HostSession(
                                             onAgentMode = onAgentMode,
                                             onRetry = {
                                                 val chat = selectedChatId
-                                                val model = messages.lastOrNull()?.modelId ?: selectedModelId
+                                                val model = selectedModelId ?: messages.lastOrNull()?.modelId
                                                 if (chat != null && runs.live == null) scope.launch {
                                                     runCatching { client.startRun(chat, "", model ?: "auto", profile.agentMode, true, .7f, .9f, null, null) }
                                                         .onSuccess { started ->
@@ -705,6 +809,8 @@ private fun HostSession(
                                                         .onFailure { statusToast = it.message }
                                                 }
                                             },
+                                            onEditMessage = { id, text, temp, topP, max -> revise(id, text, temp, topP, max) },
+                                            onRegenerateMessage = { id, temp, topP, max -> revise(id, null, temp, topP, max) },
                                             onAnswer = { answer ->
                                                 runs.live?.id?.let { id ->
                                                     scope.launch { runCatching { client.answerCard(id, answer) }.onFailure { statusToast = it.message } }
@@ -717,48 +823,27 @@ private fun HostSession(
                                                         .onFailure { statusToast = it.message }
                                                 }
                                             },
+                                            onRefreshMessages = {
+                                                selectedChatId?.let { chat -> scope.launch { runCatching { client.listMessages(chat) }.onSuccess { rows -> if (selectedChatId == chat) messages = rows } } }
+                                                Unit
+                                            },
                                             installedModels = myModels.filter { it.task == "text-generation" || it.task == "image-text-to-text" },
                                             activeRuns = activeRuns,
-                                            unsent = unsent,
+                                            drafts = drafts,
                                             runningModels = runningModels,
                                             selectedModelId = selectedModelId,
                                             onSelectModel = { id ->
                                                 if (!isStreaming) selectedModelId = id
                                                 if (engines[id]?.decisionNeeded == true) engineSheet = id
                                             },
-                                            onCreateChat = {
-                                                runs.detach()
-                                                scope.launch {
-                                                    val c = runCatching {
-                                                        client.createChat(strings.newChat, selectedModelId)
-                                                    }.getOrNull()
-                                                    if (c != null) {
-                                                        chats = listOf(c) + chats
-                                                        selectedChatId = c.id
-                                                        messages = emptyList()
-                                                    }
-                                                }
-                                            },
+                                            onCreateChat = createSession,
                                             onSelectChat = openChat,
-                                            onDeleteChat = { id ->
-                                                scope.launch {
-                                                    runCatching { client.deleteChat(id) }.onFailure {
-                                                        statusToast = it.message
-                                                        return@launch
-                                                    }
-                                                    chats = chats.filterNot { it.id == id }
-                                                    if (selectedChatId == id) {
-                                                        selectedChatId = null
-                                                        messages = emptyList()
-                                                    }
-                                                }
-                                            },
+                                            onDeleteChat = deleteSession,
                                             onSendMessage = { text, temp, topP, maxTok ->
                                                 val model = selectedModelId
                                                 val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
                                                 val remoteGpu = model != null && (runningModels.any { it.modelId == model && it.isRemoteGpu } ||
                                                     model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab"))
-                                                unsent = null
                                                 if (!remoteGpu) {
                                                     val chat = selectedChatId
                                                     scope.launch {
@@ -771,7 +856,7 @@ private fun HostSession(
                                                                     runs.follow(started.runId, started.chat.id, ::runFinished)
                                                                 }
                                                             }
-                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; unsent = text }
+                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; drafts.forChat(chat).let { if (it.text.value.isBlank() && it.files.isEmpty() && it.quote.value == null) it.restore(text) } }
                                                     }
                                                 } else {
                                                 speed = null
@@ -788,7 +873,10 @@ private fun HostSession(
                                                         val req = VetroHostClient.OpenAiChatReq(
                                                             model = model ?: "auto",
                                                             messages = messages.filter { it.role != "tool" }
-                                                                .map { VetroHostClient.OpenAiMsg(it.role, it.content) },
+                                                                .map {
+                                                                    val body = if (it.role == "user") expandQuotesForLlm(it.content, messages.takeWhile { row -> row.id != it.id }) else it.content
+                                                                    VetroHostClient.OpenAiMsg(it.role, body)
+                                                                },
                                                             temperature = temp,
                                                             topP = topP,
                                                             maxTokens = maxTok.takeIf { it > 0 } ?: 4096, effort = reasoning, chatId = chatId,
@@ -861,13 +949,13 @@ private fun HostSession(
                                                 if (settings.moduleRagEnabled) add("rag" to if (ru) "Поиск по файлам (RAG)" else "File search (RAG)")
                                                 if (settings.moduleGraftEnabled) add("graft" to if (ru) "Граф кода Graft" else "Graft code graph")
                                                 if (settings.moduleWebSearchEnabled) add("web" to if (ru) "Веб-поиск и страницы" else "Web search and fetch")
-                                                if (settings.moduleKvCacheEnabled && selectedModelId != null) add("kv" to if (ru) "KV-снимок контекста" else "KV snapshot")
+                                                if (settings.moduleKvCacheEnabled && selectedModelId?.startsWith("api:") == false) add("kv" to if (ru) "KV-снимок контекста" else "KV snapshot")
                                             },
                                             modulesSheet = if (hostConnected) { only, close, insert ->
                                                 NativeModulesChatSheet(
                                                     client = client,
                                                     settings = settings,
-                                                    activeModelId = selectedModelId,
+                                                    activeModelId = selectedModelId?.takeUnless { it.startsWith("api:") },
                                                     activeChatId = selectedChatId,
                                                     only = only,
                                                     onClose = close,
@@ -882,91 +970,98 @@ private fun HostSession(
                                                 }
                                             } else null,
                                             compactMode = !isWideDesktop,
+                                            onOpenHistory = { historyVisible = true },
                                             onOpenModels = { activeSection = NavSection.Models },
                                         )
 
-                                        NavSection.Models -> ModelsHubScreen(
-                                            hfResults = hfResults,
-                                            hfLoading = hfLoading,
-                                            myModels = myModels,
-                                            runningModels = runningModels,
-                                            downloads = downloads,
-                                            storage = storage,
-                                            selectedHfDetail = selectedHfDetail,
-                                            detailLoading = detailLoading,
-                                            onSearchHf = { q, task ->
-                                                scope.launch {
-                                                    hfLoading = true
-                                                    hfResults = runCatching { client.searchHf(q, task) }.getOrDefault(emptyList())
-                                                    hfLoading = false
-                                                }
-                                            },
-                                            onOpenHfDetail = { repoId ->
-                                                scope.launch {
-                                                    detailLoading = true
-                                                    selectedHfDetail = runCatching { client.hfModelDetail(repoId) }
-                                                        .onFailure { statusToast = "Hugging Face: $repoId" }
-                                                        .getOrNull()
-                                                    detailLoading = false
-                                                }
-                                            },
-                                            onDismissHfDetail = { selectedHfDetail = null; detailLoading = false },
-                                            onStartDownload = { name, repo, file, task ->
-                                                scope.launch {
-                                                    runCatching { client.startDownload(name, repo, file, task) }
-                                                        .onSuccess {
-                                                            statusToast = "Скачиваю: $name"
-                                                            downloads = client.listDownloads()
-                                                        }
-                                                        .onFailure { statusToast = it.message }
-                                                }
-                                            },
-                                            onCancelDownload = { id ->
-                                                scope.launch {
-                                                    runCatching { client.cancelDownload(id) }
-                                                    downloads = runCatching { client.listDownloads() }.getOrDefault(downloads)
-                                                }
-                                            },
-                                            onImportLocalModel = { path ->
-                                                scope.launch {
-                                                    runCatching { client.importLocalModel(path) }
-                                                        .onSuccess {
-                                                            statusToast = "Проверяю файл модели"
-                                                            downloads = client.listDownloads()
-                                                        }
-                                                        .onFailure { statusToast = it.message }
-                                                }
-                                            },
-                                            onStartModel = { id ->
-                                                if (engines[id]?.decisionNeeded == true) engineSheet = id else startLocalModel(id)
-                                            },
-                                            onStopModel = { id ->
-                                                scope.launch {
-                                                    runCatching { client.stopModel(id) }.onFailure { statusToast = it.message }
-                                                    runningModels = runCatching { client.listRunningModels() }.getOrDefault(emptyList())
-                                                }
-                                            },
-                                            onDeleteModel = { id ->
-                                                scope.launch {
-                                                    runCatching { client.deleteModel(id) }.onFailure { statusToast = it.message }
-                                                    myModels = runCatching { client.listModels() }.getOrDefault(emptyList())
-                                                    storage = runCatching { client.storageSummary() }.getOrNull()
-                                                }
-                                            },
-                                            onOpenCloudForModel = { repo, file ->
-                                                cloudTarget = repo to file
-                                                activeSection = NavSection.Cloud
-                                            },
-                                            onOpenChatWithModel = { id ->
-                                                selectedModelId = id
-                                                activeSection = NavSection.Chat
-                                            },
-                                            engines = engines,
-                                            engineInstall = engineInstall,
-                                            onInstallEngine = { variant, id -> startAfterInstall = id; installEngine(variant, id) },
-                                            onEngineDetails = { engineSheet = it },
-                                            browseHost = if (profile.local) null else client::browseHost,
-                                        )
+                                        NavSection.Models -> ProviderLibraryScreen(library, keys = {
+                                            settingsPage = 5
+                                            activeSection = NavSection.Settings
+                                        }) { back ->
+                                            ModelsHubScreen(
+                                                onBackToSources = back,
+                                                hfResults = hfResults,
+                                                hfLoading = hfLoading,
+                                                myModels = myModels,
+                                                runningModels = runningModels,
+                                                downloads = downloads,
+                                                storage = storage,
+                                                selectedHfDetail = selectedHfDetail,
+                                                detailLoading = detailLoading,
+                                                onSearchHf = { q, task ->
+                                                    scope.launch {
+                                                        hfLoading = true
+                                                        hfResults = runCatching { client.searchHf(q, task) }.getOrDefault(emptyList())
+                                                        hfLoading = false
+                                                    }
+                                                },
+                                                onOpenHfDetail = { repoId ->
+                                                    scope.launch {
+                                                        detailLoading = true
+                                                        selectedHfDetail = runCatching { client.hfModelDetail(repoId) }
+                                                            .onFailure { statusToast = "Hugging Face: $repoId" }
+                                                            .getOrNull()
+                                                        detailLoading = false
+                                                    }
+                                                },
+                                                onDismissHfDetail = { selectedHfDetail = null; detailLoading = false },
+                                                onStartDownload = { name, repo, file, task ->
+                                                    scope.launch {
+                                                        runCatching { client.startDownload(name, repo, file, task) }
+                                                            .onSuccess {
+                                                                statusToast = "Скачиваю: $name"
+                                                                downloads = client.listDownloads()
+                                                            }
+                                                            .onFailure { statusToast = it.message }
+                                                    }
+                                                },
+                                                onCancelDownload = { id ->
+                                                    scope.launch {
+                                                        runCatching { client.cancelDownload(id) }
+                                                        downloads = runCatching { client.listDownloads() }.getOrDefault(downloads)
+                                                    }
+                                                },
+                                                onImportLocalModel = { path ->
+                                                    scope.launch {
+                                                        runCatching { client.importLocalModel(path) }
+                                                            .onSuccess {
+                                                                statusToast = "Проверяю файл модели"
+                                                                downloads = client.listDownloads()
+                                                            }
+                                                            .onFailure { statusToast = it.message }
+                                                    }
+                                                },
+                                                onStartModel = { id ->
+                                                    if (engines[id]?.decisionNeeded == true) engineSheet = id else startLocalModel(id)
+                                                },
+                                                onStopModel = { id ->
+                                                    scope.launch {
+                                                        runCatching { client.stopModel(id) }.onFailure { statusToast = it.message }
+                                                        runningModels = runCatching { client.listRunningModels() }.getOrDefault(emptyList())
+                                                    }
+                                                },
+                                                onDeleteModel = { id ->
+                                                    scope.launch {
+                                                        runCatching { client.deleteModel(id) }.onFailure { statusToast = it.message }
+                                                        myModels = runCatching { client.listModels() }.getOrDefault(emptyList())
+                                                        storage = runCatching { client.storageSummary() }.getOrNull()
+                                                    }
+                                                },
+                                                onOpenCloudForModel = { repo, file ->
+                                                    cloudTarget = repo to file
+                                                    activeSection = NavSection.Cloud
+                                                },
+                                                onOpenChatWithModel = { id ->
+                                                    selectedModelId = id
+                                                    activeSection = NavSection.Chat
+                                                },
+                                                engines = engines,
+                                                engineInstall = engineInstall,
+                                                onInstallEngine = { variant, id -> startAfterInstall = id; installEngine(variant, id) },
+                                                onEngineDetails = { engineSheet = it },
+                                                browseHost = if (profile.local) null else client::browseHost,
+                                            )
+                                        }
 
                                         NavSection.Pipelines -> PipelinesScreen(
                                             availableModels = myModels,
@@ -1043,6 +1138,16 @@ private fun HostSession(
                                         )
 
                                         NavSection.Settings -> SettingsScreen(
+                                            currentChatModel = selectedModelId?.let { id ->
+                                                val name = library.sources.chatModel(id)?.second?.name
+                                                    ?: myModels.find { it.id == id }?.displayName
+                                                    ?: runningModels.find { it.modelId == id }?.modelName
+                                                id to (name ?: id.substringAfterLast(':'))
+                                            },
+                                            providerSection = { ProviderSettings(library) },
+                                            localMcpSection = if (profile.local) {
+                                                { LocalMcpSettings(client, onToast = { statusToast = it }) }
+                                            } else null,
                                             page = settingsPage,
                                             onPage = { settingsPage = it },
                                             settings = settings,
@@ -1141,7 +1246,19 @@ private fun HostSession(
                                         label = "sectionSwitch",
                                     ) { section -> sectionContent(section) }
                                 } else {
-                                    SectionPager(activeSection, { activeSection = it }, sectionContent)
+                                    SectionPager(
+                                        activeSection, { activeSection = it }, historyVisible, { historyVisible = it },
+                                        history = {
+                                            ChatHistoryPage(chats, selectedChatId, activeRuns,
+                                                close = { historyVisible = false },
+                                                select = { historyVisible = false; openChat(it) },
+                                                create = { historyVisible = false; createSession() },
+                                                settings = { historyVisible = false; settingsPage = 0; activeSection = NavSection.Settings },
+                                                pin = { editSession(it.id, null, !it.pinned) },
+                                                delete = deleteSession, visible = historyVisible && activeSection == NavSection.Chat)
+                                        },
+                                        content = sectionContent,
+                                    )
                                 }
                             }
                         }
@@ -1166,10 +1283,16 @@ private fun HostSession(
                         pair = if (profile.local) ({ openPairingQr() }) else null,
                     )
                 } else {
-                    MobileNavigation(
-                        activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
-                        Modifier.zIndex(VetroStack.Dock),
-                    )
+                    AnimatedVisibility(
+                        visible = activeSection != NavSection.Chat || !historyVisible,
+                        modifier = Modifier.fillMaxSize().zIndex(VetroStack.Dock),
+                        enter = fadeIn(MotionTokens.easeEnter()), exit = fadeOut(MotionTokens.easeExit()),
+                    ) {
+                        MobileNavigation(
+                            activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
+                            Modifier.fillMaxSize(),
+                        )
+                    }
                 }
 
                 engineSheet?.let { id ->

@@ -2,10 +2,13 @@
 //! - Тяжёлые движки (Whisper / Piper) НЕ скачиваются из коробки — устанавливаются только по запросу.
 //! - Для TTS из коробки доступен лёгкий системный синтезатор ОС (Windows SAPI / macOS say / Linux espeak),
 //!   а после ленивой установки подключается локальный нейронный Piper TTS.
-//! - Для ASR поддерживается локальный `whisper-cli` / изолированный `uv` (`faster-whisper`) либо
-//!   умная рекомендация Google Colab T4 для быстрой транскрибации.
+//! Диктовка использует отдельные локальные процессы и языковые пакеты.
 
-use anyhow::{bail, ensure, Context, Result};
+pub mod dictation;
+pub mod dictionary;
+mod pack;
+
+use anyhow::{bail, ensure, Result};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -14,20 +17,12 @@ use std::process::Command;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceStatus {
     pub asr_ready: bool,
-    pub asr_engine: String, // "whisper_cpp" | "faster_whisper_uv" | "not_installed"
+    pub asr_engine: String, // "whisper_cpp" | "not_installed"
     pub tts_ready: bool,
     pub tts_engine: String, // "piper" | "os_native_tts" | "not_installed"
     pub uv_available: bool,
     pub lazy_install_dir: String,
     pub colab_t4_hint: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TranscribeResponse {
-    pub text: String,
-    pub engine: String,
-    pub language: String,
-    pub duration_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -44,17 +39,8 @@ pub fn voice_dir(engines_dir: &Path) -> PathBuf {
 
 pub fn detect_voice_status(engines_dir: &Path) -> VoiceStatus {
     let vdir = voice_dir(engines_dir);
-    let whisper_bin = find_binary("whisper-cli").or_else(|| find_binary("whisper"));
-    let uv_venv_python = venv_python_path(&vdir);
-    let has_uv_whisper = uv_venv_python.is_file() && vdir.join(".whisper-ready").is_file();
-
-    let (asr_ready, asr_engine) = if whisper_bin.is_some() {
-        (true, "whisper_cpp".to_string())
-    } else if has_uv_whisper {
-        (true, "faster_whisper_uv".to_string())
-    } else {
-        (false, "not_installed".to_string())
-    };
+    let asr_ready = pack::has_weights(&vdir);
+    let asr_engine = if asr_ready { "whisper_cpp" } else { "not_installed" }.to_owned();
 
     let piper_bin = find_binary("piper").or_else(|| {
         let p = vdir.join(if cfg!(windows) { "piper.exe" } else { "piper" });
@@ -84,10 +70,10 @@ pub fn detect_voice_status(engines_dir: &Path) -> VoiceStatus {
     }
 }
 
-/// Ленивая установка изолированного Python/uv окружения для Whisper ASR / Piper TTS (только по нажатию пользователя).
+/// Ленивая установка изолированного Python/uv окружения для Piper TTS (только по нажатию пользователя).
 pub fn lazy_install_component(engines_dir: &Path, component: &str) -> Result<String> {
     let uv = find_binary("uv").ok_or_else(|| {
-        anyhow::anyhow!("Инструмент `uv` не найден в PATH. Установите uv или бинарный whisper-cli/piper вручную.")
+        anyhow::anyhow!("Инструмент `uv` не найден в PATH. Установите uv или бинарный piper вручную.")
     })?;
     let vdir = voice_dir(engines_dir);
     std::fs::create_dir_all(&vdir)?;
@@ -102,7 +88,6 @@ pub fn lazy_install_component(engines_dir: &Path, component: &str) -> Result<Str
     }
 
     let pkg = match component {
-        "asr" | "whisper" => "faster-whisper",
         "tts" | "piper" => "piper-tts",
         other => bail!("Неизвестный голосовой компонент: {other}"),
     };
@@ -127,92 +112,9 @@ pub fn lazy_install_component(engines_dir: &Path, component: &str) -> Result<Str
         );
     }
 
-    if pkg == "faster-whisper" {
-        let mut fetch = Command::new(&py);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut fetch, 0x08000000);
-        let result = fetch.args(["-c", "from faster_whisper.utils import download_model; download_model('small')"]).output()?;
-        ensure!(result.status.success(), "Не удалось скачать веса Whisper small: {}", String::from_utf8_lossy(&result.stderr));
-        std::fs::write(vdir.join(".whisper-ready"), "1")?;
-    } else {
-        std::fs::write(vdir.join(".piper-ready"), "1")?;
-    }
+    std::fs::write(vdir.join(".piper-ready"), "1")?;
 
     Ok(format!("Компонент {pkg} установлен в изолированное окружение {}", venv_dir.display()))
-}
-
-/// Распознавание речи (WAV base64 -> текст) через установленный локальный ASR.
-pub fn transcribe_wav_b64(
-    engines_dir: &Path,
-    audio_b64: &str,
-    language: Option<&str>,
-) -> Result<TranscribeResponse> {
-    let t0 = std::time::Instant::now();
-    let wav_bytes = STANDARD
-        .decode(audio_b64.trim())
-        .context("Некорректные base64 аудиоданные")?;
-    ensure!(
-        !wav_bytes.is_empty() && wav_bytes.len() <= 25 * 1024 * 1024,
-        "Размер аудио должен быть от 1 байта до 25 МБ"
-    );
-
-    let tmp = tempfile::Builder::new().suffix(".wav").tempfile()?;
-    std::fs::write(tmp.path(), &wav_bytes)?;
-    let lang = language.filter(|s| !s.trim().is_empty()).unwrap_or("auto");
-
-    if let Some(whisper_bin) = find_binary("whisper-cli").or_else(|| find_binary("whisper")) {
-        let mut cmd = Command::new(whisper_bin);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-        cmd.args(["-f", tmp.path().to_str().unwrap_or(""), "-nt"]);
-        if lang != "auto" {
-            cmd.args(["-l", lang]);
-        }
-        let out = cmd.output()?;
-        ensure!(
-            out.status.success(),
-            "whisper-cli завершился с ошибкой: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        return Ok(TranscribeResponse {
-            text: String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            engine: "whisper_cpp".into(),
-            language: lang.into(),
-            duration_ms: t0.elapsed().as_millis() as u64,
-        });
-    }
-
-    let vdir = voice_dir(engines_dir);
-    let py = venv_python_path(&vdir);
-    if py.is_file() && vdir.join(".whisper-ready").is_file() {
-        let script = r#"
-import sys
-from faster_whisper import WhisperModel
-wav_path, lang = sys.argv[1], sys.argv[2]
-model = WhisperModel("small", device="cpu", compute_type="int8")
-segs, info = model.transcribe(wav_path, language=None if lang == "auto" else lang)
-print(" ".join(s.text.strip() for s in segs))
-"#;
-        let mut cmd = Command::new(py);
-        #[cfg(windows)]
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
-        let out = cmd
-            .args(["-c", script, tmp.path().to_str().unwrap_or(""), lang])
-            .output()?;
-        ensure!(
-            out.status.success(),
-            "faster-whisper завершился с ошибкой: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        return Ok(TranscribeResponse {
-            text: String::from_utf8_lossy(&out.stdout).trim().to_string(),
-            engine: "faster_whisper_uv".into(),
-            language: lang.into(),
-            duration_ms: t0.elapsed().as_millis() as u64,
-        });
-    }
-
-    bail!("ASR-движок (Whisper) ещё не установлен. Включите «Голосовой контур» и нажмите «Установить ASR» в Настройках.")
 }
 
 /// Синтез речи (текст -> WAV base64 или системное воспроизведение) через Piper или нативный TTS ОС.

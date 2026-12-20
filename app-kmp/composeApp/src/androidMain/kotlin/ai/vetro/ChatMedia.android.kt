@@ -28,7 +28,7 @@ private fun copyToOutbox(context: android.content.Context, uri: android.net.Uri)
     dir.listFiles()?.filter { System.currentTimeMillis() - it.lastModified() > 86_400_000L }?.forEach(File::delete)
     val target = File(dir, java.util.UUID.randomUUID().toString() + "-" + name.filter { it.isLetterOrDigit() || it in "._-" }.takeLast(60))
     resolver.openInputStream(uri)!!.use { input -> target.outputStream().use { input.copyTo(it) } }
-    return shrinkIfHuge(PickedFile(name, mime, target))
+    return shrinkIfHuge(PickedFile(name, mime, target, ownsFile = true))
 }
 
 /** Phones produce 30-50 MB originals. Anything above 20 MB is re-encoded so heating and Wi-Fi time stay low. */
@@ -44,7 +44,7 @@ private fun shrinkIfHuge(picked: PickedFile): PickedFile {
     small.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 86, it) }
     bitmap.recycle()
     picked.file.delete()
-    return PickedFile(picked.name.substringBeforeLast('.') + ".jpg", "image/jpeg", small)
+    return PickedFile(picked.name.substringBeforeLast('.') + ".jpg", "image/jpeg", small, ownsFile = true)
 }
 
 @Composable
@@ -58,7 +58,8 @@ internal actual fun rememberChatMedia(
             runCatching {
                 withContext(Dispatchers.IO) {
                     val resolver = context.contentResolver
-                    if (textFirst) {
+                    val mime = resolver.getType(uri) ?: "application/octet-stream"
+                    if (textFirst && !mime.startsWith("image/")) {
                         val name = resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                             if (it.moveToFirst()) it.getString(0) else null
                         } ?: "file.txt"
@@ -71,20 +72,22 @@ internal actual fun rememberChatMedia(
                                 data.write(buf, 0, n)
                             }
                         }
-                        // Small UTF-8 text stays inline; everything else travels as a binary attachment.
-                        runCatching { attachment(name, data.toByteArray()) }.getOrNull()?.let { return@withContext it }
+                        // Small UTF-8 text stays as a removable file card and is inlined on send.
+                        runCatching { attachment(name, data.toByteArray()) }.getOrNull()?.let { inline ->
+                            return@withContext PickedFile(name, mime, File(name), ownsFile = false, inlineText = inline)
+                        }
                     }
                     copyToOutbox(context, uri)
                 }
-            }.onSuccess { if (it is String) insert(it) else attach(it as PickedFile) }
+            }.onSuccess { attach(it) }
                 .onFailure { notify("Не удалось открыть файл") }
         }
     }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) importAttachment(uri, textFirst = true)
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        uris.take(10).forEach { importAttachment(it, textFirst = true) }
     }
-    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        if (uri != null) importAttachment(uri, textFirst = false)
+    val photos = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(10)) { uris ->
+        uris.forEach { importAttachment(it, textFirst = false) }
     }
     var shot by remember { mutableStateOf<PickedFile?>(null) }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
@@ -95,7 +98,7 @@ internal actual fun rememberChatMedia(
     fun launchCamera() {
         val dir = File(context.cacheDir, "outbox").apply { mkdirs() }
         val file = File(dir, java.util.UUID.randomUUID().toString() + "-camera.jpg")
-        shot = PickedFile("camera-" + System.currentTimeMillis() / 1000 + ".jpg", "image/jpeg", file)
+        shot = PickedFile("camera-" + System.currentTimeMillis() / 1000 + ".jpg", "image/jpeg", file, ownsFile = true)
         camera.launch(FileProvider.getUriForFile(context, context.packageName + ".fileprovider", file))
     }
     val cameraPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
@@ -140,7 +143,7 @@ internal actual fun rememberChatMedia(
 }
 
 @Suppress("MissingPermission")
-internal actual suspend fun recordVoice(stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
+internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
     val channel = AudioFormat.CHANNEL_IN_MONO
     val encoding = AudioFormat.ENCODING_PCM_16BIT
     val size = AudioRecord.getMinBufferSize(16000, channel, encoding).coerceAtLeast(8192)
@@ -150,12 +153,13 @@ internal actual suspend fun recordVoice(stop: () -> Boolean): ByteArray = withCo
         mic.startRecording()
         check(mic.recordingState == AudioRecord.RECORDSTATE_RECORDING) { "Не удалось начать запись" }
         val data = ByteArrayOutputStream()
-        val buffer = ByteArray(3200)
+        val buffer = ByteArray(960)
         while (!stop() && data.size() < PCM_LIMIT) {
             ensureActive()
             val n = mic.read(buffer, 0, minOf(buffer.size, PCM_LIMIT - data.size()))
             check(n > 0) { "Запись прервана" }
             data.write(buffer, 0, n)
+            onLevel(pcmLevel(buffer, n))
         }
         wav(data.toByteArray())
     } finally {

@@ -54,11 +54,21 @@ internal fun NativeModulesSettingsSection(
     var mcpServers by remember { mutableStateOf<List<McpServerRecord>>(emptyList()) }
     var discoveredByServer by remember { mutableStateOf<Map<String, List<McpDiscoveredTool>>>(emptyMap()) }
     var pendingDangerCall by remember { mutableStateOf<Pair<McpServerRecord, McpDiscoveredTool>?>(null) }
+    var nativeTools by remember { mutableStateOf<List<NativeToolStatus>>(emptyList()) }
+    var installingToolId by remember { mutableStateOf<String?>(null) }
+    var skillsCount by remember { mutableStateOf(0) }
 
     var kvSnapshots by remember { mutableStateOf<List<KvSnapshotRecord>>(emptyList()) }
-    var voiceStatus by remember { mutableStateOf<VoiceStatus?>(null) }
     var busyVoiceInstall by remember { mutableStateOf(false) }
-    var voiceOffer by remember { mutableStateOf<VoiceStatus?>(null) }
+    val voiceLang = if (ai.vetro.ui.i18n.vetroStrings().langCode == "en") "en" else "ru"
+    var voiceOffer by remember(voiceLang) { mutableStateOf<VetroHostClient.VoicePack?>(null) }
+    var packReady by remember(voiceLang) { mutableStateOf(false) }
+    LaunchedEffect(client, settings.moduleVoiceEnabled, voiceLang, voiceOffer == null) {
+        if (settings.moduleVoiceEnabled && voiceOffer == null) {
+            packReady = runCatching { client.voicePack(voiceLang).installed }.getOrDefault(false)
+        }
+    }
+
 
     LaunchedEffect(
         settings.moduleGraftEnabled,
@@ -73,8 +83,9 @@ internal fun NativeModulesSettingsSection(
             mcpPresets = runCatching { client.listMcpPresets() }.getOrDefault(emptyList())
             mcpServers = runCatching { client.listMcpServers() }.getOrDefault(emptyList())
         }
+        nativeTools = runCatching { client.listNativeBinaries() }.getOrDefault(emptyList())
+        skillsCount = runCatching { client.listSkills().size }.getOrDefault(0)
         if (settings.moduleKvCacheEnabled) kvSnapshots = runCatching { client.listKvSnapshots() }.getOrDefault(emptyList())
-        if (settings.moduleVoiceEnabled) voiceStatus = runCatching { client.voiceStatus() }.getOrNull()
     }
 
     Column(
@@ -213,13 +224,69 @@ internal fun NativeModulesSettingsSection(
 
         HorizontalDivider(color = colors.divider)
 
-        // 3. Встроенный менеджер MCP-серверов
+        // 3. Встроенный менеджер MCP-серверов и нативные бинарники Computer Use / Браузера
         ModuleSwitchRow(
-            title = "3. Встроенный менеджер MCP-серверов",
-            subtitle = "Подключение MCP-инструментов в пару кликов с обязательным подтверждением опасных операций",
+            title = "3. MCP-серверы, Computer Use и Браузер",
+            subtitle = "Постоянные MCP-сессии с компактной подгрузкой схем для локальных моделей + подтверждение опасных действий. Скиллов и ролей: $skillsCount",
             checked = settings.moduleMcpEnabled,
             onCheckedChange = { onUpdateSettings(settings.copy(moduleMcpEnabled = it)) },
         )
+        if (local && nativeTools.isNotEmpty()) {
+            Column(
+                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text("Нативные бинарники (без Docker, Node и Python)", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
+                nativeTools.forEach { tool ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.card).padding(10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "${tool.name} v${tool.version} · ${tool.license}" + if (tool.installed) " · Установлен" else " · ${tool.sizeHint}",
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(tool.description, color = colors.textMuted, fontSize = 11.sp)
+                        }
+                        if (tool.installed && tool.source == "managed") {
+                            MotionTextButton(
+                                enabled = installingToolId == null,
+                                onClick = {
+                                    scope.launch {
+                                        runCatching { client.uninstallNativeBinary(tool.id) }
+                                            .onSuccess {
+                                                nativeTools = runCatching { client.listNativeBinaries() }.getOrDefault(nativeTools)
+                                                onToast("Удалён бинарник «${tool.name}»")
+                                            }
+                                            .onFailure { onToast("Ошибка удаления: ${it.message}") }
+                                    }
+                                },
+                            ) { Text("Удалить", color = colors.onDanger, fontSize = 11.sp) }
+                        } else if (!tool.installed && tool.supported) {
+                            MotionOutlinedButton(
+                                enabled = installingToolId == null,
+                                onClick = {
+                                    installingToolId = tool.id
+                                    scope.launch {
+                                        runCatching { client.installNativeBinary(tool.id) }
+                                            .onSuccess {
+                                                nativeTools = runCatching { client.listNativeBinaries() }.getOrDefault(nativeTools)
+                                                onToast("Установлен «${tool.name}»")
+                                            }
+                                            .onFailure { onToast("Ошибка установки ${tool.name}: ${it.message}") }
+                                        installingToolId = null
+                                    }
+                                },
+                            ) { Text(if (installingToolId == tool.id) "Скачиваю..." else "Скачать", fontSize = 11.sp) }
+                        }
+                    }
+                }
+            }
+        }
         if (settings.moduleMcpEnabled && local) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
@@ -348,117 +415,56 @@ internal fun NativeModulesSettingsSection(
 
         HorizontalDivider(color = colors.divider)
 
-        // 5. Голосовой контур (ASR + TTS, ленивая установка)
+        val english = voiceLang == "en"
         ModuleSwitchRow(
-            title = "5. Голосовой контур (ASR Whisper + локальный TTS)",
-            subtitle = voiceStatus?.let {
-                "ASR: ${it.asrEngine} · TTS: ${it.ttsEngine} (тяжёлые пакеты ставятся только по запросу)"
-            } ?: "Лениво подключаемый модуль голоса для любой локальной LLM",
+            title = if (english) "5. Voice" else "5. Голос",
+            subtitle = if (english) "Dictation and spoken replies on your PC" else "Диктовка и озвучивание ответов на ПК",
             checked = settings.moduleVoiceEnabled,
-            onCheckedChange = { on ->
-                onUpdateSettings(settings.copy(moduleVoiceEnabled = on))
-                // Switching the voice loop on is the moment to offer the models it cannot work without.
-                if (on) scope.launch {
-                    val status = runCatching { client.voiceStatus() }.getOrNull()
-                    voiceStatus = status
-                    if (status != null && (!status.asrReady || !status.ttsReady)) voiceOffer = status
-                }
-            },
+            onCheckedChange = { on -> onUpdateSettings(settings.copy(moduleVoiceEnabled = on)) },
         )
-        if (settings.moduleVoiceEnabled && local) {
+        VoiceDictionarySettings(client, onToast)
+        if (settings.moduleVoiceEnabled) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                voiceStatus?.let { vs ->
-                    Text(vs.colabT4Hint, color = colors.textSecondary, fontSize = 11.sp)
-                }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    MotionOutlinedButton(
-                        enabled = !busyVoiceInstall,
-                        onClick = {
-                            busyVoiceInstall = true
-                            scope.launch {
-                                runCatching { client.installVoiceComponent("asr") }
-                                    .onSuccess {
-                                        voiceStatus = client.voiceStatus()
-                                        onToast("Whisper ASR установлен в изолированное окружение uv")
-                                    }
-                                    .onFailure { onToast("Ошибка установки ASR: ${it.message}") }
-                                busyVoiceInstall = false
-                            }
-                        },
-                    ) { Text(if (busyVoiceInstall) "Установка…" else "Установить Whisper ASR (uv)", fontSize = 12.sp) }
-                    MotionOutlinedButton(
+                    if (packReady) ModelPill(if (english) "English installed" else "Русский пакет установлен", accent = false)
+                    else MotionOutlinedButton(onClick = {
+                        scope.launch {
+                            runCatching { client.voicePack(voiceLang) }.onSuccess {
+                                if (it.installed) packReady = true else voiceOffer = it
+                            }.onFailure { onToast(if (english) "Host unavailable" else "ПК недоступен") }
+                        }
+                    }) { Text(if (english) "English language pack" else "Русский языковой пакет", fontSize = 12.sp) }
+                    if (local) MotionOutlinedButton(
                         enabled = !busyVoiceInstall,
                         onClick = {
                             busyVoiceInstall = true
                             scope.launch {
                                 runCatching { client.installVoiceComponent("tts") }
                                     .onSuccess {
-                                        voiceStatus = client.voiceStatus()
                                         onToast("Piper TTS установлен в изолированное окружение uv")
                                     }
                                     .onFailure { onToast("Ошибка установки TTS: ${it.message}") }
                                 busyVoiceInstall = false
                             }
                         },
-                    ) { Text("Установить Piper TTS (uv)", fontSize = 12.sp) }
-                    MotionTextButton(onClick = {
+                    ) { Text(if (english) "Install Piper TTS" else "Установить Piper TTS", fontSize = 12.sp) }
+                    if (local) MotionTextButton(onClick = {
                         scope.launch {
-                            runCatching { client.speakText("Голосовой контур Vetro AI готов к работе.", playLocally = true) }
+                            runCatching { client.speakText(if (english) "Vetro Mind is ready." else "Vetro Mind готов к работе.", playLocally = local) }
                                 .onSuccess { onToast("Тест TTS выполнен (${it.engine})") }
                                 .onFailure { onToast("Ошибка TTS: ${it.message}") }
                         }
-                    }) { Text("Тест озвучивания", color = colors.accentText, fontSize = 12.sp) }
+                    }) { Text(if (english) "Test speech" else "Тест озвучивания", color = colors.accentText, fontSize = 12.sp) }
                 }
             }
         }
     }
 
     voiceOffer?.let { offer ->
-        CollectionSheet("Скачать модели для голоса?", { voiceOffer = null }) {
-            val dismiss = LocalSheetDismiss.current
-            Text(
-                "Голосовому контуру нужны две модели. Они ставятся на хост в изолированное окружение и не нужны, пока вы не используете голос.",
-                color = colors.textSecondary, fontSize = 14.sp, lineHeight = 20.sp,
-            )
-            @Composable fun need(name: String, detail: String, ready: Boolean) {
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.card).padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(name, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
-                        Text(detail, color = colors.textMuted, fontSize = 12.sp)
-                    }
-                    ModelPill(if (ready) "Установлено" else "Нужно скачать", accent = !ready)
-                }
-            }
-            need("Whisper ASR", "Распознавание речи (faster-whisper, модель small)", offer.asrReady)
-            need("Piper TTS", "Озвучивание ответов, работает локально", offer.ttsReady)
-            if (!offer.uvAvailable) Text(
-                "На хосте не найден uv: установка может не пройти. Установите uv и повторите.",
-                color = colors.onWarning, fontSize = 12.sp,
-            )
-            VetroPrimaryButton(
-                text = "Скачать", height = 48.dp, modifier = Modifier.fillMaxWidth(),
-                onClick = {
-                    dismiss()
-                    busyVoiceInstall = true
-                    onToast("Скачиваю модели голоса…")
-                    scope.launch {
-                        var failed: String? = null
-                        if (!offer.asrReady) runCatching { client.installVoiceComponent("asr") }.onFailure { failed = "ASR: ${it.message}" }
-                        if (failed == null && !offer.ttsReady) runCatching { client.installVoiceComponent("tts") }.onFailure { failed = "TTS: ${it.message}" }
-                        voiceStatus = runCatching { client.voiceStatus() }.getOrNull() ?: voiceStatus
-                        busyVoiceInstall = false
-                        onToast(failed?.let { "Не удалось установить $it" } ?: "Голосовой контур готов")
-                    }
-                },
-            )
-            VetroSecondaryButton("Позже", dismiss, Modifier.fillMaxWidth(), height = 44.dp)
-        }
+        VoicePackSheet(client, offer, {}, onToast) { voiceOffer = null }
     }
 
     // Явное подтверждение опасной MCP-операции
