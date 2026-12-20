@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.animation.AnimatedContent
+import ai.vetro.ui.theme.VetroSky
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
@@ -78,7 +79,7 @@ enum class OnboardingStep {
 
 /**
  * Unified 3-step Swipe Onboarding matching the user's flagship mobile/desktop mockups:
- * 1) Language: swipeable giant "En" / "Ru" over obsidian/white + warm top glow
+ * 1) Language: swipeable giant "En" / "Ru" over obsidian/white + cool top glow
  * 2) Theme: swipeable Moon "DARK" / Sun "LIGHT" with live dark<->light screen morph
  * 3) Connect: Cobalt-blue isometric GPU+Phone hero banner + monochrome capsule URL / Connect / QR controls
  */
@@ -155,12 +156,12 @@ private fun OnboardingTopGlowBackdrop(
         label = "onboardBg",
     )
     val glowPrimary by animateColorAsState(
-        targetValue = if (isDark) Color(0x9E6F4023) else Color(0xFFFDE1CE),
+        targetValue = if (isDark) VetroSky.Dark else VetroSky.Light,
         animationSpec = MotionTokens.tweenEmphasized(),
         label = "glowPrimary",
     )
     val glowSecondary by animateColorAsState(
-        targetValue = if (isDark) Color(0x5221273A) else Color(0x88FCECE2),
+        targetValue = if (isDark) VetroSky.Slate else VetroSky.Mist,
         animationSpec = MotionTokens.tweenEmphasized(),
         label = "glowSecondary",
     )

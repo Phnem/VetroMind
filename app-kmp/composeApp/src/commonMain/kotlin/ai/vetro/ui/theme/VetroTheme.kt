@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.sp
 
 /**
  * Vetro Mind visual system:
- * - Palette & atmospheric backdrop from Vetro Fixik (calm charcoal dark / warm linen light + Vetro Azure accent).
+ * - Palette & atmospheric backdrop from Vetro Fixik (charcoal dark / cool white light + Vetro Azure accent).
  * - Geometry, concentricity, spacing grid (4dp), and motion tokens from Vetro Design Guidelines & Vetro Modules.
  */
 @Immutable
@@ -323,11 +323,14 @@ fun VetroTheme(
     }
 }
 
-/**
- * Vetro Fixik atmospheric canvas:
- * Quiet charcoal (dark) or warm linen (light) ground with three restrained radial light pools
- * so frosted glass surfaces have real tonal nuance to diffuse.
- */
+/** Shared with the animated language and theme picker. */
+internal object VetroSky {
+    val Dark = Color(0x88194791)
+    val Light = Color(0xBFDCECF9)
+    val Slate = Color(0x553E7593)
+    val Mist = Color(0x66EAF3FC)
+}
+
 @Composable
 fun VetroAtmosphericCanvas(
     modifier: Modifier = Modifier,
@@ -344,7 +347,7 @@ fun VetroAtmosphericCanvas(
                 // Cobalt sky from the connection screen
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x88194791), Color(0x36254075), Color.Transparent),
+                        colors = listOf(VetroSky.Dark, Color(0x36254075), Color.Transparent),
                         center = Offset(w * 0.36f, -h * 0.04f),
                         radius = maxOf(w, h) * 0.62f,
                     )
@@ -352,24 +355,15 @@ fun VetroAtmosphericCanvas(
                 // Cool slate subtle corner balance
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0x553E7593), Color.Transparent),
+                        colors = listOf(VetroSky.Slate, Color.Transparent),
                         center = Offset(w * 0.90f, h * 0.14f),
                         radius = maxOf(w, h) * 0.50f,
                     )
                 )
-                // Restrained warm glow lower-right
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x408F5E46), Color.Transparent),
-                        center = Offset(w * 0.95f, h * 0.96f),
-                        radius = maxOf(w, h) * 0.48f,
-                    )
-                )
             } else {
-                // Crisp pure white ground with soft warm peach top glow
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(Color(0xD9FDE1CE), Color(0x66FFF1E7), Color.Transparent),
+                        colors = listOf(VetroSky.Light, VetroSky.Mist, Color.Transparent),
                         center = Offset(w * 0.48f, -h * 0.04f),
                         radius = maxOf(w, h) * 0.58f,
                     )
