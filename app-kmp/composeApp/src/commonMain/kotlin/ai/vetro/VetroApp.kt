@@ -199,6 +199,9 @@ private fun HostSession(
 
     var chats by remember { mutableStateOf<List<ChatSession>>(emptyList()) }
     var selectedChatId by remember { mutableStateOf<String?>(null) }
+    var projects by remember { mutableStateOf<List<ChatProject>>(emptyList()) }
+    var selectedProjectId by remember { mutableStateOf<String?>(null) }
+    var showProjects by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessageRecord>>(emptyList()) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     val efforts = remember { mutableStateMapOf<String, Int>() }
@@ -343,6 +346,9 @@ private fun HostSession(
         val fresh = client.listChats()
         if (fresh != chats) {
             chats = fresh
+            if (fresh.any { chat -> chat.projectId != null && projects.none { it.id == chat.projectId } }) {
+                runCatching { client.listProjects() }.onSuccess { projects = it }
+            }
             val changed = open != null && fresh.firstOrNull { it.id == open }?.updatedAtMs != known[open]
             if (open != null && changed && mine == null && runs.live == null && !isStreaming) messages = client.listMessages(open)
         }
@@ -388,6 +394,7 @@ private fun HostSession(
         scope.launch { optional { backends = client.backends() } }
         scope.launch { optional { refreshModels() } }
         scope.launch { optional { chats = client.listChats() } }
+        scope.launch { optional { projects = client.listProjects() } }
         scope.launch { optional { savedPipelines = client.listPipelines() } }
         scope.launch { optional { secretStatuses = client.secretsStatus() } }
         scope.launch {
@@ -528,12 +535,16 @@ private fun HostSession(
         }
     }
 
+    // A late history response must never switch the active workspace after another selection.
+    var selectionVersion by remember(client) { mutableStateOf(0) }
     val openChat: (String) -> Unit = { id ->
+        val request = ++selectionVersion
         if (!isStreaming) scope.launch {
             runCatching { client.listMessages(id) }.onSuccess { rows ->
-                if (!isStreaming) {
+                if (!isStreaming && request == selectionVersion && chats.any { it.id == id }) {
                     if (runs.live?.chatId != id) runs.detach()
                     selectedChatId = id
+                    selectedProjectId = chats.find { it.id == id }?.projectId
                     messages = rows
                     activeRuns.firstOrNull { it.chatId == id }?.let { runs.follow(it.id, id, ::runFinished) }
                     val model = rows.lastOrNull()?.modelId ?: chats.find { it.id == id }?.modelId
@@ -625,6 +636,22 @@ private fun HostSession(
             return@VetroTheme
         }
 
+        fun switchProject(id: String?, forceNew: Boolean = false) {
+            if (!isStreaming && (forceNew || id != selectedProjectId)) {
+                selectionVersion++
+                runs.detach()
+                selectedProjectId = id
+                selectedChatId = null
+                messages = emptyList()
+                historyVisible = false
+                activeSection = NavSection.Chat
+            }
+        }
+        if (showProjects) ProjectSheet(client, profile.local, projects, selectedProjectId,
+            refresh = { projects = it }, choose = { switchProject(it?.id) }, close = { showProjects = false })
+        LaunchedEffect(historyVisible, selectedProjectId) {
+            if (historyVisible || selectedProjectId != null) runCatching { client.listProjects() }.onSuccess { projects = it }
+        }
         // Main Application Shell (Vetro Fixik Desktop Sidebar Dock / Vetro Collection Mobile Frosted Capsule Dock)
         VetroAtmosphericCanvas {
             BoxWithConstraints(
@@ -637,7 +664,7 @@ private fun HostSession(
 
                 // The backdrop must include the opaque background, otherwise sharp text
                 // shows through the translucent parts of the recorded layer.
-                VetroAtmosphericCanvas(Modifier.vetroBackdropSource(backdrop)) {
+                WorkspaceBackground(isWideDesktop, Modifier.vetroBackdropSource(backdrop)) {
                 Row(Modifier.fillMaxSize()) {
                     if (isWideDesktop) {
                             Spacer(Modifier.width(78.dp))
@@ -710,19 +737,7 @@ private fun HostSession(
                                         }.onFailure { statusToast = it.message }
                                     }
                                 }
-                                val createSession: () -> Unit = {
-                                    runs.detach()
-                                    scope.launch {
-                                        val c = runCatching {
-                                            client.createChat(strings.newChat, selectedModelId)
-                                        }.getOrNull()
-                                        if (c != null) {
-                                            chats = listOf(c) + chats
-                                            selectedChatId = c.id
-                                            messages = emptyList()
-                                        }
-                                    }
-                                }
+                                val createSession: () -> Unit = { switchProject(selectedProjectId, forceNew = true) }
                                 val deleteSession: (String) -> Unit = { id ->
                                     scope.launch {
                                         runCatching { client.deleteChat(id) }.onFailure {
@@ -737,10 +752,13 @@ private fun HostSession(
                                     }
                                 }
                                 val sectionContent: @Composable (NavSection) -> Unit = { section ->
-                                    VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
+                                    SectionSurface(isWideDesktop, section == NavSection.Chat) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
                                             apiSources = library.sources,
+                                            projectId = selectedProjectId, projects = projects,
+                                            onProjects = { showProjects = true },
+                                            onNewInProject = { switchProject(it, forceNew = true) },
                                             client = client,
                                             voiceEnabled = settings.moduleVoiceEnabled,
                                             enableVoice = {
@@ -773,12 +791,13 @@ private fun HostSession(
                                                 }
                                             },
                                             onSaveTool = { output ->
+                                                val request = ++selectionVersion
                                                 val chatId = selectedChatId ?: client.createChat(
                                                     output.lineSequence().first().take(36),
-                                                    selectedModelId,
+                                                    selectedModelId, selectedProjectId,
                                                 ).also {
                                                     chats = listOf(it) + chats
-                                                    selectedChatId = it.id
+                                                    if (request == selectionVersion) selectedChatId = it.id
                                                 }.id
                                                 val item = client.appendMessage(chatId, "tool", output, selectedModelId)
                                                 if (selectedChatId == chatId) messages = messages + item
@@ -840,23 +859,25 @@ private fun HostSession(
                                             onSelectChat = openChat,
                                             onDeleteChat = deleteSession,
                                             onSendMessage = { text, temp, topP, maxTok ->
+                                                val request = ++selectionVersion
                                                 val model = selectedModelId
+                                                val project = selectedProjectId
                                                 val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
                                                 val remoteGpu = model != null && (runningModels.any { it.modelId == model && it.isRemoteGpu } ||
                                                     model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab"))
                                                 if (!remoteGpu) {
                                                     val chat = selectedChatId
                                                     scope.launch {
-                                                        runCatching { client.startRun(chat, text, model ?: "auto", profile.agentMode, false, temp, topP, maxTok.takeIf { it > 0 }, reasoning) }
+                                                        runCatching { client.startRun(chat, text, model ?: "auto", profile.agentMode, false, temp, topP, maxTok.takeIf { it > 0 }, reasoning, projectId = project) }
                                                             .onSuccess { started ->
                                                                 if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
-                                                                if (selectedChatId == chat) {
+                                                                if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
                                                                     selectedChatId = started.chat.id
                                                                     started.message?.let { messages = messages + it }
                                                                     runs.follow(started.runId, started.chat.id, ::runFinished)
                                                                 }
                                                             }
-                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; drafts.forChat(chat).let { if (it.text.value.isBlank() && it.files.isEmpty() && it.quote.value == null) it.restore(text) } }
+                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; drafts.forChat(chat, project).let { if (it.text.value.isBlank() && it.files.isEmpty() && it.quote.value == null) it.restore(text) } }
                                                     }
                                                 } else {
                                                 speed = null
@@ -864,7 +885,7 @@ private fun HostSession(
                                                 streamingReply = ""
                                                 scope.launch {
                                                     try {
-                                                        val chatId = selectedChatId ?: client.createChat(text.take(40), model).also {
+                                                        val chatId = selectedChatId ?: client.createChat(text.take(40), model, project).also {
                                                             chats = listOf(it) + chats
                                                             selectedChatId = it.id
                                                         }.id
@@ -1255,6 +1276,8 @@ private fun HostSession(
                                                 create = { historyVisible = false; createSession() },
                                                 settings = { historyVisible = false; settingsPage = 0; activeSection = NavSection.Settings },
                                                 pin = { editSession(it.id, null, !it.pinned) },
+                                                projects = projects, activeProject = selectedProjectId,
+                                                newInProject = { switchProject(it, forceNew = true) },
                                                 delete = deleteSession, visible = historyVisible && activeSection == NavSection.Chat)
                                         },
                                         content = sectionContent,
@@ -1395,4 +1418,26 @@ private fun HostSession(
             }
         }
     }
+}
+
+@Composable
+internal fun SectionSurface(desktop: Boolean, chat: Boolean, content: @Composable () -> Unit) {
+    if (!desktop) {
+        VetroAtmosphericCanvas(Modifier.fillMaxSize()) { content() }
+        return
+    }
+    val dark = LocalVetroColors.current.isDark
+    val base = if (dark) Color(0xFF13161B) else Color.White
+    val layer = if (dark) Color(0xFF202735) else Color(0xFFEDF2F8)
+    Box(Modifier.fillMaxSize().padding(top = 10.dp, end = 14.dp, bottom = 14.dp)
+        .clip(RoundedCornerShape(28.dp)).background(if (chat) layer else base)) { content() }
+}
+
+@Composable
+internal fun WorkspaceBackground(desktop: Boolean, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
+    if (!desktop) return VetroAtmosphericCanvas(modifier, content)
+    val tones = if (LocalVetroColors.current.isDark)
+        listOf(Color(0xFF162840), Color(0xFF121B27), Color(0xFF0F141C))
+    else listOf(Color(0xFFD7EAF8), Color(0xFFEAF0F7), Color(0xFFF4F6FA))
+    Box(modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(tones)), content = content)
 }

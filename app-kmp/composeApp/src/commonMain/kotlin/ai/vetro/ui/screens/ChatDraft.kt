@@ -28,6 +28,7 @@ internal class ChatDraft {
 }
 
 internal class ChatDrafts {
-    private val drafts = mutableMapOf<String?, ChatDraft>()
-    fun forChat(id: String?) = drafts.getOrPut(id) { ChatDraft() }
+    private val drafts = mutableMapOf<Pair<String?, String?>, ChatDraft>()
+    fun forChat(id: String?, projectId: String? = null) =
+        drafts.getOrPut(id to projectId.takeIf { id == null }) { ChatDraft() }
 }

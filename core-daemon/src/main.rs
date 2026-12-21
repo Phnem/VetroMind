@@ -27,6 +27,7 @@ mod remote;
 mod scheduler;
 mod secrets;
 mod sites;
+mod projects;
 mod skills;
 mod tool_binaries;
 mod updater;

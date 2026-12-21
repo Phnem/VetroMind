@@ -187,6 +187,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/cloudflare/relay", get(cloudflare_status).delete(cloudflare_remove))
         .route("/api/v1/cloudflare/relay/deploy", post(cloudflare_deploy))
         .route("/api/v1/media/{id}", get(media_get).put(media_put))
+        .route("/api/v1/projects", get(crate::projects::list).post(crate::projects::create))
+        .route("/api/v1/projects/attach", post(crate::projects::attach))
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route("/api/v1/chats/{id}", delete(delete_chat).patch(edit_chat))
         .route(
@@ -299,6 +301,9 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
             .extensions()
             .get::<ConnectInfo<SocketAddr>>()
             .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
+    if !local && path == "/api/v1/projects/attach" {
+        return err_resp(StatusCode::FORBIDDEN, "Добавить существующую папку можно только на хосте");
+    }
     if !local && (path.starts_with("/mcp") || path.starts_with("/api/v1/local-mcp")) {
         return err_resp(StatusCode::FORBIDDEN, "Локальный MCP доступен только на хосте");
     }
@@ -1264,6 +1269,7 @@ async fn list_chats(State(st): State<Arc<AppState>>) -> Response {
 
 #[derive(Deserialize)]
 struct CreateChatBody {
+    project_id: Option<String>,
     title: String,
     #[serde(default)]
     model_id: Option<String>,
@@ -1274,7 +1280,13 @@ async fn create_chat(
     Json(body): Json<CreateChatBody>,
 ) -> Response {
     let now = chrono::Utc::now().timestamp_millis();
+    if let Some(id) = body.project_id.as_deref() {
+        if let Err(e) = crate::projects::root(&st.db, id) {
+            return err_resp(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
     let chat = ChatSession {
+        project_id: body.project_id,
         pinned: false,
         id: uuid::Uuid::new_v4().to_string(),
         title: body.title,

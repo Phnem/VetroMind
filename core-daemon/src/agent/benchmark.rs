@@ -27,6 +27,7 @@ fn register(
     })?;
     st.secrets.save_provider_key(source, key)?;
     let chat = ChatSession {
+        project_id: None,
         id: "benchmark".into(),
         title: "Context A/B".into(),
         model_id: None,
@@ -301,5 +302,29 @@ async fn live_catalog_approval_roundtrip() -> Result<()> {
         assert_eq!(path.is_file(), decision=="approve", "{}", result.text);
     }
     assert!(crate::skills::load_skill("frontend-design",Some(&worker.space.root),None).is_some());
+    Ok(())
+}
+
+#[tokio::test]
+async fn project_tools_read_and_write_the_registered_folder() -> Result<()> {
+    let (_tmp, st) = crate::remote::tests::test_state();
+    let (_,mut chat) = register(&st, "http://localhost", "fixture", "local")?;
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("readme.md"),"From the host project")?;
+    let path=folder.path().canonicalize()?;
+    st.db.with_conn(|conn| {
+        conn.execute("INSERT INTO projects VALUES ('project1','demo',?1)",[path.to_str().unwrap()])?;
+        Ok(())
+    })?;
+    chat.id="projectchat".into();
+    chat.project_id=Some("project1".into());
+    st.db.upsert_chat(&chat)?;
+    let req = serde_json::from_value(json!({"model":"test","agent":true}))?;
+    let worker = Worker::new(st, Run::new(RunState::default()), req, chat);
+    let read = tools::execute(&worker,1,"read_file",r#"{"path":"readme.md"}"#).await;
+    assert!(read.text.contains("From the host project"));
+    let write = tools::execute(&worker,2,"write_file",r#"{"path":"result.txt","content":"ok"}"#).await;
+    assert_eq!(write.status,"ok");
+    assert_eq!(std::fs::read_to_string(path.join("result.txt"))?,"ok");
     Ok(())
 }

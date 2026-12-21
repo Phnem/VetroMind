@@ -575,9 +575,9 @@ async fn pipeline(st: &Arc<AppState>, job: &Arc<Job>, req: &Request, model: &Mod
     }
 
     // 3. The engine.
-    let space = Workspace::open(&st.paths.data_dir, &req.chat_id);
+    let space = Workspace::for_chat(&st, &req.chat_id)?;
     let rel = format!("generated/{id}.{}", if video { "webm" } else { "png" });
-    let out = space.root.join(&rel);
+    let (out, _) = space.resolve(&rel).map_err(anyhow::Error::msg)?;
     let spec = Spec {
         video,
         model: diffusion::plain(&Path::new(&model.local_path).canonicalize()?),
@@ -766,7 +766,10 @@ async fn generated_delete(State(st): State<Arc<AppState>>, UrlPath(chat): UrlPat
     if !valid_space(&chat) || !valid_generated(&q.path) {
         return failure(StatusCode::BAD_REQUEST, "Недопустимый путь");
     }
-    let file = Workspace::open(&st.paths.data_dir, &chat).root.join(&q.path);
+    let file = match Workspace::for_chat(&st,&chat).and_then(|space|space.resolve(&q.path).map_err(anyhow::Error::msg)) {
+        Ok((path,_)) => path,
+        Err(e) => return failure(StatusCode::CONFLICT, e.to_string()),
+    };
     let removed_file = std::fs::remove_file(&file).is_ok();
     let edited = (|| -> Result<usize> {
         let mut count = 0;

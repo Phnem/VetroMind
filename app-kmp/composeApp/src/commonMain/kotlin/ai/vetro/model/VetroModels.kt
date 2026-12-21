@@ -318,6 +318,16 @@ data class ChatSession(
     @SerialName("model_id") val modelId: String? = null,
     @SerialName("created_at_ms") val createdAtMs: Long = 0,
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+    @SerialName("project_id") val projectId: String? = null,
+)
+
+@Serializable
+data class ChatProject(
+    val id: String,
+    val name: String,
+    val path: String,
+    val branch: String? = null,
+    val available: Boolean = true,
 )
 
 @Serializable

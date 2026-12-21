@@ -235,6 +235,8 @@ fn fail(status: StatusCode, msg: impl Into<String>) -> Response {
 #[derive(Debug, Clone, Deserialize)]
 pub struct StartRun {
     #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
     pub chat_id: Option<String>,
     #[serde(default)]
     pub text: String,
@@ -274,9 +276,15 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
     let chats = st.db.list_chats().unwrap_or_default();
     let chat = match req.chat_id.as_ref().and_then(|id| chats.iter().find(|c| &c.id == id)) {
         Some(c) => c.clone(),
-        None if req.retry => return fail(StatusCode::NOT_FOUND, "Чат не найден"),
+        None if req.retry || req.chat_id.is_some() => return fail(StatusCode::NOT_FOUND, "Чат не найден"),
         None => {
+            if let Some(project) = req.project_id.as_deref() {
+                if let Err(e) = crate::projects::root(&st.db, project) {
+                    return fail(StatusCode::BAD_REQUEST, e.to_string());
+                }
+            }
             let chat = ChatSession {
+                project_id: req.project_id.clone(),
                 id: uuid::Uuid::new_v4().to_string(),
                 title: context::chat_title(&req.text),
                 model_id: Some(req.model.clone()),
@@ -289,6 +297,13 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
             }
             chat
         }
+    };
+    if req.project_id.is_some() && req.project_id != chat.project_id {
+        return fail(StatusCode::CONFLICT, "Чат принадлежит другому проекту");
+    }
+    let space = match tools::Workspace::for_project(&st, &chat.id, chat.project_id.as_deref()) {
+        Ok(space) => space,
+        Err(e) => return fail(StatusCode::CONFLICT, e.to_string()),
     };
     if st.agent.active_in(&chat.id) {
         return fail(StatusCode::CONFLICT, "В этом чате уже идёт работа. Ответьте в карточке или остановите её");
@@ -330,7 +345,7 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
     let chat_out = chat.clone();
     tokio::spawn(async move {
         let mut cancelled = run.cancel.subscribe();
-        let mut worker = Worker::new(st.clone(), run.clone(), req, chat);
+        let mut worker = Worker::with_space(st.clone(), run.clone(), req, chat, space);
         worker.revision = revision;
         let outcome = tokio::select! {
             _ = cancelled.wait_for(|c| *c) => None,
@@ -472,8 +487,13 @@ pub struct Worker {
 }
 
 impl Worker {
+    #[cfg(test)]
     fn new(st: Arc<AppState>, run: Arc<Run>, req: StartRun, chat: ChatSession) -> Self {
-        let space = tools::Workspace::open(&st.paths.data_dir, &chat.id);
+        let space = tools::Workspace::for_project(&st, &chat.id, chat.project_id.as_deref()).unwrap();
+        Self::with_space(st,run,req,chat,space)
+    }
+
+    fn with_space(st: Arc<AppState>, run: Arc<Run>, req: StartRun, chat: ChatSession, space: tools::Workspace) -> Self {
         let before = space.listing().into_iter().map(|f| (f.path, (f.size, f.modified))).collect();
         Self {
             st, run, req, chat, space, before, revision: None, catalog: Default::default(),

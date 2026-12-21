@@ -17,3 +17,5 @@ expect fun pickLocalModelFile(): String?
 expect fun saveTextFile(suggestedName: String, content: String): Boolean
 
 expect fun copyToClipboard(text: String)
+
+internal expect fun pickProjectFolder(): String?

@@ -156,6 +156,10 @@ internal fun ChatScreen(
     onOpenHistory: () -> Unit = {},
     initialAttachments: List<PendingAttachment> = emptyList(),
     initialQuote: PendingQuote? = null,
+    projects: List<ai.vetro.model.ChatProject> = emptyList(),
+    projectId: String? = null,
+    onProjects: () -> Unit = {},
+    onNewInProject: (String) -> Unit = {},
     drafts: ChatDrafts = remember(client.baseUrl) { ChatDrafts() },
 ) {
     val working = isStreaming || run != null
@@ -169,15 +173,16 @@ internal fun ChatScreen(
         ?.takeIf { it in listOf("vast", "runpod", "tpu", "colab") }
         ?.let(::cloudName)
 
-    val normal = drafts.forChat(selectedChatId)
+    val project = projects.firstOrNull { it.id == projectId }
+    val normal = drafts.forChat(selectedChatId, projectId)
     remember(drafts) {
         if (unsent != null && normal.text.value.isBlank()) normal.restore(unsent)
         normal.files.addAll(initialAttachments)
         if (initialQuote != null) normal.quote.value = initialQuote
         Unit
     }
-    var editingMessage by remember(drafts, selectedChatId) { mutableStateOf<ChatMessageRecord?>(null) }
-    val editDraft = remember(drafts, selectedChatId) { ChatDraft() }
+    var editingMessage by remember(drafts, normal) { mutableStateOf<ChatMessageRecord?>(null) }
+    val editDraft = remember(drafts, normal) { ChatDraft() }
     DisposableEffect(editDraft) { onDispose { editDraft.discard() } }
     val draft = if (editingMessage == null) normal else editDraft
     var inputText by draft.text
@@ -488,72 +493,20 @@ internal fun ChatScreen(
             save = onSaveTool,
         )
     }
-    if (!compactMode && showHistorySheet) {
-        CollectionSheet(strings.navChat, { showHistorySheet = false }) {
-            VetroSurfaceCard(contentPadding = PaddingValues(8.dp)) {
-                if (chats.isEmpty()) {
-                    Text(
-                        strings.noChatsYet,
-                        color = colors.textMuted,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(12.dp),
-                    )
-                } else {
-                    chats.sortedByDescending { it.pinned }.forEach { session ->
-                        val isSelected = session.id == selectedChatId
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(VetroRadii.Row))
-                                .background(if (isSelected) colors.fillSelected else Color.Transparent)
-                                .vetroClickable(
-                                    shape = RoundedCornerShape(VetroRadii.Row),
-                                    hoverColor = colors.fillHover,
-                                    pressColor = colors.fillPressed,
-                                    onClick = {
-                                        onSelectChat(session.id)
-                                        showHistorySheet = false
-                                    },
-                                )
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                                if (session.pinned) Icon(Icons.Outlined.PushPin, "Закреплено", Modifier.padding(end = 8.dp).size(17.dp), tint = colors.accentText)
-                                Text(
-                                text = session.title.ifBlank { strings.newChat },
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f),
-                            )
-                            activeRuns.firstOrNull { it.chatId == session.id }?.let { active ->
-                                Text(if (active.waiting) { if (en) "Needs you" else "Ждёт ответа" } else if (en) "Working" else "Работает",
-                                    color = if (active.waiting) colors.onWarning else colors.accentText, fontSize = 12.sp,
-                                    modifier = Modifier.background(if (active.waiting) colors.warningSurface else colors.accentSoft, CircleShape).padding(horizontal = 9.dp, vertical = 4.dp))
-                            }
-                            VetroIconAction(
-                                icon = MindIcons.Trash,
-                                contentDescription = strings.deleteChat,
-                                size = 30.dp,
-                                iconSize = 16.dp,
-                                onClick = { onDeleteChat(session.id) },
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    Box(modifier = Modifier.fillMaxSize()) {
+    ChatWorkspaceLayout(compactMode, showHistorySheet, close = { showHistorySheet = false }, history = { inline ->
+        ChatHistoryPage(chats, selectedChatId, activeRuns, close = { showHistorySheet = false },
+            select = { if (!inline) showHistorySheet = false; onSelectChat(it) },
+            create = { if (!inline) showHistorySheet = false; onCreateChat() }, settings = {},
+            pin = { onEditChat(it.id, null, !it.pinned) }, delete = onDeleteChat, projects = projects,
+            newInProject = { if (!inline) showHistorySheet = false; onNewInProject(it) },
+            desktop = true, activeProject = projectId)
+    }) {
         // 1) Conversation timeline or Vetro Fixik welcome empty state
         val bottomClearance = composerHeight + if (compactMode) 105.dp else 36.dp
-        val topClearance = 84.dp
+        val topClearance = if (compactMode) 84.dp else 14.dp
 
         // Only record the timeline. A glass node must never sample its own ancestor.
-        ai.vetro.ui.theme.VetroAtmosphericCanvas(Modifier.vetroBackdropSource(backdrop)) {
+        ConversationSurface(compactMode, Modifier.vetroBackdropSource(backdrop)) {
         if (messages.isEmpty() && streamingReply.isEmpty() && !working) {
             Box(
                 modifier = Modifier
@@ -684,8 +637,18 @@ internal fun ChatScreen(
         val bubble = Modifier.vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = true },
+            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = !showHistorySheet },
                 modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
+            if (compactMode) {
+                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                    ProjectButton(project, true, localHost, onProjects, Modifier.widthIn(max = 220.dp).then(bubble),
+                        enabled = !isStreaming && !recording && !busyVoice)
+                }
+            } else {
+                Text(session?.title ?: strings.newChat, color = colors.textPrimary,
+                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f).padding(horizontal = 15.dp))
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
                 val left = RoundedCornerShape(25.dp, 13.dp, 13.dp, 25.dp)
                 val right = RoundedCornerShape(13.dp, 25.dp, 25.dp, 13.dp)
@@ -863,7 +826,43 @@ internal fun ChatScreen(
                     }
                 }
             }
+            if (!compactMode) ProjectButton(project, false, localHost, onProjects,
+                Modifier.fillMaxWidth().padding(horizontal = 6.dp), enabled = !isStreaming && !recording && !busyVoice)
         }
+    }
+}
+
+@Composable
+private fun ChatWorkspaceLayout(
+    compact: Boolean, show: Boolean, close: () -> Unit,
+    history: @Composable (Boolean) -> Unit, content: @Composable BoxScope.() -> Unit,
+) {
+    if (compact) return Box(Modifier.fillMaxSize(), content = content)
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val inline = maxWidth >= 840.dp
+        if (!inline && show) {
+            androidx.compose.ui.window.Dialog(onDismissRequest = close) {
+                Box(Modifier.width(360.dp).fillMaxHeight(.86f)) { history(false) }
+            }
+        }
+        Row(Modifier.fillMaxSize()) {
+            androidx.compose.animation.AnimatedVisibility(inline && show,
+                enter = androidx.compose.animation.expandHorizontally() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkHorizontally() + androidx.compose.animation.fadeOut()) {
+                Box(Modifier.width(328.dp).padding(end = 12.dp)) { history(true) }
+            }
+            Box(Modifier.weight(1f).fillMaxHeight(), content = content)
+        }
+    }
+}
+
+@Composable
+private fun ConversationSurface(compact: Boolean, modifier: Modifier, content: @Composable BoxScope.() -> Unit) {
+    if (compact) ai.vetro.ui.theme.VetroAtmosphericCanvas(modifier, content)
+    else {
+        val dark = LocalVetroColors.current.isDark
+        Box(modifier.fillMaxSize().padding(top = 72.dp).clip(RoundedCornerShape(28.dp))
+            .background(if (dark) Color(0xFF13161B) else Color.White), content = content)
     }
 }
 

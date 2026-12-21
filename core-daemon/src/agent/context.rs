@@ -86,6 +86,9 @@ pub fn system_prompt(agent: bool, external: bool, space: &Workspace, st: &AppSta
         return format!("Ты Vetro Mind, {role}. Сегодня {today}. Отвечай на языке пользователя.\n\n{BLOCKS}");
     }
     let shell = if cfg!(windows) { "Windows PowerShell 5.1" } else { "sh" };
+    let folder = if space.project {
+        "Рабочая папка проекта общая для нескольких чатов. Сохраняй чужие изменения и перед правкой перечитывай файл."
+    } else { "У тебя есть отдельная рабочая папка этого чата." };
     let files = space.listing();
     let listing = if files.is_empty() {
         "пока пусто".to_string()
@@ -134,7 +137,7 @@ pub fn system_prompt(agent: bool, external: bool, space: &Workspace, st: &AppSta
     }
     format!(
         "Ты Vetro Mind, агент на компьютере пользователя. Сегодня {today}. Отвечай на языке пользователя.\n\
-         У тебя есть отдельная рабочая папка этого чата. Пути пиши относительно неё. Файлы в ней: {listing}.\n\n\
+         {folder} Пути пиши относительно неё. Файлы в ней: {listing}.\n\n\
          Как работать:\n\
          1. Делай работу инструментами, а не описывай её. Каждый файл создавай через write_file целиком, без заглушек.\n\
          2. Если не хватает данных, от которых зависит результат, один раз вызови ask_user со всеми вопросами сразу. Вопросы в тексте ответа запрещены: пользователь отвечает только в карточке.\n\

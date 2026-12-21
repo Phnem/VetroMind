@@ -48,6 +48,8 @@ pub struct DownloadRecord {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatSession {
     #[serde(default)]
+    pub project_id: Option<String>,
+    #[serde(default)]
     pub pinned: bool,
     pub id: String,
     pub title: String,
@@ -281,6 +283,11 @@ impl Database {
                 updated_at_ms INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS projects (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                root TEXT NOT NULL UNIQUE
+            );
             CREATE TABLE IF NOT EXISTS chats (
                 id TEXT PRIMARY KEY,
                 title TEXT NOT NULL,
@@ -373,6 +380,12 @@ impl Database {
             |r| r.get::<_, bool>(0),
         )? {
             conn.execute("ALTER TABLE chats ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0", [])?;
+        }
+        if !conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name='project_id')",
+            [], |r| r.get::<_, bool>(0),
+        )? {
+            conn.execute("ALTER TABLE chats ADD COLUMN project_id TEXT REFERENCES projects(id)", [])?;
         }
         if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('paired_clients') WHERE name='token_hash')",
@@ -681,10 +694,10 @@ impl Database {
     pub fn upsert_chat(&self, chat: &ChatSession) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute(
-            "INSERT INTO chats (id, title, model_id, created_at_ms, updated_at_ms, pinned)
-             VALUES (?1,?2,?3,?4,?5,?6)
+            "INSERT INTO chats (id, title, model_id, created_at_ms, updated_at_ms, pinned, project_id)
+             VALUES (?1,?2,?3,?4,?5,?6,?7)
              ON CONFLICT(id) DO UPDATE SET title=excluded.title, model_id=excluded.model_id, updated_at_ms=excluded.updated_at_ms",
-            params![chat.id, chat.title, chat.model_id, chat.created_at_ms, chat.updated_at_ms, chat.pinned],
+            params![chat.id, chat.title, chat.model_id, chat.created_at_ms, chat.updated_at_ms, chat.pinned, chat.project_id],
         )?;
         Ok(())
     }
@@ -692,11 +705,12 @@ impl Database {
     pub fn list_chats(&self) -> Result<Vec<ChatSession>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(
-            "SELECT id, title, model_id, created_at_ms, updated_at_ms, pinned FROM chats ORDER BY pinned DESC, updated_at_ms DESC",
+            "SELECT id, title, model_id, created_at_ms, updated_at_ms, pinned, project_id FROM chats ORDER BY pinned DESC, updated_at_ms DESC",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok(ChatSession {
                 pinned: r.get(5)?,
+                project_id: r.get(6)?,
                 id: r.get(0)?,
                 title: r.get(1)?,
                 model_id: r.get(2)?,
@@ -1233,6 +1247,7 @@ fn chat_metadata_survives_reopen_and_pin_does_not_rename() {
     let db = Database::open(&path).unwrap();
     for n in 1..=2 {
         db.upsert_chat(&ChatSession {
+            project_id: None,
             id: n.to_string(), title: "original".into(), pinned: false,
             model_id: None, created_at_ms: n, updated_at_ms: n,
         }).unwrap();
@@ -1253,6 +1268,7 @@ fn chat_metadata_survives_reopen_and_pin_does_not_rename() {
 fn edit_and_rollback_truncate_tail_and_clear_stale_summary() {
     let db = Database::in_memory().unwrap();
     db.upsert_chat(&ChatSession {
+        project_id: None,
         id: "c1".into(),
         title: "Chat".into(),
         pinned: false,

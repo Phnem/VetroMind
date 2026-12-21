@@ -80,3 +80,13 @@ internal actual fun writeDeviceConnection(connection: DeviceConnection) {
 
 // The desktop app is the host or talks to a LAN address directly; the native tunnel ships with the Android app.
 internal actual fun startVetroTunnel(configJson: String): Int = -1
+
+internal actual fun pickProjectFolder(): String? {
+    val picker = javax.swing.JFileChooser().apply {
+        fileSelectionMode = javax.swing.JFileChooser.DIRECTORIES_ONLY
+        isAcceptAllFileFilterUsed = false
+    }
+    val owner = java.awt.KeyboardFocusManager.getCurrentKeyboardFocusManager().activeWindow
+    return if (picker.showOpenDialog(owner) == javax.swing.JFileChooser.APPROVE_OPTION)
+        picker.selectedFile.absolutePath else null
+}

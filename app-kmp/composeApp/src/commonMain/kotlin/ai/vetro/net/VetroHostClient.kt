@@ -239,6 +239,7 @@ class VetroHostClient(
     @Serializable
     private data class RunBody(
         @SerialName("chat_id") val chatId: String?,
+        @SerialName("project_id") val projectId: String?,
         val text: String,
         val model: String,
         val agent: Boolean,
@@ -254,10 +255,10 @@ class VetroHostClient(
     suspend fun startRun(
         chatId: String?, text: String, model: String, agent: Boolean, retry: Boolean,
         temperature: Float, topP: Float, maxTokens: Int?, effort: String?,
-        revisionTarget: String? = null, expectedLast: String? = null,
+        revisionTarget: String? = null, expectedLast: String? = null, projectId: String? = null,
     ): StartedRun = client.post("$baseUrl/api/v1/agent/" + if (revisionTarget == null) "runs" else "revisions") {
         contentType(ContentType.Application.Json)
-        setBody(RunBody(chatId, text, model, agent, retry, temperature, topP, maxTokens, effort, revisionTarget, expectedLast))
+        setBody(RunBody(chatId, projectId, text, model, agent, retry, temperature, topP, maxTokens, effort, revisionTarget, expectedLast))
     }.checked().body()
 
     suspend fun activeRuns(): List<AgentRunBrief> = client.get("$baseUrl/api/v1/agent/runs").checked().body()
@@ -460,16 +461,29 @@ class VetroHostClient(
     }
 
     // ---- Chats & Streaming OpenAI API ----
+    suspend fun listProjects(): List<ChatProject> = client.get("$baseUrl/api/v1/projects").checked().body()
+
+    suspend fun createProject(name: String): ChatProject = client.post("$baseUrl/api/v1/projects") {
+        contentType(ContentType.Application.Json)
+        setBody(mapOf("name" to name))
+    }.checked().body()
+
+    suspend fun attachProject(path: String): ChatProject = client.post("$baseUrl/api/v1/projects/attach") {
+        contentType(ContentType.Application.Json)
+        setBody(mapOf("path" to path))
+    }.checked().body()
+
     suspend fun listChats(): List<ChatSession> = client.get("$baseUrl/api/v1/chats").body()
 
     @Serializable
-    private data class CreateChatBody(val title: String, @SerialName("model_id") val modelId: String? = null)
+    private data class CreateChatBody(val title: String, @SerialName("model_id") val modelId: String? = null,
+        @SerialName("project_id") val projectId: String? = null)
 
-    suspend fun createChat(title: String, modelId: String?): ChatSession =
+    suspend fun createChat(title: String, modelId: String?, projectId: String? = null): ChatSession =
         client.post("$baseUrl/api/v1/chats") {
             contentType(ContentType.Application.Json)
-            setBody(CreateChatBody(title, modelId))
-        }.body()
+            setBody(CreateChatBody(title, modelId, projectId))
+        }.checked().body()
 
     @Serializable
     private data class ChatEdit(val title: String?, val pinned: Boolean?)

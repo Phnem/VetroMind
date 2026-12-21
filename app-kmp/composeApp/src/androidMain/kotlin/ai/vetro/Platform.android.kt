@@ -41,3 +41,5 @@ internal actual fun startVetroTunnel(configJson: String): Int {
         runCatching { ai.vetro.net.VetroTunnelNative.start(context, configJson) }.getOrDefault(-1)
     } else -1
 }
+
+internal actual fun pickProjectFolder(): String? = null

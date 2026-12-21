@@ -287,20 +287,26 @@ internal fun DesktopBubbles(
 ) {
     val hover = remember { MutableInteractionSource() }
     val open by hover.collectIsHoveredAsState()
+    val dark = LocalVetroColors.current.isDark
     val width by animateDpAsState(if (open) 212.dp else 48.dp, MotionTokens.sheetPresent(), label = "rail")
     val s = vetroStrings()
     Column(modifier.width(width).hoverable(hover).verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(9.dp)) {
         @Composable fun bubble(icon: ImageVector, label: String, selected: Boolean = false, click: () -> Unit) {
-            Row(Modifier.height(48.dp).fillMaxWidth().background(Color.White, CircleShape)
-                .vetroClickable(shape = CircleShape, hoverColor = Color.Black.copy(.09f), onClick = click),
+            val fill by androidx.compose.animation.animateColorAsState(when {
+                selected && dark -> Color.White
+                selected -> Color(0xFF101216)
+                dark -> Color(0xFF293342)
+                else -> Color.White.copy(.9f)
+            }, label = "railFill")
+            val ink = if (dark == selected) Color(0xFF141619) else Color.White
+            Row(Modifier.height(48.dp).fillMaxWidth().background(fill, CircleShape)
+                .vetroClickable(shape = CircleShape, hoverColor = ink.copy(.09f), onClick = click),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(48.dp), contentAlignment = Alignment.Center) {
-                    Icon(icon, label, tint = Color.Black, modifier = Modifier.size(22.dp))
-                    if (selected) Spacer(Modifier.align(Alignment.BottomCenter).padding(bottom = 5.dp)
-                        .width(12.dp).height(2.dp).background(Color.Black, CircleShape))
+                    Icon(icon, label, tint = ink, modifier = Modifier.size(22.dp))
                 }
-                if (width > 52.dp) Text(label, maxLines = 1, softWrap = false, fontSize = 14.sp, color = Color.Black)
+                if (width > 52.dp) Text(label, maxLines = 1, softWrap = false, fontSize = 14.sp, color = ink)
             }
         }
         bubble(MindIcons.Edit, s.newChat, click = newChat)

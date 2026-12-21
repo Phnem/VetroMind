@@ -26,6 +26,7 @@ pub struct FileInfo {
 
 pub struct Workspace {
     pub root: PathBuf,
+    pub(super) project: bool,
     /// Files whose further edits the user accepted for the rest of this run.
     trusted: Mutex<HashSet<String>>,
 }
@@ -37,7 +38,26 @@ pub fn valid_space(id: &str) -> bool {
 impl Workspace {
     pub fn open(data_dir: &Path, chat_id: &str) -> Self {
         let id = if valid_space(chat_id) { chat_id } else { "invalid" };
-        Self { root: data_dir.join("workspaces").join(id), trusted: Mutex::default() }
+        Self { root: data_dir.join("workspaces").join(id), project: false, trusted: Mutex::default() }
+    }
+
+    pub fn for_chat(st: &AppState, id: &str) -> anyhow::Result<Self> {
+        let project = st.db.with_conn(|conn| {
+            conn.query_row("SELECT (SELECT project_id FROM chats WHERE id=?1)", [id], |r| r.get::<_,Option<String>>(0))
+                .map_err(Into::into)
+        })?;
+        Self::for_project(st, id, project.as_deref())
+    }
+
+    pub fn for_project(st: &AppState, id: &str, project: Option<&str>) -> anyhow::Result<Self> {
+        match project {
+            Some(key) => Ok(Self { root: crate::projects::root(&st.db, key)?, project: true, trusted: Mutex::default() }),
+            None => Ok(Self::open(&st.paths.data_dir, id)),
+        }
+    }
+
+    fn available(&self) -> bool {
+        !self.project || self.root.canonicalize().is_ok_and(|p| p == self.root && p.is_dir())
     }
 
     /// Maps a path written by the model to a place inside the folder, or refuses it.
@@ -59,9 +79,10 @@ impl Workspace {
                 _ => return Err(refuse()),
             }
         }
+        if !self.available() { return Err("Папка проекта недоступна".into()); }
         let full = self.root.join(&clean);
         // A link inside the folder must not lead out of it.
-        let existing = full.ancestors().find(|p| p.exists());
+        let existing = full.ancestors().find(|p| p.symlink_metadata().is_ok());
         if let (Some(existing), Ok(root)) = (existing, self.root.canonicalize()) {
             if existing.starts_with(&self.root) && !existing.canonicalize().is_ok_and(|p| p.starts_with(&root)) {
                 return Err(refuse());
@@ -79,6 +100,10 @@ impl Workspace {
     }
 
     pub fn listing(&self) -> Vec<FileInfo> {
+        self.listing_from(&self.root)
+    }
+
+    fn listing_from(&self, start: &Path) -> Vec<FileInfo> {
         fn walk(dir: &Path, root: &Path, out: &mut Vec<FileInfo>) {
             let Ok(read) = std::fs::read_dir(dir) else { return };
             let mut entries: Vec<_> = read.flatten().collect();
@@ -98,7 +123,7 @@ impl Workspace {
             }
         }
         let mut out = Vec::new();
-        walk(&self.root, &self.root, &mut out);
+        if self.available() { walk(start, &self.root, &mut out); }
         out
     }
 
@@ -109,7 +134,7 @@ impl Workspace {
 
     pub fn drop_if_empty(&self) {
         // Removes only an empty directory.
-        let _ = std::fs::remove_dir(&self.root);
+        if !self.project { let _ = std::fs::remove_dir(&self.root); }
     }
 }
 
@@ -158,10 +183,12 @@ pub fn materialize(space: &Workspace, text: &str) -> String {
         match crate::media::read_meta(id) {
             Some(meta) if !meta.mime.starts_with("image/") => {
                 let name = crate::media::sanitize_name(&meta.name);
-                let target = space.root.join("uploads").join(&name);
-                let copied = target.exists() || std::fs::create_dir_all(space.root.join("uploads")).is_ok()
-                    && crate::media::data_path(id).is_ok_and(|from| std::fs::copy(from, &target).is_ok());
-                out.push_str(&if copied { format!("[приложен файл uploads/{name}]") } else { format!("[вложение {name} недоступно]") });
+                let rel = if space.project { format!("uploads/{id}/{name}") } else { format!("uploads/{name}") };
+                let copied = space.resolve(&rel).is_ok_and(|(target,_)| {
+                    target.is_file() || std::fs::create_dir_all(target.parent().unwrap()).is_ok()
+                        && crate::media::data_path(id).is_ok_and(|from| std::fs::copy(from, &target).is_ok())
+                });
+                out.push_str(&if copied { format!("[приложен файл {rel}]") } else { format!("[вложение {name} недоступно]") });
             }
             _ => out.push_str(marker),
         }
@@ -393,13 +420,16 @@ pub async fn execute(w: &Worker, step: u32, name: &str, raw_args: &str) -> ToolO
         _ => return ToolOut::fail("Аргументы инструмента не являются корректным JSON-объектом. Повтори вызов."),
     };
     let text = |key: &str| args[key].as_str().unwrap_or_default().to_string();
+    if !w.space.available() { return ToolOut::fail("Папка проекта недоступна"); }
     if let Err(e) = std::fs::create_dir_all(&w.space.root) {
         return ToolOut::fail(format!("Не удалось создать рабочую папку: {e}"));
     }
     match name {
         "list_files" => {
-            let (_, prefix) = match w.space.resolve(&text("path")) { Ok(p) => p, Err(e) => return ToolOut::fail(e) };
-            let files: Vec<_> = w.space.listing().into_iter().filter(|f| prefix.is_empty() || f.path == prefix || f.path.starts_with(&format!("{prefix}/"))).collect();
+            let (start, prefix) = match w.space.resolve(&text("path")) { Ok(p) => p, Err(e) => return ToolOut::fail(e) };
+            let files = if start.is_file() {
+                w.space.listing_from(start.parent().unwrap()).into_iter().filter(|f|f.path==prefix).collect()
+            } else { w.space.listing_from(&start) };
             let body = files.iter().map(|f| format!("{} ({} байт)", f.path, f.size)).collect::<Vec<_>>().join("\n");
             ToolOut::ok(format!("Просмотрены файлы: {}", files.len()), if body.is_empty() { "Папка пуста".into() } else { body })
         }
@@ -589,7 +619,7 @@ async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, 
     let sec_note = super::guards::format_security_warnings(&sec_warnings);
     let diff = super::guards::redact(&diff);
     // A file that existed before this run belongs to the user: show the change first.
-    if !sec_warnings.is_empty() || old.is_some() && w.before.contains_key(&rel) && !w.space.trusted.lock().unwrap().contains(&rel) {
+    if !sec_warnings.is_empty() || old.is_some() && (w.space.project || w.before.contains_key(&rel)) && !w.space.trusted.lock().unwrap().contains(&rel) {
         w.run.update(step, |s| s.title = format!("Правка {rel} ждёт подтверждения"));
         let answer = w.run.ask(json!({
             "type": "approval", "kind": "edit", "title": format!("Изменить {rel}?"),

@@ -67,7 +67,7 @@ fn fail(status: StatusCode, msg: impl Into<String>) -> Response {
 }
 
 fn space(st: &AppState, id: &str) -> Result<Workspace, Response> {
-    if valid_space(id) { Ok(Workspace::open(&st.paths.data_dir, id)) } else { Err(fail(StatusCode::BAD_REQUEST, "Неверная папка")) }
+    if valid_space(id) { Workspace::for_chat(st, id).map_err(|e|fail(StatusCode::CONFLICT,e.to_string())) } else { Err(fail(StatusCode::BAD_REQUEST, "Неверная папка")) }
 }
 
 fn found(st: &AppState, id: &str, path: &str) -> Result<(PathBuf, String), Response> {
@@ -198,9 +198,9 @@ async fn static_port(st: &Arc<AppState>, id: &str) -> std::io::Result<u16> {
     }
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
-    let (data_dir, space_id) = (st.paths.data_dir.clone(), id.to_string());
+    let folder = Arc::new(Workspace::for_chat(st,id).map_err(std::io::Error::other)?);
     let app = Router::new().fallback(move |headers: HeaderMap, uri: axum::http::Uri| {
-        let space = Workspace::open(&data_dir, &space_id);
+        let space = folder.clone();
         async move {
             let host = headers.get(header::HOST).and_then(|h| h.to_str().ok()).unwrap_or_default();
             if host != format!("127.0.0.1:{port}") && host != format!("localhost:{port}") {
