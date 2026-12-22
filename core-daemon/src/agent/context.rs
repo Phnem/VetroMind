@@ -438,7 +438,9 @@ fn describe(m: &Value) -> String {
             Some("assistant") => "Ассистент",
             _ => "Результат",
         };
-        out.push_str(&format!("{who}: {}\n", clip(text, if who == "Результат" { 500 } else { 1600 })));
+        // The summary request is a user message: a marker in a tool's output must not become a picture there.
+        let text = if who == "Результат" { text.replace("⟦media:", "[media:") } else { text.to_string() };
+        out.push_str(&format!("{who}: {}\n", clip(&text, if who == "Результат" { 500 } else { 1600 })));
     }
     for call in m["tool_calls"].as_array().into_iter().flatten() {
         out.push_str(&format!("Вызов {}: {}\n", call["function"]["name"].as_str().unwrap_or_default(), clip(call["function"]["arguments"].as_str().unwrap_or_default(), 300)));

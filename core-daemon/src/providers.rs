@@ -575,7 +575,10 @@ fn attach_images(body: &mut Value) -> bool {
         return false;
     };
     let mut attached = false;
-    for message in messages.iter_mut().filter(|m| m["role"] == "user") {
+    // In textual tool mode a tool's output travels as a user message: a marker inside it (from a web page or a
+    // file) is not an attachment of the user's and must not pull a stored picture into the request.
+    let from_user = |m: &&mut Value| m["role"] == "user" && !m["content"].as_str().is_some_and(|c| c.starts_with("<tool_response"));
+    for message in messages.iter_mut().filter(from_user) {
         let mut one = json!({ "messages": [message.take()] });
         crate::media::inline_images(&mut one);
         *message = one["messages"][0].take();
@@ -849,6 +852,7 @@ mod tests {
         let body = json!({"messages":[
             {"role":"assistant","content":marker},
             {"role":"user","content":format!("{marker}\nwhat is this?")},
+            {"role":"user","content":format!("<tool_response name=\"read_file\">\n{marker}\n</tool_response>")},
         ]});
         let (response, _ticket, _hold) =
             forward_budgeted(&state, &route, body, ForwardBudget::new("chat")).await.unwrap();
@@ -859,8 +863,8 @@ mod tests {
         assert_eq!(sent[1]["content"][0]["type"], "image_url", "{sent}");
         assert!(sent[1]["content"][0]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
         assert_eq!(sent[1]["content"][1]["text"], "\nwhat is this?");
-        // Cloud APIs refuse pictures outside user messages.
-        assert!(sent[0]["content"].is_string());
+        // Cloud APIs refuse pictures outside user messages, and a tool's output is not the user's attachment.
+        assert!(sent[0]["content"].is_string() && sent[2]["content"].is_string(), "{sent}");
         // 30 000 bytes of picture are 40 000 of base64: counted as text they would reserve 13 000 tokens.
         let estimate = crate::budgets::estimate_request_tokens(&calls[0]).0;
         assert!((1_000..8_000).contains(&estimate), "{estimate}");
