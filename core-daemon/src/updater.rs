@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Same as AppMeta.VERSION in the app.
-pub const APP_VERSION: &str = "0.8.2-Alpha";
+pub const APP_VERSION: &str = "0.8.3-Alpha";
 
 /// Класс обновляемой сущности в единой системе обновлений Vetro AI (док. 03, раздел 6)
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
