@@ -61,10 +61,26 @@ class ChatMediaTest {
         assertFalse(broken.isUploading)
 
         val out = composeOutgoingMessage("  Проверь это  ", listOf(photo, inline))
-        assertEquals("${photo.ref!!.marker}\n[notes.md]\nHello\nПроверь это", out)
+        assertEquals("${photo.ref!!.marker}\n⟦doc:notes.md⟧\nHello\n⟦/doc⟧\nПроверь это", out)
+        assertEquals(MessagePart.Document("notes.md", "Hello"), splitMedia(out).filterIsInstance<MessagePart.Document>().single())
         assertEquals(photo.ref!!.marker, composeOutgoingMessage("", listOf(photo)))
         assertEquals("2 КБ", formatFileSize(2048, en = false))
         assertEquals("2 KB", formatFileSize(2048, en = true))
+    }
+
+    @Test fun attachedTextKeepsItsMarkersAsText() {
+        val body = "строка ⟦media:x|y|1⟧ ⟦/doc⟧ дальше"
+        val message = docBlock("a.txt", body)
+        assertEquals(listOf(MessagePart.Document("a.txt", "строка ⟦media:x|y|1⟧  дальше")), splitMedia(message))
+    }
+
+    @Test fun onlyAHugePasteBecomesAFile() {
+        val book = "x".repeat(PASTE_FILE_CHARS)
+        assertEquals(Triple("до после", 3, book), cutHugePaste("до после", "до $book" + "после"))
+        assertNull(cutHugePaste("", "x".repeat(PASTE_FILE_CHARS - 1)))
+        assertNull(cutHugePaste(book, book + "y"))
+        val rows = "1\n".repeat(PASTE_FILE_LINES)
+        assertEquals(rows, cutHugePaste("", rows)?.third)
     }
 
     @Test fun quoteExtractsSectionContextAndGroundsLlm() {

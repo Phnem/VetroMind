@@ -1,9 +1,12 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.NavSection
 import ai.vetro.PageBack
 import ai.vetro.model.AgentRunBrief
 import ai.vetro.model.ChatSession
 import ai.vetro.model.HistoryBranch
+import ai.vetro.model.PIPELINE_ROUTE
+import ai.vetro.model.PipelineRecord
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
@@ -27,6 +30,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Extension
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -105,6 +110,8 @@ internal fun ChatHistoryPage(
     desktop: Boolean = false, activeProject: String? = null,
     openMcp: (() -> Unit)? = null,
     selectedBranch: String? = null, selectBranch: (ChatSession, String?) -> Unit = { chat, _ -> select(chat.id) },
+    openCloud: (() -> Unit)? = null, openPipelines: (() -> Unit)? = null,
+    pipelines: List<PipelineRecord> = emptyList(), openPipeline: (String) -> Unit = {}, activePipeline: String? = null,
 ) {
     val c = LocalVetroColors.current
     val strings = vetroStrings()
@@ -115,9 +122,14 @@ internal fun ChatHistoryPage(
     var pinned by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf<ChatSession?>(null) }
     val collapsed = remember(query, pinned) { mutableStateMapOf<String, Boolean>() }
-    val rows = remember(chats, projects, query, pinned) {
+    // A saved pipeline's chats are reached through its own entry, not listed among the others.
+    val routes = remember(pipelines) { pipelines.map { PIPELINE_ROUTE + it.id }.toSet() }
+    val shelf = remember(pipelines, query, pinned) {
+        if (pinned) emptyList() else pipelines.filter { it.name.contains(query.trim(), ignoreCase = true) }
+    }
+    val rows = remember(chats, projects, routes, query, pinned) {
         val matches = projects.filter { it.name.contains(query.trim(), ignoreCase = true) }.map { it.id }.toSet()
-        filteredChats(chats, query, pinned, matches)
+        filteredChats(chats.filterNot { it.modelId in routes }, query, pinned, matches)
     }
     val groups = remember(rows) { rows.groupBy { it.projectId } }
     val folders = projects.filter { p -> groups.containsKey(p.id) || (!pinned && p.name.contains(query.trim(), true)) }
@@ -140,7 +152,7 @@ internal fun ChatHistoryPage(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (en) "Chat history" else "История чатов", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 6.dp))
-                if (openMcp != null) VetroSecondaryButton("MCP", openMcp, height = 42.dp)
+                if (desktop && openMcp != null) VetroSecondaryButton("MCP", openMcp, height = 42.dp)
                 VetroIconAction(MindIcons.Search, search, { if (searching) resetSearch() else searching = true },
                     Modifier.background(if (searching) c.accentSoft else c.card, CircleShape), size = 44.dp, shape = CircleShape)
                 VetroIconAction(MindIcons.Close, closeText, close, Modifier.background(c.card, CircleShape), size = 44.dp, shape = CircleShape)
@@ -148,6 +160,12 @@ internal fun ChatHistoryPage(
             AnimatedVisibility(searching) {
                 SpringyOutlinedField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp),
                     placeholder = { Text(search) }, singleLine = true)
+            }
+            // The phone's way into what has no tab in the dock. The desktop rail already lists these sections.
+            if (!desktop && !searching) Column(Modifier.fillMaxWidth().padding(top = 10.dp)) {
+                openCloud?.let { HistoryShortcut(NavSection.Cloud.icon, "Cloud GPU", it) }
+                openPipelines?.let { HistoryShortcut(NavSection.Pipelines.icon, strings.navPipelines, it) }
+                openMcp?.let { HistoryShortcut(Icons.Outlined.Extension, "MCP", it) }
             }
             Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
@@ -162,7 +180,7 @@ internal fun ChatHistoryPage(
                     { pinned = !pinned }, tint = if (pinned) c.accentText else c.textSecondary, size = 44.dp, shape = CircleShape)
             }
             LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
-                if (rows.isEmpty() && folders.isEmpty()) item {
+                if (rows.isEmpty() && folders.isEmpty() && shelf.isEmpty()) item {
                     Text(if (chats.isEmpty()) strings.noChatsYet else if (en) "No matching chats" else "Чатов не найдено",
                         Modifier.padding(12.dp), color = c.textMuted)
                 }
@@ -201,6 +219,42 @@ internal fun ChatHistoryPage(
                         }
                     }
                 }
+                if (shelf.isNotEmpty()) {
+                    val expanded = collapsed[PIPELINE_ROUTE] != true
+                    item(PIPELINE_ROUTE) {
+                        val angle by animateFloatAsState(if (expanded) 90f else 0f, label = "pipelinesArrow")
+                        Row(Modifier.fillMaxWidth().animateItem().vetroClickable(CircleShape, hoverColor = c.fillHover) {
+                            collapsed[PIPELINE_ROUTE] = expanded
+                        }.heightIn(min = 48.dp).padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Icon(NavSection.Pipelines.icon, null, Modifier.size(20.dp), tint = c.textPrimary)
+                            Text(if (en) "My pipelines" else "Мои пайплайны", color = c.textPrimary, fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                            Icon(MindIcons.Right, null, Modifier.size(16.dp).rotate(angle), tint = c.textSecondary)
+                        }
+                    }
+                    if (expanded) items(shelf, key = { PIPELINE_ROUTE + it.id }) { pipeline ->
+                        val chat = chats.filter { it.modelId == PIPELINE_ROUTE + pipeline.id }.maxByOrNull { it.updatedAtMs }
+                        val current = activePipeline == pipeline.id
+                        val active = chat?.let { found -> runs.firstOrNull { it.chatId == found.id } }
+                        val shape = RoundedCornerShape(23.dp)
+                        Row(Modifier.animateItem().fillMaxWidth().padding(start = 28.dp).heightIn(min = 48.dp)
+                            .background(if (current) c.fillSelected else Color.Transparent, shape)
+                            .vetroClickable(shape = shape, onClick = { openPipeline(pipeline.id) })
+                            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Column(Modifier.weight(1f)) {
+                                Text(pipeline.name, color = c.textPrimary, fontSize = 15.sp, maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
+                                if (active != null) Text(if (active.waiting) {
+                                    if (en) "Needs you" else "Ждёт ответа"
+                                } else if (en) "Working" else "Работает", color = c.accentText, fontSize = 12.sp)
+                            }
+                            if (managing && chat != null) VetroIconAction(MindIcons.Trash, strings.deleteChat, { deleting = chat },
+                                tint = c.textMuted, size = 42.dp, iconSize = 17.dp)
+                        }
+                    }
+                }
                 folders.forEach { project ->
                     val expanded = collapsed[project.id] != true
                     val children = groups[project.id].orEmpty()
@@ -226,7 +280,7 @@ internal fun ChatHistoryPage(
                 }
                 // Older hosts and temporarily unavailable catalog entries must not hide chats.
                 val loose = rows.filter { chat -> projects.none { it.id == chat.projectId } }
-                if (loose.isNotEmpty() && folders.isNotEmpty()) item("other") {
+                if (loose.isNotEmpty() && (folders.isNotEmpty() || shelf.isNotEmpty())) item("other") {
                     Text(if (en) "Other chats" else "Другие чаты", Modifier.padding(start = 8.dp, top = 14.dp, bottom = 6.dp),
                         color = c.textSecondary, fontSize = 14.sp)
                 }
@@ -245,6 +299,17 @@ internal fun ChatHistoryPage(
             text = { Text(chat.title.ifBlank { strings.newChat }) },
             confirmButton = { VetroPrimaryButton(strings.delete, { deleting = null; delete(chat.id) }) },
             dismissButton = { VetroSecondaryButton(strings.cancel, { deleting = null }) })
+    }
+}
+
+@Composable
+private fun HistoryShortcut(icon: ImageVector, label: String, open: () -> Unit) {
+    val c = LocalVetroColors.current
+    Row(Modifier.fillMaxWidth().vetroClickable(CircleShape, hoverColor = c.fillHover, onClick = open)
+        .heightIn(min = 48.dp).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Icon(icon, null, Modifier.size(21.dp), tint = c.textSecondary)
+        Text(label, color = c.textPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
 

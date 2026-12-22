@@ -339,6 +339,30 @@ pub(crate) mod tests {
         assert!(qr.qr_uri.len() < 1500, "the QR must stay scannable: {} chars", qr.qr_uri.len());
     }
 
+    /// The desktop app sends back the settings it read at start. Deploying the relay after that must survive it.
+    #[tokio::test]
+    async fn a_stale_settings_save_on_the_host_keeps_the_relay() {
+        let (_dir, state) = test_state();
+        let stale = serde_json::to_string(&state.db.load_settings().unwrap()).unwrap();
+        let mut settings = state.db.load_settings().unwrap();
+        settings.cloud_relay_enabled = true;
+        settings.cloud_relay_url = "https://mine.workers.dev".into();
+        state.db.save_settings(&settings).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = crate::api::build_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let reply = Client::new().put(format!("http://{address}/api/v1/settings"))
+            .header("content-type", "application/json").body(stale).send().await.unwrap();
+        assert!(reply.status().is_success(), "{}", reply.status());
+        server.abort();
+
+        let after = state.db.load_settings().unwrap();
+        assert_eq!(after.cloud_relay_url, "https://mine.workers.dev");
+        assert!(after.cloud_relay_enabled);
+    }
+
     #[tokio::test]
     async fn a_paired_phone_cannot_repoint_the_relay() {
         let (_dir, state) = test_state();

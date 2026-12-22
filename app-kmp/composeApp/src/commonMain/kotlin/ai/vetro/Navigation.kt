@@ -8,28 +8,27 @@ import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.animation.*
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.PagerState
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.unit.*
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.layout
-import androidx.compose.ui.layout.onGloballyPositioned
-import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.unit.*
 
 // Collection NavGraph: the departing surface recedes under the incoming page.
 internal fun collectionTransition(forward: Boolean): ContentTransform {
@@ -44,24 +43,50 @@ internal fun collectionTransition(forward: Boolean): ContentTransform {
     return spec
 }
 
-private sealed interface DockId {
-    data class Page(val section: NavSection) : DockId
-    data object More : DockId
+/** False on a page that is composed but not the one on screen, so that it leaves Back alone. */
+internal val LocalPageActive = compositionLocalOf { true }
+
+/** The pages of a phone, in the dock's order. They swipe; history lies to the left of Chat. */
+internal val PhoneSections = listOf(NavSection.Chat, NavSection.System, NavSection.Settings, NavSection.Models)
+
+/** Sections opened from the history menu. They cover the pages and Back returns to what was underneath. */
+internal val PhoneOverlays = listOf(NavSection.Cloud, NavSection.Pipelines)
+
+@Composable
+internal fun rememberSectionPagerState(active: NavSection, historyVisible: Boolean): PagerState {
+    // Page 0 is history; an overlay has no page of its own and keeps the one underneath.
+    val first = if (active in PhoneSections && active != NavSection.Chat) PhoneSections.indexOf(active) + 1
+        else if (historyVisible) 0 else 1
+    return rememberPagerState(first) { PhoneSections.size + 1 }
 }
 
+/** How much of the screen the history menu covers: 0 on Chat, 1 when it is fully open. */
+internal fun historyCover(pager: PagerState): Float =
+    (1f - pager.currentPage - pager.currentPageOffsetFraction).coerceIn(0f, 1f)
+
 /**
- * Collection-style dock: one capsule with the pages and a "..." slot, plus a separate round
- * search bubble. Pages that do not fit in the capsule live behind "...".
+ * Keeps the dock where it is while the history menu slides over it, exactly like the chat underneath: the covered
+ * part is not drawn and the rest is dimmed. Nothing is removed, so the dock is simply there when the menu leaves.
  */
-/** Order of the swipeable pages on a phone: the dock's own pages first, then the ones behind "...". */
-internal val PhoneSections = listOf(
-    NavSection.Chat, NavSection.System, NavSection.Settings,
-    NavSection.Models, NavSection.Cloud, NavSection.Pipelines,
-)
+internal fun Modifier.underHistory(cover: () -> Float): Modifier = this
+    // A fully covered dock must not take the taps meant for the menu's bottom buttons.
+    .offset { if (cover() >= .999f) IntOffset(constraintsOffscreen, 0) else IntOffset.Zero }
+    .graphicsLayer { compositingStrategy = if (cover() > 0f) CompositingStrategy.Offscreen else CompositingStrategy.Auto }
+    .drawWithContent {
+        val covered = cover()
+        if (covered <= 0f) drawContent()
+        else clipRect(left = size.width * covered) {
+            this@drawWithContent.drawContent()
+            drawRect(Color.Black, alpha = .28f * covered, blendMode = BlendMode.SrcAtop)
+        }
+    }
+
+private const val constraintsOffscreen = -100_000
 
 /**
  * Swipe between screens like the Vetro Collection workspace: the page with the larger index slides over
  * its neighbour, which sinks back (scale, parallax, dim) instead of travelling along with the finger.
+ * The history menu is different: it covers Chat like a side menu, and Chat does not move at all.
  */
 @Composable
 internal fun SectionPager(
@@ -70,22 +95,30 @@ internal fun SectionPager(
     historyVisible: Boolean,
     onHistory: (Boolean) -> Unit,
     history: @Composable () -> Unit,
+    pager: PagerState = rememberSectionPagerState(active, historyVisible),
     content: @Composable (NavSection) -> Unit,
 ) {
-    // One pager owns the entire swipe. History is page 0, left of Chat, without a dock item:
-    // swipe right from Chat to open it, swipe left to go back.
-    val target = when (active) {
-        NavSection.Chat -> if (historyVisible) 0 else 1
+    val overlay = active.takeIf { it in PhoneOverlays }
+    val target = when {
+        overlay != null -> pager.currentPage
+        active == NavSection.Chat -> if (historyVisible) 0 else 1
         else -> PhoneSections.indexOf(active) + 1
     }
-    val pager = androidx.compose.foundation.pager.rememberPagerState(target) { PhoneSections.size + 1 }
-    val focus = androidx.compose.ui.platform.LocalFocusManager.current
-    PageBack(active == NavSection.Chat && historyVisible) { onHistory(false) }
-    LaunchedEffect(target) {
-        if (pager.targetPage != target) pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
+    val focus = LocalFocusManager.current
+    val covered by rememberUpdatedState(overlay != null)
+    fun under() = PhoneSections[(pager.currentPage - 1).coerceAtLeast(0)]
+    // Screens register their own Back handlers later and so take it first.
+    PageBack(overlay != null) { onActive(under()) }
+    PageBack(overlay == null && active != NavSection.Chat) { onActive(NavSection.Chat) }
+    PageBack(overlay == null && active == NavSection.Chat && historyVisible) { onHistory(false) }
+    LaunchedEffect(target, overlay) {
+        if (overlay == null && pager.targetPage != target) {
+            pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
+        } else if (overlay != null) focus.clearFocus()
     }
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.collect { page ->
+            if (covered) return@collect
             if (page == 0) focus.clearFocus()
             onHistory(page == 0)
             onActive(PhoneSections[(page - 1).coerceAtLeast(0)])
@@ -96,153 +129,75 @@ internal fun SectionPager(
     // How far a neighbour covers this page: history comes over Chat from the left, each later page from the right.
     fun depthOf(index: Int): Float {
         val offset = offsetOf(index)
-        val covered = index > 0 && (offset < 0f || index == 1 && offset > 0f)
-        return if (covered) kotlin.math.abs(offset).coerceAtMost(1f) else 0f
+        val hidden = index > 0 && (offset < 0f || index == 1 && offset > 0f)
+        return if (hidden) kotlin.math.abs(offset).coerceAtMost(1f) else 0f
     }
-    androidx.compose.foundation.pager.HorizontalPager(
-        state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
-    ) { index ->
-        Box(Modifier.fillMaxSize()
-            // History lies on top of Chat although its index is lower.
-            .zIndex(if (index == 0) 1f else 0f)
-            .graphicsLayer {
-                val depth = depthOf(index)
-                if (depth > 0f) {
-                    val scale = 1f - .06f * depth
-                    scaleX = scale; scaleY = scale
-                    // A fully covered page must no longer intercept touches in transparent areas.
-                    translationX = if (depth < 1f) -offsetOf(index) * size.width * .75f else 0f
+    Box(Modifier.fillMaxSize()) {
+        HorizontalPager(
+            state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
+        ) { index ->
+            Box(Modifier.fillMaxSize()
+                // History lies on top of Chat although its index is lower.
+                .zIndex(if (index == 0) 1f else 0f)
+                .graphicsLayer {
+                    val depth = depthOf(index)
+                    val offset = offsetOf(index)
+                    if (index == 1 && offset > 0f) {
+                        // Under the history menu Chat stays put; fully covered, it leaves the screen and its touches.
+                        translationX = if (depth < 1f) -offset * size.width else 0f
+                    } else if (depth > 0f) {
+                        val scale = 1f - .06f * depth
+                        scaleX = scale; scaleY = scale
+                        // A fully covered page must no longer intercept touches in transparent areas.
+                        translationX = if (depth < 1f) -offset * size.width * .75f else 0f
+                    }
+                }
+                .drawWithContent {
+                    drawContent()
+                    val depth = depthOf(index)
+                    if (depth > 0f) drawRect(Color.Black, alpha = .28f * depth)
+                }) {
+                // Only the page on screen may answer Back: its neighbours are composed too.
+                CompositionLocalProvider(LocalPageActive provides (overlay == null && pager.settledPage == index)) {
+                    if (index == 0) history() else content(PhoneSections[index - 1])
                 }
             }
-            .drawWithContent {
-                drawContent()
-                val depth = depthOf(index)
-                if (depth > 0f) drawRect(Color.Black, alpha = .28f * depth)
-            }) {
-            if (index == 0) history() else content(PhoneSections[index - 1])
+        }
+        var shown by remember { mutableStateOf(overlay ?: PhoneOverlays.first()) }
+        if (overlay != null) shown = overlay
+        AnimatedVisibility(
+            visible = overlay != null,
+            enter = slideInHorizontally(MotionTokens.sheetPresent()) { it },
+            exit = slideOutHorizontally(MotionTokens.tweenStandard()) { it },
+        ) {
+            // Touches must not fall through to the pages underneath.
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+                CompositionLocalProvider(LocalPageActive provides (overlay != null)) { content(shown) }
+            }
         }
     }
 }
 
 @Composable
 internal fun MobileNavigation(
-    selected: NavSection, select: (NavSection) -> Unit, newChat: () -> Unit, search: () -> Unit,
-    backdrop: VetroBackdropState, modifier: Modifier, startOpen: Boolean = false,
+    selected: NavSection, select: (NavSection) -> Unit, search: () -> Unit,
+    backdrop: VetroBackdropState, modifier: Modifier,
 ) {
-    var more by remember { mutableStateOf(startOpen) }
-    var origin by remember { mutableStateOf<Rect?>(null) }
-    var container by remember { mutableStateOf<Rect?>(null) }
     val s = vetroStrings()
     val en = s.langCode == "en"
-    val primary = listOf(NavSection.Chat, NavSection.System, NavSection.Settings)
-    val overflow = listOf(NavSection.Models, NavSection.Cloud, NavSection.Pipelines)
-    Box(modifier.fillMaxSize().onGloballyPositioned { container = it.boundsInRoot() }) {
-        DockMoreMenu(
-            expanded = more, origin = origin, container = container, backdrop = backdrop, onDismiss = { more = false },
-            rows = listOf(MoreRow(MindIcons.Edit, s.newChat, false) { newChat() }) + overflow.map { item ->
-                MoreRow(item.icon, if (item == NavSection.Models && !en) "Магазин моделей" else item.localizedTitle(s), selected == item) { select(item) }
-            },
-        )
+    Box(modifier.fillMaxSize()) {
         VetroFloatingCapsuleDock(
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
-            items = primary.map { DockId.Page(it) as DockId to it.icon } + (DockId.More to Icons.Rounded.MoreHoriz),
-            selected = if (more || selected in overflow) DockId.More else DockId.Page(selected),
-            onSelect = { id ->
-                when (id) {
-                    is DockId.Page -> { more = false; select(id.section) }
-                    DockId.More -> more = !more
-                }
-            },
-            onItemBounds = { id, bounds -> if (id == DockId.More) origin = bounds },
+            items = PhoneSections.map { it to it.icon },
+            selected = selected,
+            onSelect = select,
             backdrop = backdrop,
-            description = { id -> when (id) {
-                is DockId.Page -> id.section.localizedTitle(s)
-                DockId.More -> if (en) "More" else "Ещё"
-            } },
+            description = { it.localizedTitle(s) },
             actionIcon = MindIcons.Search,
             actionDescription = if (en) "Search" else "Поиск", onActionClick = search,
         )
     }
 }
-
-internal class MoreRow(val icon: ImageVector, val text: String, val active: Boolean, val click: () -> Unit)
-
-/**
- * The "..." menu grows out of its dock slot (Collection's TtmMenu): one glass shell expands from the slot's
- * bounds to the menu rectangle on a spring while a scrim fades in, and the rows appear one after another,
- * nearest-to-the-button first. Closing is the same motion backwards, without a bounce.
- */
-@Composable
-private fun DockMoreMenu(
-    expanded: Boolean, origin: Rect?, container: Rect?, backdrop: VetroBackdropState,
-    rows: List<MoreRow>, onDismiss: () -> Unit,
-) {
-    val c = LocalVetroColors.current
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val shell by androidx.compose.animation.core.animateFloatAsState(
-        if (expanded) 1f else 0f,
-        if (expanded) MotionTokens.menuPop() else MotionTokens.sheetDismissForced(), label = "dockMore",
-    )
-    val scrim by androidx.compose.animation.core.animateFloatAsState(
-        if (expanded) (if (c.isDark) .42f else .22f) else 0f, MotionTokens.tweenStandard(), label = "dockMoreScrim",
-    )
-    if (!expanded && shell <= .01f) return
-    if (origin == null || container == null) return
-    Box(Modifier.fillMaxSize()) {
-        Box(Modifier.fillMaxSize().drawBehind { drawRect(Color.Black, alpha = scrim) }
-            .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null, onClick = onDismiss))
-        val menuW = with(density) { 240.dp.toPx() }
-        val rowH = with(density) { 52.dp.toPx() }
-        val pad = with(density) { 8.dp.toPx() }
-        val menuH = rowH * rows.size + pad * 2
-        val gap = with(density) { 12.dp.toPx() }
-        val right = origin.right.coerceAtMost(container.right - with(density) { 12.dp.toPx() })
-        val target = Rect(right - menuW, origin.top - gap - menuH, right, origin.top - gap)
-        fun bounds(): Rect {
-            val p = shell
-            return Rect(
-                lerp(origin.left, target.left, p), lerp(origin.top, target.top, p),
-                lerp(origin.right, target.right, p), lerp(origin.bottom, target.bottom, p),
-            ).translate(-container.left, -container.top)
-        }
-        val shape = RoundedCornerShape(26.dp)
-        Box(
-            Modifier
-                .layout { measurable, _ ->
-                    val b = bounds()
-                    val w = b.width.roundToInt().coerceAtLeast(1)
-                    val h = b.height.roundToInt().coerceAtLeast(1)
-                    val placeable = measurable.measure(Constraints.fixed(w, h))
-                    layout(w, h) { placeable.place(b.left.roundToInt(), b.top.roundToInt()) }
-                }
-                .clip(shape).vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, c.isDark),
-            contentAlignment = Alignment.BottomEnd,
-        ) {
-            Column(
-                Modifier.requiredSize(with(density) { menuW.toDp() }, with(density) { menuH.toDp() })
-                    .padding(vertical = 8.dp)
-                    .graphicsLayer {
-                        alpha = ((shell - .25f) / .45f).coerceIn(0f, 1f)
-                        val k = (.82f + .18f * shell.coerceIn(0f, 1f))
-                        scaleX = k; scaleY = k
-                        transformOrigin = androidx.compose.ui.graphics.TransformOrigin(1f, 1f)
-                    },
-            ) {
-                rows.forEachIndexed { index, row ->
-                    Box(Modifier.graphicsLayer {
-                        val fromBottom = rows.lastIndex - index
-                        val start = .45f + minOf(.07f, (.97f - .45f - .22f) / (rows.size - 1).coerceAtLeast(1)) * fromBottom
-                        val reveal = ((shell - start) / .22f).coerceIn(0f, 1f)
-                        alpha = reveal
-                        translationY = (1f - reveal) * 10.dp.toPx()
-                    }) { MenuAction(row.icon, row.text, row.active) { onDismiss(); row.click() } }
-                }
-            }
-        }
-    }
-}
-
-private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 
 @Composable
 internal fun MenuAction(icon: ImageVector, text: String, active: Boolean = false, click: () -> Unit) {

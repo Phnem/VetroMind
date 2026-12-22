@@ -9,6 +9,7 @@ mod catalog;
 mod folder;
 pub(crate) mod queue;
 mod memory;
+mod pipeline_run;
 mod selection;
 #[cfg(test)]
 mod benchmark;
@@ -400,6 +401,13 @@ fn begin_locked(st: Arc<AppState>, req: StartRun, from_queue: bool) -> Response 
             return fail(StatusCode::BAD_REQUEST, e.to_string());
         }
     }
+    let pipeline = match req.model.strip_prefix(pipeline_run::ROUTE) {
+        Some(id) => match pipeline_run::load(&st.db, id) {
+            Ok(graph) => Some(graph),
+            Err(e) => return fail(StatusCode::BAD_REQUEST, e.to_string()),
+        },
+        None => None,
+    };
     let chat = match existing_chat {
         Some(c) => c,
         None if req.retry || req.chat_id.is_some() => return fail(StatusCode::NOT_FOUND, "Чат не найден"),
@@ -412,7 +420,7 @@ fn begin_locked(st: Arc<AppState>, req: StartRun, from_queue: bool) -> Response 
             let chat = ChatSession {
                 project_id: req.project_id.clone(),
                 id: uuid::Uuid::new_v4().to_string(),
-                title: context::chat_title(&req.text),
+                title: pipeline.as_ref().map_or_else(|| context::chat_title(&req.text), |graph| graph.name.clone()),
                 model_id: Some(req.model.clone()),
                 created_at_ms: now,
                 updated_at_ms: now,
@@ -812,6 +820,9 @@ impl Worker {
     async fn drive(&mut self) -> Result<String> {
         let scope = self.chat.project_id.clone().unwrap_or_else(|| self.chat.id.clone());
         self.st.inference.virtualizer.reset_run_budget(&scope);
+        if let Some(id) = self.req.model.strip_prefix(pipeline_run::ROUTE).map(str::to_owned) {
+            return self.run_pipeline(&id).await;
+        }
         self.ensure_model().await?;
         if let Some(boundary) = self.load_history()? {
             self.migrate_context(boundary).await?;

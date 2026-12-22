@@ -244,7 +244,7 @@ val EnStrings = VetroStrings(
     changeRoleOrHost = "Change host or role",
 
     navChat = "Chats",
-    navModels = "Models",
+    navModels = "Library",
     navPipelines = "Pipelines",
     navCompute = "Compute",
     navSettings = "Settings",
@@ -412,7 +412,7 @@ val RuStrings = VetroStrings(
     changeRoleOrHost = "Сменить хост или роль",
 
     navChat = "Чаты",
-    navModels = "Модели",
+    navModels = "Библиотека",
     navPipelines = "Пайплайны",
     navCompute = "Вычисления",
     navSettings = "Настройки",

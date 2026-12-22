@@ -136,7 +136,7 @@ internal fun composeOutgoingMessage(
 ): String {
     val quotePart = quote?.let(::quoteMarker).orEmpty()
     val markers = attachments.mapNotNull { it.ref?.marker }.joinToString(" ")
-    val inlines = attachments.mapNotNull { it.inlineText }.joinToString("\n\n")
+    val inlines = attachments.mapNotNull { file -> file.inlineText?.let { docBlock(file.name, it) } }.joinToString("\n")
     return listOf(quotePart, markers, inlines, typed.trim()).filter { it.isNotBlank() }.joinToString("\n")
 }
 
@@ -153,6 +153,40 @@ internal expect fun newMediaId(): String
 private const val MARKER_OPEN = "\u27E6media:"
 private const val QUOTE_OPEN = "\u27E6quote:"
 private const val MARKER_CLOSE = '\u27E7'
+private const val DOC_OPEN = "\u27E6doc:"
+private const val DOC_CLOSE = "\u27E6/doc\u27E7"
+
+/** A text attached to a message. The model reads it where it stands; the chat shows it as a file. */
+internal fun docBlock(name: String, inlineText: String): String {
+    val safe = name.filterNot { it == MARKER_CLOSE || it.isISOControl() }.take(80)
+    val body = inlineText.removePrefix("[$name]\n").replace(DOC_CLOSE, "")
+    return "$DOC_OPEN$safe$MARKER_CLOSE\n$body\n$DOC_CLOSE"
+}
+
+// Typing never adds this much at once, so such an edit is a paste.
+internal const val PASTE_FILE_CHARS = 8_000
+internal const val PASTE_FILE_LINES = 200
+
+internal fun isFileSized(text: String): Boolean =
+    text.length >= PASTE_FILE_CHARS || text.count { it == '\n' } >= PASTE_FILE_LINES
+
+/**
+ * Takes a huge paste out of an edit of the composer's text: what stays in the field, where the cursor goes, and the
+ * pasted block. Null when the edit is an ordinary one.
+ */
+internal fun cutHugePaste(old: String, new: String): Triple<String, Int, String>? {
+    if (new.length - old.length < PASTE_FILE_LINES) return null
+    var head = 0
+    while (head < old.length && head < new.length && old[head] == new[head]) head++
+    var tail = 0
+    while (tail < old.length - head && tail < new.length - head && old[old.length - 1 - tail] == new[new.length - 1 - tail]) tail++
+    // Never split a surrogate pair.
+    if (head > 0 && new[head - 1].isHighSurrogate()) head--
+    if (tail > 0 && new[new.length - tail].isLowSurrogate()) tail--
+    val pasted = new.substring(head, new.length - tail)
+    if (!isFileSized(pasted)) return null
+    return Triple(new.substring(0, head) + new.substring(new.length - tail), head, pasted)
+}
 
 internal data class PendingQuote(
     val messageId: String,
@@ -242,16 +276,29 @@ internal sealed interface MessagePart {
     data class Text(val text: String) : MessagePart
     data class Media(val id: String, val name: String, val size: Long) : MessagePart
     data class Quote(val quote: PendingQuote) : MessagePart
+    data class Document(val name: String, val body: String) : MessagePart
 }
 
 internal fun splitMedia(content: String): List<MessagePart> {
-    if (MARKER_OPEN !in content && QUOTE_OPEN !in content) return listOf(MessagePart.Text(content))
+    if (MARKER_OPEN !in content && QUOTE_OPEN !in content && DOC_OPEN !in content) return listOf(MessagePart.Text(content))
     val parts = mutableListOf<MessagePart>()
     var rest = content
     while (true) {
         val mStart = rest.indexOf(MARKER_OPEN)
         val qStart = rest.indexOf(QUOTE_OPEN)
-        val start = listOf(mStart, qStart).filter { it >= 0 }.minOrNull() ?: break
+        val dStart = rest.indexOf(DOC_OPEN)
+        val start = listOf(mStart, qStart, dStart).filter { it >= 0 }.minOrNull() ?: break
+        if (start == dStart) {
+            // Whatever is inside an attached text stays text, markers included.
+            val nameEnd = rest.indexOf(MARKER_CLOSE, start + DOC_OPEN.length)
+            val close = if (nameEnd < 0) -1 else rest.indexOf(DOC_CLOSE, nameEnd)
+            if (close < 0) break
+            if (start > 0) parts += MessagePart.Text(rest.substring(0, start))
+            parts += MessagePart.Document(rest.substring(start + DOC_OPEN.length, nameEnd),
+                rest.substring(nameEnd + 1, close).removePrefix("\n").removeSuffix("\n"))
+            rest = rest.substring(close + DOC_CLOSE.length)
+            continue
+        }
         val isQuote = start == qStart
         val openLen = if (isQuote) QUOTE_OPEN.length else MARKER_OPEN.length
         val end = rest.indexOf(MARKER_CLOSE, start + openLen)
@@ -276,6 +323,7 @@ internal fun plainMessage(content: String): String = splitMedia(content).joinToS
         is MessagePart.Text -> it.text
         is MessagePart.Media -> "[вложение: ${it.name}]"
         is MessagePart.Quote -> "> ${it.quote.excerpt.replace('\n', ' ')}\n"
+        is MessagePart.Document -> "[${it.name}]\n${it.body}"
     }
 }.trim()
 
@@ -288,6 +336,7 @@ internal fun expandQuotesForLlm(content: String, history: List<ChatMessageRecord
         when (part) {
             is MessagePart.Text -> sb.append(part.text)
             is MessagePart.Media -> sb.append(mediaMarker(part.id, part.name, part.size))
+            is MessagePart.Document -> sb.append(docBlock(part.name, part.body))
             is MessagePart.Quote -> {
                 val source = part.quote
                 source.contextSnippet?.takeIf { it.startsWith("gen:") }?.removePrefix("gen:")?.let { made ->

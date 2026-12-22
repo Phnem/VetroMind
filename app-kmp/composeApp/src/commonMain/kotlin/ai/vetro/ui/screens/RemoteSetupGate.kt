@@ -69,6 +69,8 @@ internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -
     var busy by remember { mutableStateOf(false) }
     var waitingForBrowser by remember { mutableStateOf(false) }
     var showToken by remember { mutableStateOf(false) }
+    // What the host already knows about Cloudflare, so that nothing it keeps is asked for again.
+    var saved by remember { mutableStateOf<ai.vetro.model.CloudflareStatus?>(null) }
 
     fun runProof() {
         if (proof == Proof.Running) return
@@ -95,6 +97,7 @@ internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -
                 status = next
                 if (!next.cloudflare.ok) {
                     proof = Proof.Idle
+                    runCatching { client.cloudflareStatus() }.onSuccess { saved = it }
                 } else if (proof == Proof.Idle) {
                     runProof()
                 }
@@ -215,6 +218,26 @@ internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -
                             else "Достаточно бесплатного аккаунта Cloudflare. Relay разворачивается в вашем аккаунте, содержимое трафика никому, кроме ваших устройств, недоступно.",
                             color = colors.textMuted, fontSize = 12.sp, lineHeight = 17.sp,
                         )
+                        if (saved?.hasApiToken == true && saved?.connected != true) VetroPrimaryButton(
+                            if (busy) (if (en) "Connecting…" else "Подключаю…")
+                            else (if (en) "Connect with the saved token" else "Подключить сохранённым токеном"),
+                            {
+                                if (!busy) scope.launch {
+                                    busy = true
+                                    note = null
+                                    try {
+                                        client.cloudflareDeploy(saved?.accountId.orEmpty(), "", true)
+                                    } catch (cancel: CancellationException) {
+                                        throw cancel
+                                    } catch (e: Exception) {
+                                        note = e.message
+                                    } finally {
+                                        busy = false
+                                    }
+                                }
+                            },
+                            Modifier.fillMaxWidth(), height = 44.dp,
+                        )
                         if (current.cloudflareOauthAvailable) {
                             VetroPrimaryButton(
                                 if (waitingForBrowser) (if (en) "Waiting for sign-in in the browser…" else "Жду вход в браузере…")
@@ -259,7 +282,7 @@ internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -
         if (showToken) {
             CloudflareRelaySheet(
                 en = en,
-                status = null,
+                status = saved,
                 deploy = { account, token, keep -> client.cloudflareDeploy(account, token, keep) },
                 remove = null,
                 onDone = { message ->

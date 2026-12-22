@@ -234,6 +234,12 @@ private fun HostSession(
     var startAfterInstall by remember { mutableStateOf<String?>(null) }
 
     var savedPipelines by remember { mutableStateOf<List<PipelineRecord>>(emptyList()) }
+    // The pipeline of a chat that does not exist yet: it is created by the first message.
+    var pipelineDraft by remember { mutableStateOf<String?>(null) }
+    /** `pipeline:<id>` while the chat on screen belongs to a pipeline. It answers instead of the picked model. */
+    fun pipelineRoute(): String? =
+        if (selectedChatId == null) pipelineDraft?.let { PIPELINE_ROUTE + it }
+        else chats.firstOrNull { it.id == selectedChatId }?.modelId?.takeIf { it.startsWith(PIPELINE_ROUTE) }
     var pipelinePlan by remember { mutableStateOf<CompiledExecutionPlan?>(null) }
     var pipelineRunReport by remember { mutableStateOf<PipelineRunReport?>(null) }
     var pipelineRunning by remember { mutableStateOf(false) }
@@ -299,7 +305,7 @@ private fun HostSession(
         val chat = selectedChatId ?: return
         val original = messages
         val last = original.lastOrNull()?.id ?: return
-        val model = overrideModel ?: selectedModelId ?: original.lastOrNull()?.modelId ?: return
+        val model = pipelineRoute() ?: overrideModel ?: selectedModelId ?: original.lastOrNull()?.modelId ?: return
         if (runs.live != null || isStreaming) return
         val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
         isStreaming = true
@@ -572,11 +578,14 @@ private fun HostSession(
                     if (runs.live?.chatId != id) runs.detach()
                     if (history != null) runs.usage.remove(id)
                     selectedChatId = id
+                    pipelineDraft = null
                     selectedProjectId = chats.find { it.id == id }?.projectId
                     messages = rows
                     activeRuns.firstOrNull { it.chatId == id }?.let { runs.follow(it.id, id, ::runFinished) }
                     val model = rows.lastOrNull()?.modelId ?: chats.find { it.id == id }?.modelId
                     selectedModelId = when {
+                        // A pipeline chat leaves the picked model alone.
+                        model?.startsWith(PIPELINE_ROUTE) == true -> selectedModelId
                         model?.startsWith("api:") == true -> model.takeIf { library.sources.chatModel(it) != null }
                         runningModels.any { it.modelId == model } || myModels.any { it.id == model } -> model
                         selectedModelId?.startsWith("api:") == true -> null
@@ -598,6 +607,23 @@ private fun HostSession(
         }
     }
     val openChat: (String) -> Unit = { openConversation(it) }
+    fun openPipeline(id: String) {
+        if (isStreaming || switchingBranch) {
+            statusToast = if (strings.langCode == "en") "Stop the generation first" else "Сначала остановите генерацию"
+            return
+        }
+        historyVisible = false
+        activeSection = NavSection.Chat
+        val latest = chats.filter { it.modelId == PIPELINE_ROUTE + id }.maxByOrNull { it.updatedAtMs }
+        if (latest != null) openChat(latest.id) else {
+            selectionVersion++
+            runs.detach()
+            selectedProjectId = null
+            selectedChatId = null
+            messages = emptyList()
+            pipelineDraft = id
+        }
+    }
     val openHistory: (ChatSession, String?) -> Unit = { chat, branch ->
         openConversation(chat.id, chat, branch)
     }
@@ -727,6 +753,7 @@ private fun HostSession(
                 runs.detach()
                 selectedProjectId = id
                 selectedChatId = null
+                pipelineDraft = null
                 messages = emptyList()
                 historyVisible = false
                 activeSection = NavSection.Chat
@@ -736,6 +763,8 @@ private fun HostSession(
             refresh = { projects = it }, choose = { switchProject(it?.id) }, close = { showProjects = false })
         LaunchedEffect(historyVisible, selectedProjectId) {
             if (historyVisible || selectedProjectId != null) runCatching { client.listProjects() }.onSuccess { projects = it }
+            // A pipeline saved on another device appears in the history too.
+            if (historyVisible) runCatching { client.listPipelines() }.onSuccess { savedPipelines = it }
         }
         // Main Application Shell (Vetro Fixik Desktop Sidebar Dock / Vetro Collection Mobile Frosted Capsule Dock)
         VetroAtmosphericCanvas {
@@ -746,6 +775,7 @@ private fun HostSession(
                     .imePadding(),
             ) {
                 val isWideDesktop = isInferenceHostSupported()
+                val sectionPager = rememberSectionPagerState(activeSection, historyVisible)
 
                 // The backdrop must include the opaque background, otherwise sharp text
                 // shows through the translucent parts of the recorded layer.
@@ -832,6 +862,7 @@ private fun HostSession(
                                         chats = chats.filterNot { it.id == id }
                                         if (selectedChatId == id) {
                                             selectedChatId = null
+                                            pipelineDraft = null
                                             messages = emptyList()
                                         }
                                     }
@@ -889,6 +920,9 @@ private fun HostSession(
                                             },
                                             chats = chats,
                                             selectedChatId = selectedChatId,
+                                            pipelines = savedPipelines,
+                                            activePipeline = pipelineRoute()?.removePrefix(PIPELINE_ROUTE),
+                                            onOpenPipeline = ::openPipeline,
                                             messages = messages,
                                             streamingReply = "",
                                             promptQueue = promptQueue,
@@ -916,7 +950,7 @@ private fun HostSession(
                                             onAgentMode = onAgentMode,
                                             onRetry = {
                                                 val chat = selectedChatId
-                                                val model = selectedModelId ?: messages.lastOrNull()?.modelId
+                                                val model = pipelineRoute() ?: selectedModelId ?: messages.lastOrNull()?.modelId
                                                 if (chat != null && runs.live == null) scope.launch {
                                                     runCatching { client.startRun(chat, "", model ?: "auto", profile.agentMode, true, .7f, .9f, null, null) }
                                                         .onSuccess { started ->
@@ -982,7 +1016,7 @@ private fun HostSession(
                                             onDeleteChat = deleteSession,
                                             onSendMessage = { text, temp, topP, maxTok ->
                                                 val request = ++selectionVersion
-                                                val model = selectedModelId
+                                                val model = pipelineRoute() ?: selectedModelId
                                                 val project = selectedProjectId
                                                 val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
                                                 val chat = selectedChatId
@@ -1002,6 +1036,7 @@ private fun HostSession(
                                                             if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
                                                             if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
                                                                 selectedChatId = started.chat.id
+                                                                pipelineDraft = null
                                                                 started.message?.let { msg -> if (messages.none { it.id == msg.id }) messages = messages + msg }
                                                                 runs.follow(started.runId, started.chat.id, ::runFinished)
                                                             }
@@ -1195,6 +1230,7 @@ private fun HostSession(
                                                     onChat = { session ->
                                                         selectedModelId = session.chatModelId
                                                         selectedChatId = null
+                                                        pipelineDraft = null
                                                         messages = emptyList()
                                                         activeSection = NavSection.Chat
                                                     },
@@ -1339,8 +1375,13 @@ private fun HostSession(
                                                 pin = { editSession(it.id, null, !it.pinned) },
                                                 projects = projects, activeProject = selectedProjectId,
                                                 newInProject = { switchProject(it, forceNew = true) },
-                                                delete = deleteSession, visible = historyVisible && activeSection == NavSection.Chat)
+                                                pipelines = savedPipelines, openPipeline = ::openPipeline,
+                                                activePipeline = pipelineRoute()?.removePrefix(PIPELINE_ROUTE),
+                                                openCloud = { activeSection = NavSection.Cloud },
+                                                openPipelines = { activeSection = NavSection.Pipelines },
+                                                delete = deleteSession, visible = historyVisible)
                                         },
+                                        pager = sectionPager,
                                         content = sectionContent,
                                     )
                                 }
@@ -1355,6 +1396,7 @@ private fun HostSession(
                     if (!isStreaming) {
                         runs.detach()
                         selectedChatId = null
+                        pipelineDraft = null
                         messages = emptyList()
                         activeSection = NavSection.Chat
                     } else statusToast = "Сначала остановите генерацию"
@@ -1374,16 +1416,12 @@ private fun HostSession(
                         Modifier.align(Alignment.BottomStart).padding(14.dp).zIndex(VetroStack.Dock),
                     )
                 } else {
-                    AnimatedVisibility(
-                        visible = activeSection != NavSection.Chat || !historyVisible,
-                        modifier = Modifier.fillMaxSize().zIndex(VetroStack.Dock),
-                        enter = fadeIn(MotionTokens.easeEnter()), exit = fadeOut(MotionTokens.easeExit()),
-                    ) {
-                        MobileNavigation(
-                            activeSection, { activeSection = it }, newChat, { showSearch = true }, backdrop,
-                            Modifier.fillMaxSize(),
-                        )
-                    }
+                    MobileNavigation(
+                        activeSection, { historyVisible = false; activeSection = it }, { showSearch = true }, backdrop,
+                        Modifier.fillMaxSize().zIndex(VetroStack.Dock).underHistory {
+                            if (activeSection in PhoneOverlays) 0f else historyCover(sectionPager)
+                        },
+                    )
                 }
 
                 engineSheet?.let { id ->

@@ -135,7 +135,7 @@ class CollectionPreviewTest {
                                     )
                                 }
                                 if (mobile) Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                                    ai.vetro.MobileNavigation(NavSection.Pipelines, {}, {}, {}, backdrop, Modifier)
+                                    ai.vetro.MobileNavigation(NavSection.Pipelines, {}, {}, backdrop, Modifier)
                                 } else ai.vetro.DesktopBubbles(Modifier.align(Alignment.CenterStart).padding(14.dp), NavSection.Pipelines, {}, {}, {}, {})
                             }
                             "search-mobile" -> VetroAtmosphericCanvas {
@@ -177,7 +177,7 @@ class CollectionPreviewTest {
                                 }
                                 if (id == "compact-mobile") {
                                     Box(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp)) {
-                                        ai.vetro.MobileNavigation(NavSection.Chat, {}, {}, {}, backdrop, Modifier)
+                                        ai.vetro.MobileNavigation(NavSection.Chat, {}, {}, backdrop, Modifier)
                                     }
                                 }
                             }
@@ -198,39 +198,6 @@ class CollectionPreviewTest {
             } finally {
                 scene.close()
             }
-        }
-    }
-
-    /** The "..." menu opening out of its dock slot: first frames of the morph, then the settled menu. */
-    @OptIn(androidx.compose.ui.ExperimentalComposeUiApi::class)
-    @Test
-    fun previewDockMoreMorph() {
-        val scene = ImageComposeScene(width = 390, height = 820) {
-            CompositionLocalProvider(LocalStrings provides RuStrings) {
-                VetroTheme(darkTheme = true) {
-                    VetroAtmosphericCanvas {
-                        val backdrop = rememberVetroBackdrop()
-                        ai.vetro.MobileNavigation(NavSection.Chat, {}, {}, {}, backdrop, Modifier, startOpen = true)
-                    }
-                }
-            }
-        }
-        try {
-            var t = 0L
-            // The first frames measure the dock; the menu starts growing once the slot's bounds are known.
-            for (step in listOf(0L, 16L, 32L, 90L, 160L, 1200L)) {
-                t = step * 1_000_000L
-                scene.render(t).use { image ->
-                    image.encodeToData()!!.use { data ->
-                        File("build/reports/vetro-dock-more-$step.png").apply {
-                            parentFile.mkdirs()
-                            writeBytes(data.bytes)
-                        }
-                    }
-                }
-            }
-        } finally {
-            scene.close()
         }
     }
 }

@@ -13,6 +13,10 @@ internal class ChatDraft {
         val parts = splitMedia(message)
         text.value = parts.filterIsInstance<MessagePart.Text>().joinToString("\n") { it.text.trim() }.trim()
         quote.value = parts.filterIsInstance<MessagePart.Quote>().firstOrNull()?.quote
+        parts.filterIsInstance<MessagePart.Document>().forEach { doc ->
+            files.add(PendingAttachment(doc.name, doc.body.encodeToByteArray().size.toLong(), "text/plain",
+                inlineText = doc.body))
+        }
         parts.filterIsInstance<MessagePart.Media>().forEach { media ->
             files.add(PendingAttachment(media.name, media.size).apply {
                 ref = MediaRef(media.id, media.name, media.size, DeliveryRoute.Local)

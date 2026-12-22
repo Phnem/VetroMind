@@ -391,6 +391,9 @@ data class PipelineGraph(
     val edges: List<PipelineEdge> = emptyList(),
 )
 
+/** The model of a pipeline's chat is this prefix and the pipeline's id. The host runs the pipeline for it. */
+const val PIPELINE_ROUTE = "pipeline:"
+
 @Serializable
 data class PipelineRecord(
     val id: String,

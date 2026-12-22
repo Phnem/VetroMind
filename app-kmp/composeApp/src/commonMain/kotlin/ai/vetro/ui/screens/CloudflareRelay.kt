@@ -65,6 +65,8 @@ internal fun CloudflareRelaySheet(
     var keepToken by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+    // The host falls back to the token it keeps when the field is left empty.
+    val stored = deploy != null && status?.hasApiToken == true
 
     CollectionSheet(if (en) "Cloudflare relay" else "Cloudflare relay", onDismiss) {
         val dismiss = LocalSheetDismiss.current
@@ -117,7 +119,10 @@ internal fun CloudflareRelaySheet(
             value = token, onValueChange = { token = it.trim(); error = null }, singleLine = true,
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(), placeholder = { Text("API token", fontSize = 13.sp, color = colors.textMuted) },
+            modifier = Modifier.fillMaxWidth(), placeholder = {
+                Text(if (!stored) "API token" else if (en) "Saved on this PC, leave empty" else "Сохранён на этом ПК, можно не вводить",
+                    fontSize = 13.sp, color = colors.textMuted)
+            },
         )
         if (deploy != null) {
             Row(
@@ -152,7 +157,7 @@ internal fun CloudflareRelaySheet(
                 status?.connected == true -> if (en) "Redeploy" else "Обновить"
                 else -> if (en) "Deploy" else "Развернуть"
             },
-            enabled = !busy && account.length == 32 && token.isNotBlank(),
+            enabled = !busy && account.length == 32 && (token.isNotBlank() || stored),
             height = 48.dp, modifier = Modifier.fillMaxWidth(),
             onClick = {
                 if (deploy == null) {

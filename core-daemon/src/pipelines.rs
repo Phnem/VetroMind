@@ -254,12 +254,68 @@ pub fn render_prompt_template(template: &str, vars: &HashMap<String, String>) ->
     rendered
 }
 
+/// The graph and the inputs for a message typed into the pipeline's chat: the text goes into every node that
+/// nothing else feeds.
+pub fn for_chat(graph: &PipelineGraph, text: &str) -> (PipelineGraph, HashMap<String, String>) {
+    let mut graph = graph.clone();
+    let fed: HashSet<String> = graph.edges.iter().map(|e| e.to_node.clone()).collect();
+    let mut inputs = HashMap::new();
+    for node in graph.nodes.iter_mut().filter(|n| !fed.contains(&n.id)) {
+        inputs.insert(node.id.clone(), text.to_string());
+        // A starting block whose template names no variable would silently drop what the user wrote.
+        if node.kind != "input" && !node.task_prompt.contains("{{") {
+            if node.task_prompt.trim().is_empty() && node.inputs.is_empty() {
+                node.task_prompt = text.to_string();
+            } else if !node.task_prompt.trim().is_empty() {
+                node.task_prompt = format!("{}\n\n{text}", node.task_prompt);
+            }
+        }
+    }
+    (graph, inputs)
+}
+
+/// What the chat shows: the output blocks, or, in a graph without them, the blocks nothing reads from.
+pub fn chat_answer(graph: &PipelineGraph, report: &PipelineRunReport) -> String {
+    let mut ends: Vec<&PipelineNode> = graph.nodes.iter().filter(|n| n.kind == "output").collect();
+    if ends.is_empty() {
+        ends = graph.nodes.iter().filter(|n| !graph.edges.iter().any(|e| e.from_node == n.id)).collect();
+    }
+    let parts: Vec<(&str, &str)> = ends
+        .iter()
+        .filter_map(|node| {
+            let result = report.node_results.iter().find(|r| r.node_id == node.id)?;
+            let value = node.outputs.iter().find_map(|p| result.outputs.get(&p.id)).or_else(|| result.outputs.get("result"))?;
+            Some((node.title.as_str(), value.trim()))
+        })
+        .filter(|(_, value)| !value.is_empty())
+        .collect();
+    match parts.as_slice() {
+        [] => "_Пайплайн выполнен, но не вернул текста._".into(),
+        [(_, value)] => (*value).into(),
+        many => many.iter().map(|(title, value)| format!("### {title}\n\n{value}")).collect::<Vec<_>>().join("\n\n"),
+    }
+}
+
 /// Исполнитель графа Vetro Pipelines (Workflow Engine)
 pub async fn execute_pipeline(
     graph: &PipelineGraph,
     initial_inputs: &HashMap<String, String>,
     backends: &BackendManager,
 ) -> PipelineRunReport {
+    execute_pipeline_with(graph, initial_inputs, backends, |_| async { Ok(()) }).await
+}
+
+/// `prepare` is called with the model of a node that is not running yet, right before the node needs it.
+pub async fn execute_pipeline_with<F, Fut>(
+    graph: &PipelineGraph,
+    initial_inputs: &HashMap<String, String>,
+    backends: &BackendManager,
+    mut prepare: F,
+) -> PipelineRunReport
+where
+    F: FnMut(String) -> Fut,
+    Fut: std::future::Future<Output = Result<(), String>>,
+{
     let run_id = uuid::Uuid::new_v4().to_string();
     let start_all = std::time::Instant::now();
     let plan = compile_pipeline(graph);
@@ -338,7 +394,8 @@ pub async fn execute_pipeline(
 
         let t0 = std::time::Instant::now();
         let prompt = if node.task_prompt.trim().is_empty() {
-            vars.values().cloned().collect::<Vec<_>>().join("\n\n")
+            // By port, once: `vars` holds every value twice, under the port's name and under its id.
+            node.inputs.iter().filter_map(|p| vars.get(&p.name).cloned()).collect::<Vec<_>>().join("\n\n")
         } else {
             render_prompt_template(&node.task_prompt, &vars)
         };
@@ -368,7 +425,14 @@ pub async fn execute_pipeline(
             _ => {
                 // Модельная нода: если модель запущена — вызываем реальный локальный инференс!
                 let target_model = node.model_id.as_deref().unwrap_or("");
-                if !target_model.is_empty() && backends.get_running(target_model).await.is_some() {
+                let prepared = if !target_model.is_empty() && backends.get_running(target_model).await.is_none() {
+                    prepare(target_model.to_string()).await
+                } else {
+                    Ok(())
+                };
+                if let Err(e) = prepared {
+                    Err(e)
+                } else if !target_model.is_empty() && backends.get_running(target_model).await.is_some() {
                     let req = ChatCompletionRequest {
                         model: target_model.to_string(),
                         messages: vec![ChatMessagePayload {
@@ -471,6 +535,48 @@ fn apply_selector(raw: &str, selector: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn block(id: &str, kind: &str, prompt: &str) -> PipelineNode {
+        let port = |side: &str| PortSpec { id: format!("{id}_{side}"), name: side.into(), data_type: PortDataType::Text, required: false };
+        PipelineNode {
+            id: id.into(),
+            kind: kind.into(),
+            title: id.into(),
+            model_id: None,
+            model_name: None,
+            task_prompt: prompt.into(),
+            x: 0.0,
+            y: 0.0,
+            inputs: if kind == "input" { vec![] } else { vec![port("input")] },
+            outputs: if kind == "output" { vec![] } else { vec![port("output")] },
+            params: HashMap::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn chat_text_goes_in_and_the_output_block_comes_back_once() {
+        let link = |from: &str, to: &str| PipelineEdge {
+            id: format!("{from}-{to}"),
+            from_node: from.into(),
+            from_port: format!("{from}_output"),
+            to_node: to.into(),
+            to_port: format!("{to}_input"),
+            selector: default_selector(),
+        };
+        let graph = PipelineGraph {
+            schema_version: 1,
+            id: "p".into(),
+            name: "p".into(),
+            description: String::new(),
+            nodes: vec![block("in", "input", ""), block("wrap", "transform", "[{{input}}]"), block("out", "output", "")],
+            edges: vec![link("in", "wrap"), link("wrap", "out")],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let backends = BackendManager::new(reqwest::Client::new(), dir.path().to_path_buf());
+        let (graph, inputs) = for_chat(&graph, "привет");
+        let report = execute_pipeline(&graph, &inputs, &backends).await;
+        assert_eq!(chat_answer(&graph, &report), "[привет]");
+    }
 
     #[test]
     fn compiler_validates_multi_branch_dag_and_detects_type_mismatch() {

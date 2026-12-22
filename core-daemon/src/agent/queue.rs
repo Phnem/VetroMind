@@ -153,7 +153,8 @@ pub(super) async fn list(
             let text: String = r.get(1)?;
             // A quote can be much longer than the preview limit. Cut after a
             // complete marker, never halfway through an encoded attachment.
-            let mut preview = text.trim_start();
+            let folded = super::context::fold_docs(&text);
+            let mut preview = folded.trim_start();
             while preview.starts_with("⟦quote:") || preview.starts_with("⟦media:") {
                 let Some((_, tail)) = preview.split_once('⟧') else {
                     break;

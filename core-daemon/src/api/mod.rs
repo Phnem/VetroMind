@@ -424,19 +424,13 @@ async fn get_settings(State(st): State<Arc<AppState>>) -> Response {
     }
 }
 
-async fn put_settings(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-    Json(mut settings): Json<AppSettings>,
-) -> Response {
+async fn put_settings(State(st): State<Arc<AppState>>, Json(mut settings): Json<AppSettings>) -> Response {
     let before = st.db.load_settings().unwrap_or_default();
-    // The relay address decides where the host sends its relay token, so only the host itself may change it. A paired
-    // phone keeps whatever is stored.
-    if this_machine_only(&addr, &headers).is_some() {
-        settings.cloud_relay_enabled = before.cloud_relay_enabled;
-        settings.cloud_relay_url = before.cloud_relay_url.clone();
-    }
+    // The relay is owned by the /cloudflare endpoints. A client sends back the whole settings object it read earlier,
+    // and a copy read before the relay was deployed would otherwise erase it. It also keeps a paired phone from
+    // pointing the host's relay token somewhere else.
+    settings.cloud_relay_enabled = before.cloud_relay_enabled;
+    settings.cloud_relay_url = before.cloud_relay_url.clone();
     match st.db.save_settings(&settings) {
         Ok(()) => {
             st.backends.scheduler.configure(
@@ -444,9 +438,6 @@ async fn put_settings(
                 st.hardware.read().unwrap().memory_pressure(),
             );
             sync_lan_listener(&st, settings.lan_remote_enabled).await;
-            if before.cloud_relay_enabled != settings.cloud_relay_enabled || before.cloud_relay_url != settings.cloud_relay_url {
-                crate::remote::restart_cf(&st).await;
-            }
             Json(settings).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

@@ -28,9 +28,34 @@ const BLOCKS: &str = r#"Оформление ответа. Доступны об
 ```
 Код всегда в блоке с указанием языка."#;
 
+/// The client sends an attached or pasted text as `⟦doc:name⟧ … ⟦/doc⟧`. This takes the blocks out and returns
+/// what is left around them, with the name of each block.
+fn split_docs(text: &str) -> (String, Vec<&str>) {
+    let (mut around, mut names, mut rest) = (String::with_capacity(text.len()), Vec::new(), text);
+    while let Some(start) = rest.find("⟦doc:") {
+        let after = &rest[start + "⟦doc:".len()..];
+        let Some(name_end) = after.find('⟧') else { break };
+        let Some((_, tail)) = after[name_end..].split_once("⟦/doc⟧") else { break };
+        around.push_str(&rest[..start]);
+        names.push(&after[..name_end]);
+        rest = tail;
+    }
+    around.push_str(rest);
+    (around, names)
+}
+
+/// A one-line preview's text: attached texts shown by name instead of by content.
+pub fn fold_docs(text: &str) -> String {
+    let (around, names) = split_docs(text);
+    let names: String = names.iter().map(|name| format!("[{name}] ")).collect();
+    format!("{names}{}", around.trim_start())
+}
+
 pub fn chat_title(text: &str) -> String {
-    let mut clean = String::with_capacity(text.len());
-    let mut rest = text;
+    // The words around an attached text make the title; its name does when there are none.
+    let (around, docs) = split_docs(text);
+    let mut clean = String::with_capacity(around.len());
+    let mut rest = around.as_str();
     while let Some(start) = rest.find('⟦') {
         clean.push_str(&rest[..start]);
         let Some(end) = rest[start..].find('⟧').map(|i| start + i + '⟧'.len_utf8()) else {
@@ -40,7 +65,7 @@ pub fn chat_title(text: &str) -> String {
         rest = &rest[end..];
     }
     clean.push_str(rest);
-    let line = clean.lines().find(|l| !l.trim().is_empty()).unwrap_or("Новый чат").trim();
+    let line = clean.lines().find(|l| !l.trim().is_empty()).or(docs.first().copied()).unwrap_or("Новый чат").trim();
     let mut title: String = line.chars().take(48).collect();
     if line.chars().count() > 48 {
         title.push('…');
@@ -566,6 +591,13 @@ fn parse_call(body: &str) -> Option<(String, String)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_attached_text_is_titled_by_the_words_around_it_or_by_its_name() {
+        assert_eq!(chat_title("⟦doc:a.txt⟧\nпервая строка\n⟦/doc⟧\nсделай кратко"), "сделай кратко");
+        assert_eq!(chat_title("⟦doc:a.txt⟧\nпервая строка\n⟦/doc⟧"), "a.txt");
+        assert_eq!(fold_docs("⟦doc:a.txt⟧\nx\n⟦/doc⟧\nвопрос"), "[a.txt] вопрос");
+    }
+
     use super::*;
 
     #[test]

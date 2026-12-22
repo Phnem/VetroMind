@@ -193,7 +193,7 @@ internal fun ProviderLibraryScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.weight(1f)) { ScreenTitle(if (en) "Models" else "Модели") }
+                        Box(Modifier.weight(1f)) { ScreenTitle(if (en) "Library" else "Библиотека") }
                         Orb(MindIcons.Tune, if (en) "API keys" else "Ключи API", onClick = keys)
                     }
                     RequestStatus(library)

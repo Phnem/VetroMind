@@ -87,7 +87,9 @@ import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -166,7 +168,13 @@ internal fun ChatScreen(
     onProjects: () -> Unit = {},
     onNewInProject: (String) -> Unit = {},
     drafts: ChatDrafts = remember(client.baseUrl) { ChatDrafts() },
+    pipelines: List<ai.vetro.model.PipelineRecord> = emptyList(),
+    /** The pipeline this chat belongs to: it answers instead of a picked model. */
+    activePipeline: String? = null,
+    onOpenPipeline: (String) -> Unit = {},
 ) {
+    val pipeline = activePipeline?.let { id -> pipelines.firstOrNull { it.id == id } }
+    val pipelineName = pipeline?.name ?: activePipeline?.let { if (vetroStrings().langCode == "en") "deleted" else "удалён" }
     val working = isStreaming || run != null
     val busyChat = working || promptQueue.items.isNotEmpty()
     val colors = LocalVetroColors.current
@@ -584,7 +592,7 @@ internal fun ChatScreen(
             return
         }
         if (pending.any { it.isUploading }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
-        if (selectedModelId == null && !isMiniAppSlash) { showModelPopover = true; return }
+        if (selectedModelId == null && activePipeline == null && !isMiniAppSlash) { showModelPopover = true; return }
         if (pending.any { !it.isReady }) {
             notify(if (en) "Remove failed attachments before sending" else "Удалите вложения с ошибкой перед отправкой")
             return
@@ -639,7 +647,9 @@ internal fun ChatScreen(
                 if (!inline) showHistorySheet = false
                 onHistoryBranch(chat, branch)
             },
-            openMcp = onOpenMcp, desktop = true, activeProject = projectId)
+            openMcp = onOpenMcp, desktop = true, activeProject = projectId,
+            pipelines = pipelines, activePipeline = activePipeline,
+            openPipeline = { if (!inline) showHistorySheet = false; onOpenPipeline(it) })
     }) {
         // 1) Conversation timeline or Vetro Fixik welcome empty state
         val bottomClearance = composerHeight + if (compactMode) 105.dp else 36.dp
@@ -655,7 +665,7 @@ internal fun ChatScreen(
                     .padding(start = 20.dp, end = 20.dp, top = topClearance, bottom = bottomClearance),
                 contentAlignment = Alignment.Center,
             ) {
-                VetroWelcomeCard(
+                if (pipelineName != null) PipelineWelcome(pipelineName, en) else VetroWelcomeCard(
                     activeModelLabel = activeModelLabel,
                     external = external != null,
                     onPickStarter = { prompt ->
@@ -708,7 +718,11 @@ internal fun ChatScreen(
                                     text = msg.content,
                                     isStreaming = false,
                                     onSpeak = { endConversation(); speak(it) },
-                                    onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({ confirmRegenerate = msg }) else null,
+                                    onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({
+                                        // A pipeline has no model to choose: it just runs again.
+                                        if (activePipeline != null) onRegenerateMessage(msg.id, "", temperature, topP, maxTokens)
+                                        else confirmRegenerate = msg
+                                    }) else null,
                                     branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
                                     en = en,
                                     onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
@@ -858,14 +872,21 @@ internal fun ChatScreen(
             .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
             horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (agentMode) Row(Modifier.then(bubble).vetroClickable(CircleShape, hoverColor = colors.fillHover) { onAgentMode(false) }
+            if (pipelineName != null) Row(Modifier.then(bubble).padding(horizontal = 12.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(ai.vetro.NavSection.Pipelines.icon, null, Modifier.size(15.dp), tint = colors.accentText)
+                Text((if (working) if (en) "Running pipeline " else "Работает пайплайн " else if (en) "Pipeline " else "Пайплайн ") +
+                    "«$pipelineName»", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
+            }
+            if (agentMode && activePipeline == null) Row(Modifier.then(bubble).vetroClickable(CircleShape, hoverColor = colors.fillHover) { onAgentMode(false) }
                 .semantics(mergeDescendants = true) { contentDescription = if (en) "Agent mode on, tap to turn off" else "Режим агента включён, нажмите, чтобы выключить" }
                 .padding(start = 11.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Outlined.SmartToy, null, Modifier.size(15.dp), tint = colors.accentText)
                 Text(if (en) "Agent" else "Агент", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
                 Icon(MindIcons.Close, null, Modifier.size(11.dp), tint = colors.textMuted)
             }
-            if (external != null) {
+            if (external != null && activePipeline == null) {
                 Text(activeModelLabel.orEmpty(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
                     color = colors.accentText, fontSize = 12.sp,
                     modifier = Modifier.weight(1f).then(bubble).vetroClickable(CircleShape, enabled = !working) {
@@ -991,7 +1012,19 @@ internal fun ChatScreen(
                             else -> "Сообщение или /"
                         }, color = colors.textMuted,
                             fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        BasicTextField(inputText, { inputText = it }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
+                        // The field keeps its own cursor, so that cutting a huge paste out leaves it where the paste began.
+                        var field by remember(draft) { mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length))) }
+                        val shown = if (field.text == inputText) field else TextFieldValue(inputText, TextRange(inputText.length))
+                        BasicTextField(shown, { next ->
+                            val cut = cutHugePaste(shown.text, next.text)
+                            field = if (cut == null) next else TextFieldValue(cut.first, TextRange(cut.second))
+                            if (cut != null) {
+                                val name = if (en) "Pasted text.txt" else "Вставленный текст.txt"
+                                pending.add(PendingAttachment(name, cut.third.encodeToByteArray().size.toLong(), "text/plain",
+                                    inlineText = cut.third))
+                            }
+                            inputText = field.text
+                        }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
                             textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
                             modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
                                 if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
@@ -1000,7 +1033,7 @@ internal fun ChatScreen(
                                 } else false
                             })
                     }
-                    VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
+                    if (activePipeline == null) VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
                         size = 42.dp, iconSize = 22.dp, enabled = !working,
                         tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
                     val stop = working
@@ -1094,6 +1127,21 @@ private fun ConversationSurface(compact: Boolean, modifier: Modifier, content: @
         val dark = LocalVetroColors.current.isDark
         Box(modifier.fillMaxSize().padding(top = 72.dp).clip(RoundedCornerShape(28.dp))
             .background(if (dark) Color(0xFF13161B) else Color.White), content = content)
+    }
+}
+
+@Composable
+private fun PipelineWelcome(name: String, en: Boolean) {
+    val c = LocalVetroColors.current
+    Column(Modifier.widthIn(max = 420.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(ai.vetro.NavSection.Pipelines.icon, null, Modifier.size(34.dp), tint = c.accentText)
+        Text((if (en) "Pipeline " else "Пайплайн ") + "«$name»", color = c.textPrimary, fontWeight = FontWeight.SemiBold,
+            fontSize = 19.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Text(if (en) "What you write here is the input of the pipeline. Its result comes back as the answer."
+            else "Всё, что вы напишете, станет входом пайплайна. Его результат придёт ответом.",
+            color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center)
     }
 }
 
@@ -1294,12 +1342,11 @@ private fun VetroUserBubble(
                     splitMedia(text).forEach { part ->
                         when (part) {
                             is MessagePart.Quote -> UserQuoteCard(quote = part.quote, en = en)
-                            is MessagePart.Text -> if (part.text.isNotBlank()) Text(
-                                text = part.text.trim(),
-                                color = colors.textPrimary,
-                                fontSize = 14.sp,
-                                lineHeight = 20.sp,
-                            )
+                            is MessagePart.Text -> part.text.trim().let { said ->
+                                if (isFileSized(said)) TextFileCard(if (en) "Message.txt" else "Сообщение.txt", said, en)
+                                else if (said.isNotEmpty()) FoldedText(said, en)
+                            }
+                            is MessagePart.Document -> TextFileCard(part.name, part.body, en)
                             is MessagePart.Media -> Row(
                                 Modifier.background(colors.inset, CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1437,7 +1484,8 @@ private fun AssistantFrame(wide: Boolean, content: @Composable ColumnScope.() ->
     val colors = LocalVetroColors.current
     val hairline = with(LocalDensity.current) { 1f.toDp() }
     val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+    // The mark sits by the bubble's tail, in the lower left.
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
         if (!wide) Box(Modifier.size(30.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
             Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
         }
