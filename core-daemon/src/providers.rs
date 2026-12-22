@@ -568,23 +568,12 @@ fn sync_catalog_prices(conn: &Connection, key_id: &str, models: &[Model]) -> Res
     Ok(())
 }
 
-/// Turns attachment markers into image parts, in user messages only: cloud APIs refuse pictures in any
-/// other role. True if at least one picture went in.
+/// Turns attachment markers into image parts. True if at least one picture went in.
 fn attach_images(body: &mut Value) -> bool {
-    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
-        return false;
-    };
-    let mut attached = false;
-    // In textual tool mode a tool's output travels as a user message: a marker inside it (from a web page or a
-    // file) is not an attachment of the user's and must not pull a stored picture into the request.
-    let from_user = |m: &&mut Value| m["role"] == "user" && !m["content"].as_str().is_some_and(|c| c.starts_with("<tool_response"));
-    for message in messages.iter_mut().filter(from_user) {
-        let mut one = json!({ "messages": [message.take()] });
-        crate::media::inline_images(&mut one);
-        *message = one["messages"][0].take();
-        attached |= message["content"].is_array();
-    }
-    attached
+    crate::media::inline_images(body);
+    body["messages"]
+        .as_array()
+        .is_some_and(|messages| messages.iter().any(|m| m["content"].is_array()))
 }
 
 const DROPPED_PICTURE: &str = "[пользователь приложил картинку, но она не передана: эта модель или провайдер не принимают такое изображение. Скажи об этом пользователю]";

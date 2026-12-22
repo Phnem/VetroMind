@@ -220,7 +220,9 @@ pub fn inline_files(text: &str, ctx: u32) -> String {
             .and_then(|meta| {
                 let bytes = std::fs::read(crate::media::data_path(id).ok()?).ok()?;
                 let body = String::from_utf8(bytes).ok().filter(|body| !body.contains('\0'))?;
-                Some(format!("\n[{}]\n{}\n", crate::media::sanitize_name(&meta.name), fit_message(None, hide_secrets(&body), ctx * 3 / 4)))
+                // A marker written inside the file is its text, not another attachment.
+                let body = hide_secrets(&body).replace("⟦media:", "[media:");
+                Some(format!("\n[{}]\n{}\n", crate::media::sanitize_name(&meta.name), fit_message(None, body, ctx * 3 / 4)))
             });
         out.push_str(body.as_deref().unwrap_or(marker));
         rest = &rest[end..];

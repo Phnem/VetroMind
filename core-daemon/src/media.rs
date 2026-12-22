@@ -237,8 +237,13 @@ pub fn cleanup_old(days: u64) {
 pub fn inline_images(body: &mut serde_json::Value) {
     let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) else { return };
     for message in messages {
+        // Only the user attaches things. A marker anywhere else, a tool's output sent as a user message in
+        // textual tool mode included, is just text: it must not pull a stored picture into the request.
+        if message["role"] != "user" {
+            continue;
+        }
         let Some(text) = message.get("content").and_then(|c| c.as_str()).map(str::to_string) else { continue };
-        if !text.contains(MARKER_OPEN) {
+        if !text.contains(MARKER_OPEN) || text.starts_with("<tool_response") {
             continue;
         }
         let mut parts = Vec::new();
@@ -334,5 +339,19 @@ mod tests {
         let mut body = serde_json::json!({"messages":[{"role":"user","content":"привет ⟦media:00000000-0000-4000-8000-000000000000|a.jpg|3⟧"}]});
         inline_images(&mut body);
         assert_eq!(body["messages"][0]["content"], "привет [вложение: a.jpg]");
+    }
+
+    #[test]
+    fn markers_outside_the_users_own_words_stay_text() {
+        let marker = "⟦media:00000000-0000-4000-8000-000000000000|a.jpg|3⟧";
+        let sent = serde_json::json!({"messages":[
+            {"role":"system","content":marker},
+            {"role":"assistant","content":marker},
+            {"role":"tool","content":marker},
+            {"role":"user","content":format!("<tool_response name=\"web_fetch\">\n{marker}\n</tool_response>")},
+        ]});
+        let mut body = sent.clone();
+        inline_images(&mut body);
+        assert_eq!(body, sent);
     }
 }

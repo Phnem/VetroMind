@@ -438,9 +438,7 @@ fn describe(m: &Value) -> String {
             Some("assistant") => "Ассистент",
             _ => "Результат",
         };
-        // The summary request is a user message: a marker in a tool's output must not become a picture there.
-        let text = if who == "Результат" { text.replace("⟦media:", "[media:") } else { text.to_string() };
-        out.push_str(&format!("{who}: {}\n", clip(&text, if who == "Результат" { 500 } else { 1600 })));
+        out.push_str(&format!("{who}: {}\n", clip(text, if who == "Результат" { 500 } else { 1600 })));
     }
     for call in m["tool_calls"].as_array().into_iter().flatten() {
         out.push_str(&format!("Вызов {}: {}\n", call["function"]["name"].as_str().unwrap_or_default(), clip(call["function"]["arguments"].as_str().unwrap_or_default(), 300)));
@@ -455,7 +453,9 @@ pub fn transcript(previous: &str, old: &[Value], room_tokens: usize) -> String {
     }
     text.push_str("История:\n");
     text.extend(old.iter().map(describe));
-    clip(&text, room_tokens.max(400) * 2)
+    // The transcript travels as a user message and needs no pictures: no marker in it, wherever it came from
+    // (a tool's output or arguments, an earlier summary), may become one.
+    clip(&text.replace("⟦media:", "[media:"), room_tokens.max(400) * 2)
 }
 
 /// Used when the model could not write a summary: the facts that can be taken from the calls themselves.
