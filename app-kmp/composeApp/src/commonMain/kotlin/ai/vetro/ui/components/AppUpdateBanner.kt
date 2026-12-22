@@ -441,8 +441,8 @@ private fun subtitleForState(state: AppUpdateState, isEn: Boolean): String = whe
         if (isEn) "Already in place. It takes effect at the next start."
         else "Уже на месте. Заработает при следующем запуске."
     } else if (installsInBackground()) {
-        if (isEn) "Downloaded. It goes in by itself once the app is closed for a few minutes."
-        else "Скачано. Встанет само, когда приложение будет свёрнуто несколько минут."
+        if (isEn) "Goes in after you leave. Install closes the app."
+        else "Встанет, когда свернёте. Кнопка закроет приложение."
     } else if (isEn) {
         "Verified and ready to install (${state.release.assetName})."
     } else {

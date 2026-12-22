@@ -31,8 +31,8 @@
         <service android:name="ai.vetro.RunAlertService" android:exported="false"
             android:foregroundServiceType="dataSync" />
         <receiver android:name="ai.vetro.update.UpdateInstallReceiver" android:exported="false" />
-        <service android:name="ai.vetro.update.SilentInstallJob" android:exported="false"
-            android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name="ai.vetro.update.QuietInstallService" android:exported="false"
+            android:foregroundServiceType="shortService" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"

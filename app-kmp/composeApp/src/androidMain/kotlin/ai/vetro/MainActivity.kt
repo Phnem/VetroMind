@@ -46,7 +46,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        cancelQuietInstall(applicationContext)
+        cancelQuietInstall()
     }
 
     override fun onStop() {
