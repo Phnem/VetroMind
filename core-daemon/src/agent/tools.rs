@@ -75,6 +75,10 @@ impl Workspace {
         for part in Path::new(&text).components() {
             match part {
                 Component::CurDir => {}
+                // Writing hooks or config there would run code the next time anyone uses git.
+                Component::Normal(p) if crate::workspaces::store::is_unsafe_component(&p.to_string_lossy()) => {
+                    return Err("Доступ к .git запрещён".into())
+                }
                 Component::Normal(p) => clean.push(p),
                 _ => return Err(refuse()),
             }
@@ -84,7 +88,12 @@ impl Workspace {
         // A link inside the folder must not lead out of it.
         let existing = full.ancestors().find(|p| p.symlink_metadata().is_ok());
         if let (Some(existing), Ok(root)) = (existing, self.root.canonicalize()) {
-            if existing.starts_with(&self.root) && !existing.canonicalize().is_ok_and(|p| p.starts_with(&root)) {
+            let inside = |p: PathBuf| {
+                p.strip_prefix(&root).is_ok_and(|rel| {
+                    !rel.components().any(|c| crate::workspaces::store::is_unsafe_component(&c.as_os_str().to_string_lossy()))
+                })
+            };
+            if existing.starts_with(&self.root) && !existing.canonicalize().is_ok_and(inside) {
                 return Err(refuse());
             }
         }
@@ -1802,6 +1811,9 @@ mod tests {
         let space = Workspace::open(dir.path(), "chat-1");
         std::fs::create_dir_all(&space.root).unwrap();
         for bad in ["../secret.txt", "a/../../b", "C:/Windows/win.ini", "/etc/passwd", "\\\\server\\share\\x", "a.txt:stream"] {
+            assert!(space.resolve(bad).is_err(), "{bad}");
+        }
+        for bad in [".git/hooks/pre-commit", "sub/.GIT./config", "git~1/config"] {
             assert!(space.resolve(bad).is_err(), "{bad}");
         }
         assert_eq!(space.resolve("./src/app.js").unwrap().1, "src/app.js");

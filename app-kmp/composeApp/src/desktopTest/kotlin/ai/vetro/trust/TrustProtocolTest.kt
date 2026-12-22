@@ -54,6 +54,11 @@ class TrustProtocolTest {
     private fun derValidity() = derWrap(0x30, derWrap(0x17, "260101000000Z".encodeToByteArray()) + derWrap(0x17, "350101000000Z".encodeToByteArray()))
     private fun derEcdsaSha256() = derWrap(0x30, derOid(byteArrayOf(0x2A, 0x86.toByte(), 0x48, 0xCE.toByte(), 0x3D, 0x04, 0x03, 0x02)))
 
+    /** basicConstraints CA=true and keyUsage keyCertSign, as a real attestation root declares. */
+    private fun caExtensions() =
+        derWrap(0x30, derOid(byteArrayOf(0x55, 0x1D, 0x13)) + derWrap(0x04, derWrap(0x30, derWrap(0x01, byteArrayOf(0xFF.toByte()))))) +
+            derWrap(0x30, derOid(byteArrayOf(0x55, 0x1D, 0x0F)) + derWrap(0x04, derWrap(0x03, byteArrayOf(0x02, 0x04))))
+
     private fun derWrapTag(tagBytes: ByteArray, body: ByteArray): ByteArray {
         val lenBytes = when {
             body.size < 0x80 -> byteArrayOf(body.size.toByte())
@@ -248,7 +253,7 @@ class TrustProtocolTest {
                 val kpNoCode = kpg.generateKeyPair()
                 val noCodeChain = listOf(
                     buildCert("Leaf", "Root", kpNoCode.public.encoded, rootKp, buildAttestationExt(2, b64Dec.decode(attChNoCode["challenge_b64"]!!.jsonPrimitive.content))),
-                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, null),
+                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, caExtensions()),
                 )
                 val noCodeResp = http.post("$base/api/v1/trust/devices") {
                     contentType(ContentType.Application.Json)
@@ -264,7 +269,7 @@ class TrustProtocolTest {
                 val softKp = kpg.generateKeyPair()
                 val softChain = listOf(
                     buildCert("Leaf", "Root", softKp.public.encoded, rootKp, buildAttestationExt(0, b64Dec.decode(attChSoft["challenge_b64"]!!.jsonPrimitive.content))),
-                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, null),
+                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, caExtensions()),
                 )
                 val softResp = http.post("$base/api/v1/trust/devices") {
                     contentType(ContentType.Application.Json)
@@ -280,7 +285,7 @@ class TrustProtocolTest {
                 val kp = kpg.generateKeyPair()
                 val sbChain = listOf(
                     buildCert("Leaf", "Root", kp.public.encoded, rootKp, buildAttestationExt(2, b64Dec.decode(attCh["challenge_b64"]!!.jsonPrimitive.content))),
-                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, null),
+                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, caExtensions()),
                 )
                 val regResp = http.post("$base/api/v1/trust/devices") {
                     contentType(ContentType.Application.Json)
@@ -342,7 +347,7 @@ class TrustProtocolTest {
                 val attChRes = Json.parseToJsonElement(http.post("$base/api/v1/trust/attestation-challenge").bodyAsText()).jsonObject
                 val resChain = listOf(
                     buildCert("Leaf", "Root", kp.public.encoded, rootKp, buildAttestationExt(2, b64Dec.decode(attChRes["challenge_b64"]!!.jsonPrimitive.content))),
-                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, null),
+                    buildCert("Root", "Root", rootKp.public.encoded, rootKp, caExtensions()),
                 )
                 val resResp = http.post("$base/api/v1/trust/devices") {
                     contentType(ContentType.Application.Json)

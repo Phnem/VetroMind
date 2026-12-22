@@ -112,14 +112,14 @@ object SecretSanitizer {
         }
     }
 
-    /** A known key starting on a boundary inside [tok] (`…/sk-…`, `host.ghp_…`): from, to and kind. */
-    private fun findPrefixed(tok: String): Triple<Int, Int, Pair<String, String>>? {
+    /** Where the first known key starts on a boundary inside [tok] (`…/sk-…`, `host.ghp_…`), and its kind. */
+    private fun findPrefixed(tok: String): Pair<Int, Pair<String, String>>? {
         for (from in tok.indices) {
             if (from > 0 && tok[from - 1] !in "/.+=") continue
             var to = from
             while (to < tok.length && (tok[to].isLetterOrDigit() || tok[to] == '_' || tok[to] == '-')) to++
-            val hit = matchPrefix(tok.substring(from, to)) ?: continue
-            return Triple(from, to, hit)
+            val hit = matchPrefix(tok.substring(from, to)) ?: matchPrefix(tok.substring(from)) ?: continue
+            return from to hit
         }
         return null
     }
@@ -266,8 +266,11 @@ object SecretSanitizer {
             val ctxBefore = input.substring((start - 64).coerceAtLeast(0), start)
             val prefixed = findPrefixed(tok)
             if (prefixed != null) {
-                val (from, to, matched) = prefixed
-                found += SecretSpan(start + from, start + to, inferVar(ctxBefore, matched.second), matched.first, "high", to - from)
+                val (from, matched) = prefixed
+                // Everything after a key goes with it, and so does a long run before it next to a secret keyword.
+                val to = tok.trimEnd('.', '/', '+', '=').length
+                val begin = if (from >= 20 && hasSecretKeyword(ctxBefore)) 0 else from
+                found += SecretSpan(start + begin, start + to, inferVar(ctxBefore, matched.second), matched.first, "high", to - begin)
                 continue
             }
             val trimmed = tok.trimEnd('.', '/', '+', '=')

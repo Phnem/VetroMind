@@ -424,6 +424,7 @@ pub fn apply_fork(
     data_dir: &Path,
     question_id: &str,
     project_root: &Path,
+    approved: Option<&str>,
     now: i64,
 ) -> Result<(Vec<String>, BranchDiffReport)> {
     let rec = get_fork(db, question_id)?.ok_or_else(|| anyhow!("Форк не найден"))?;
@@ -441,7 +442,7 @@ pub fn apply_fork(
     if diff.has_conflicts {
         return Ok((Vec::new(), diff));
     }
-    let applied = ws.apply_to_project(project_root)?;
+    let applied = ws.apply_reviewed(project_root, approved)?;
     db.with_conn(|conn| {
         conn.execute(
             "UPDATE optimistic_forks SET status='applied', final_choice=chosen_option, updated_at_ms=?2 WHERE question_id=?1",
@@ -665,7 +666,7 @@ mod tests {
 
         // 4) External modification to original project triggers conflict on apply (no blind overwrite!).
         std::fs::write(proj.join("app.rs"), b"fn main() { /* user edit */ }\n").unwrap();
-        let (applied, diff) = apply_fork(&db, &data_dir, "q-fork", &proj, t0 + 1_210_000).unwrap();
+        let (applied, diff) = apply_fork(&db, &data_dir, "q-fork", &proj, None, t0 + 1_210_000).unwrap();
         assert!(applied.is_empty());
         assert!(diff.has_conflicts);
 

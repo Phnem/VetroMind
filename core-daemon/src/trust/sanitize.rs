@@ -308,7 +308,7 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
         // Handle inline `key=secret_value` inside logs/URLs (not trailing base64 `==` padding).
         if let Some(eq) = tok.find('=') {
             let rhs = &tok[eq + 1..];
-            if !rhs.is_empty() && !rhs.bytes().all(|b| b == b'=') {
+            if !rhs.is_empty() && !rhs.bytes().all(|b| b == b'=') && find_prefixed(&tok[..eq]).is_none() {
                 start += eq + 1;
                 tok = rhs;
             }
@@ -329,7 +329,11 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
         }
         let ctx_before = &input[safe_ctx..start];
 
-        if let Some((from, to, (kind, default_var))) = find_prefixed(tok) {
+        if let Some((from, (kind, default_var))) = find_prefixed(tok) {
+            // Everything after a key goes with it: a second key or its secret half may follow a `/`.
+            let to = tok.trim_end_matches(['.', '/', '+', '=']).len();
+            // So does a long run before it, when the text says this is a secret.
+            let from = if from >= 20 && has_secret_keyword(ctx_before) { 0 } else { from };
             findings.push(SecretFinding {
                 start: start + from,
                 end: start + to,
@@ -374,9 +378,9 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
     findings
 }
 
-/// A known key starting on a boundary inside `tok` (`…/sk-…`, `host.ghp_…`); the key ends at the
-/// first character it cannot contain, so a sentence's full stop does not hide it.
-fn find_prefixed(tok: &str) -> Option<(usize, usize, (&'static str, &'static str))> {
+/// Where the first known key starts on a boundary inside `tok` (`…/sk-…`, `host.ghp_…`). The key
+/// is matched without what follows it, so a sentence's full stop does not hide it.
+fn find_prefixed(tok: &str) -> Option<(usize, (&'static str, &'static str))> {
     let bytes = tok.as_bytes();
     (0..bytes.len())
         .filter(|&i| i == 0 || matches!(bytes[i - 1], b'/' | b'.' | b'+' | b'='))
@@ -385,7 +389,9 @@ fn find_prefixed(tok: &str) -> Option<(usize, usize, (&'static str, &'static str
                 .iter()
                 .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
                 .count();
-            match_known_prefix(&tok[i..i + len]).map(|hit| (i, i + len, hit))
+            match_known_prefix(&tok[i..i + len])
+                .or_else(|| match_known_prefix(&tok[i..]))
+                .map(|hit| (i, hit))
         })
 }
 
@@ -635,5 +641,18 @@ mod security_tests {
         }
         let (clean, _) = SanitizedText::from_untrusted("Ключ sk-1234567890abcdefghijklmnop.");
         assert!(clean.as_str().ends_with('.'));
+    }
+
+    #[test]
+    fn nothing_after_a_key_stays_in_the_clear() {
+        for text in [
+            "sk-aaaaaaaaaaaaaaaaaaaaaaaa/sk-bbbbbbbbbbbbbbbbbbbbbbbb",
+            "AKIAIOSFODNN7EXAMPLE/bbbbbbbbbbbbbbbbbbbbbbbb",
+            "AKIAIOSFODNN7EXAMPLE=bbbbbbbbbbbbbbbbbbbbbbbb",
+            "sk-aaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbb",
+        ] {
+            let (clean, _) = SanitizedText::from_untrusted(text);
+            assert!(!clean.as_str().contains("bbbbbbbb"), "{text} -> {}", clean.as_str());
+        }
     }
 }

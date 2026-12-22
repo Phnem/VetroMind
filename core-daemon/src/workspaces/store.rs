@@ -76,6 +76,13 @@ pub struct BranchDiffReport {
     pub items: Vec<BranchDiffItem>,
 }
 
+impl BranchDiffReport {
+    /// What an approval signs: every path, both sides and the text of the change.
+    pub fn fingerprint(&self) -> String {
+        sha256_hex(serde_json::to_string(self).unwrap_or_default().as_bytes())
+    }
+}
+
 /// A path component that Windows or macOS would resolve to git metadata or to a parent folder:
 /// `.GIT`, `.git.`, `.git `, `git~1`, or a name made only of dots and spaces.
 pub fn is_unsafe_component(name: &str) -> bool {
@@ -500,7 +507,17 @@ impl BranchWorkspace {
     /// Publishes branch changes into `project_root` ONLY when there are no base-revision conflicts
     /// (unless caller explicitly resolved them). Atomic per-file via temporary file in target dir.
     pub fn apply_to_project(&self, project_root: &Path) -> Result<Vec<String>> {
+        self.apply_reviewed(project_root, None)
+    }
+
+    /// `approved` is the fingerprint of the diff the user signed: anything else is not written.
+    pub fn apply_reviewed(&self, project_root: &Path, approved: Option<&str>) -> Result<Vec<String>> {
+        // One read snapshot, so what is checked is exactly what gets written.
+        let snapshot = self.conn.unchecked_transaction()?;
         let diff = self.diff_against_project(project_root)?;
+        if let Some(approved) = approved {
+            ensure!(diff.fingerprint() == approved, "Изменения стали другими после подтверждения. Проверьте их ещё раз.");
+        }
         ensure!(
             !diff.has_conflicts,
             "Обнаружен конфликт: исходные файлы проекта изменились после создания ветки. Проверьте diff обеих сторон."
@@ -519,6 +536,8 @@ impl BranchWorkspace {
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(stmt);
+        snapshot.commit()?;
 
         let mut applied = Vec::with_capacity(rows.len());
         for (rel, content, deleted, mode) in rows {

@@ -168,7 +168,9 @@ async fn apply_branch_handler(
         )
             .into_response();
     }
+    let mut approved = None;
     if crate::trust::is_protected_mode_active(&st.db) {
+        approved = Some(diff.fingerprint());
         let op = crate::trust::protocol::HitlOperationPayload {
             policy_version: 1,
             tool_id: "workspace_branch_apply".into(),
@@ -178,7 +180,7 @@ async fn apply_branch_handler(
             target_path: id.clone(),
             destination: meta.project_id.clone(),
             params_canonical: format!("branch_id={id};files={}", diff.items.len()),
-            content_sha256: store::sha256_hex(serde_json::to_string(&diff).unwrap_or_default().as_bytes()),
+            content_sha256: diff.fingerprint(),
             file_snapshot_sha256: "".into(),
             amount_display: "".into(),
             secret_names: vec![],
@@ -189,7 +191,7 @@ async fn apply_branch_handler(
             return (StatusCode::FORBIDDEN, Json(json!({ "error": e.to_string(), "trust_challenge": challenge }))).into_response();
         }
     }
-    match ws.apply_to_project(&root) {
+    match ws.apply_reviewed(&root, approved.as_deref()) {
         Ok(applied) => Json(json!({ "applied": applied, "diff": diff })).into_response(),
         Err(e) => err(StatusCode::CONFLICT, e.to_string()),
     }
@@ -562,6 +564,7 @@ async fn apply_fork_handler(
     let Ok(root) = crate::projects::root(&st.db, &rec.project_id) else {
         return err(StatusCode::NOT_FOUND, "Проект не найден");
     };
+    let mut approved = None;
     if crate::trust::is_protected_mode_active(&st.db) {
         // The approval covers the changes themselves, not just the question that produced them.
         let diff = rec
@@ -581,18 +584,19 @@ async fn apply_fork_handler(
             target_path: rec.branch_id.clone().unwrap_or_default(),
             destination: rec.project_id.clone(),
             params_canonical: format!("question_id={question_id};files={}", diff.items.len()),
-            content_sha256: store::sha256_hex(serde_json::to_string(&diff).unwrap_or_default().as_bytes()),
+            content_sha256: diff.fingerprint(),
             file_snapshot_sha256: "".into(),
             amount_display: "".into(),
             secret_names: vec![],
         };
+        approved = Some(diff.fingerprint());
         let answer = json!({ "signed_envelope_b64": body.signed_envelope_b64 });
         if let Err(e) = crate::trust::enforce_protected_answer(&st, &rec.project_id, &op, &answer) {
             let challenge = crate::trust::prepare_protected_challenge(&st, &rec.project_id, &op, "Применение оптимистичного форка").ok().flatten();
             return (StatusCode::FORBIDDEN, Json(json!({ "error": e.to_string(), "trust_challenge": challenge }))).into_response();
         }
     }
-    match fork::apply_fork(&st.db, &st.paths.data_dir, &question_id, &root, now_ms()) {
+    match fork::apply_fork(&st.db, &st.paths.data_dir, &question_id, &root, approved.as_deref(), now_ms()) {
         Ok((applied, diff)) if diff.has_conflicts => (
             StatusCode::CONFLICT,
             Json(json!({ "error": "Конфликт: исходные файлы проекта изменились", "applied": applied, "diff": diff })),

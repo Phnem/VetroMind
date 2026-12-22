@@ -15,7 +15,7 @@
 //! - Clears derived indexes immediately on permission revocation.
 
 use crate::{
-    trust::sanitize::SanitizedText,
+    trust::sanitize::{scan_text, SanitizedText},
     workspaces::splice::{line_byte_ranges, revision_hex},
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
@@ -477,8 +477,8 @@ impl ContextVirtualizer {
             slice.len().min(max_bytes)
         };
         let actual_end_byte = b_start + raw_consumed;
-        let (clean, findings) = SanitizedText::from_untrusted(&raw_chunk);
-        let out_text = clean.into_string();
+        // Scan the whole file, not the slice: a range can start inside a key or a private key block.
+        let (out_text, hidden) = redact_range(&bytes, b_start, actual_end_byte);
         let continuation = if truncated && actual_end_byte < b_end {
             Some(PeekRange {
                 bytes: Some([actual_end_byte, b_end]),
@@ -500,7 +500,7 @@ impl ContextVirtualizer {
             text: out_text,
             truncated,
             continuation,
-            secret_findings_redacted: findings.len(),
+            secret_findings_redacted: hidden,
         })
     }
 
@@ -568,6 +568,36 @@ fn empty_error_map(source_id: &str, scope_id: &str) -> DocumentMap {
         omitted_items: 0,
         secret_findings_redacted: 0,
     }
+}
+
+/// The text of `bytes[from..to]` with every secret of the whole file that reaches into it replaced.
+fn redact_range(bytes: &[u8], from: usize, to: usize) -> (String, usize) {
+    // Each invalid byte becomes one `?`, so offsets in this copy equal offsets in the file.
+    let mut text = String::with_capacity(bytes.len());
+    for chunk in bytes.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|_| '?'));
+    }
+    let boundary = |mut at: usize| {
+        while !text.is_char_boundary(at) {
+            at -= 1;
+        }
+        at
+    };
+    let (from, to) = (boundary(from.min(text.len())), boundary(to.min(text.len())));
+    let mut out = String::new();
+    let (mut cursor, mut hidden) = (from, 0);
+    for found in scan_text(&text, 0, &[]) {
+        if found.end <= cursor || found.start >= to {
+            continue;
+        }
+        out.push_str(&text[cursor..found.start.max(cursor)]);
+        out.push_str(&format!("{{{{SECRET:{}}}}}", found.suggested_var));
+        cursor = found.end.min(to);
+        hidden += 1;
+    }
+    out.push_str(&text[cursor..to]);
+    (out, hidden)
 }
 
 fn truncate_utf8(s: &str, max_bytes: usize) -> (String, bool) {
@@ -1347,6 +1377,21 @@ mod tests {
 #[cfg(test)]
 mod security_tests {
     use super::*;
+
+    #[test]
+    fn a_range_that_starts_inside_a_secret_shows_none_of_it() {
+        let key = concat!("sk-proj-", "1234567890abcdefghijklmnopqrstuvwxyz");
+        let text = format!("name=x\n{key}\ntail\n");
+        let inside = text.find("abcdef").unwrap();
+        let (out, hidden) = redact_range(text.as_bytes(), inside, text.len());
+        assert_eq!(hidden, 1);
+        assert!(!out.contains("abcdef") && out.ends_with("\ntail\n"), "{out}");
+
+        let pem = "a\n-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\nq83vEjRWeJCrze8SNFZ4kA\n-----END PRIVATE KEY-----\nb\n";
+        let middle = pem.find("q83v").unwrap();
+        let (out, hidden) = redact_range(pem.as_bytes(), middle, middle + 10);
+        assert!(hidden == 1 && !out.contains("q83v"), "{out}");
+    }
 
     #[test]
     fn binary_pdf_bytes_and_cyrillic_do_not_panic() {
