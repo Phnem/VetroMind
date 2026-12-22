@@ -431,9 +431,12 @@ private fun HostSession(
         savedPipelines = last.pipelines
         runningModels = last.running
         myModels = last.models
+        // Shown only. They may be old, so nothing is saved to the host before its own have arrived.
         settings = last.settings.copy(deviceRole = profile.role, darkTheme = profile.darkTheme)
         hasScreen = true
     }
+
+    val stillSyncing = if (strings.langCode == "en") "Still syncing with the PC" else "Идёт синхронизация с ПК"
 
     /** Brings the open chat up to date before the screen says that it is. */
     suspend fun catchUp() = optional {
@@ -1377,9 +1380,14 @@ private fun HostSession(
                                             pairedClients = pairedClients,
                                             networkDiagnostics = netDiagnostics,
                                             updates = updates,
-                                            onUpdateSettings = { next ->
+                                            onUpdateSettings = update@{ next ->
                                                 val changedAutoStart = settings.autoStartHost != next.autoStartHost
                                                 val changedTheme = settings.darkTheme != next.darkTheme
+                                                // The theme is this device's own; everything else belongs to the host.
+                                                if (cache != null && !hostConnected && !changedTheme) {
+                                                    statusToast = stillSyncing
+                                                    return@update
+                                                }
                                                 settings = next
                                                 if (changedTheme) onThemeCached(next.darkTheme)
                                                 if (changedTheme && !profile.local) {
@@ -1436,7 +1444,11 @@ private fun HostSession(
                                                     client = client,
                                                     settings = settings,
                                                     local = profile.local,
-                                                    onUpdateSettings = { next ->
+                                                    onUpdateSettings = modules@{ next ->
+                                                        if (cache != null && !hostConnected) {
+                                                            statusToast = stillSyncing
+                                                            return@modules
+                                                        }
                                                         settings = next
                                                         val payload = next.copy(
                                                             deviceRole = remoteSettings.deviceRole,
