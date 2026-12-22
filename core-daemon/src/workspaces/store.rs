@@ -67,6 +67,9 @@ pub struct BranchDiffItem {
     pub branch_sha256: Option<String>,
     pub current_sha256: Option<String>,
     pub unified_diff: String,
+    /// The file would be made runnable (Unix only). Part of what an approval signs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub executable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -441,7 +444,7 @@ impl BranchWorkspace {
     pub fn diff_against_project(&self, project_root: &Path) -> Result<BranchDiffReport> {
         let canon_proj = project_root.canonicalize().context("Папка проекта недоступна")?;
         let mut stmt = self.conn.prepare(
-            "SELECT f.rel_path, f.content, f.sha256, f.deleted, b.base_sha256, b.base_content
+            "SELECT f.rel_path, f.content, f.sha256, f.deleted, b.base_sha256, b.base_content, f.mode
              FROM ws_files f
              LEFT JOIN ws_base_snapshots b ON b.rel_path = f.rel_path
              ORDER BY f.rel_path ASC",
@@ -454,13 +457,14 @@ impl BranchWorkspace {
                 r.get::<_, i64>(3)? != 0,
                 r.get::<_, Option<String>>(4)?,
                 r.get::<_, Option<Vec<u8>>>(5)?,
+                r.get::<_, u32>(6)?,
             ))
         })?;
 
         let mut items = Vec::new();
         let mut has_conflicts = false;
         for row in rows {
-            let (rel, content, branch_sha, deleted, base_sha, base_content) = row?;
+            let (rel, content, branch_sha, deleted, base_sha, base_content, mode) = row?;
             let cur_path = canon_proj.join(&rel);
             let cur_bytes = std::fs::read(&cur_path).ok();
             let cur_sha = cur_bytes.as_deref().map(sha256_hex);
@@ -495,6 +499,7 @@ impl BranchWorkspace {
                 branch_sha256: (!deleted).then_some(branch_sha),
                 current_sha256: cur_sha,
                 unified_diff: diff,
+                executable: !deleted && mode & 0o111 != 0,
             });
         }
         Ok(BranchDiffReport {
@@ -869,5 +874,18 @@ mod security_tests {
             assert!(!is_unsafe_component(name), "{name:?}");
         }
         assert!(normalize_rel_path("sub/.Git./config").is_err());
+    }
+
+    #[test]
+    fn an_approval_does_not_carry_over_to_a_runnable_version_of_the_same_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        let ws = BranchWorkspace::create(&tmp.path().join("data"), "p", None, None, None, 600_000).unwrap();
+        ws.put_file("run.sh", b"echo ok\n", 0o644, None).unwrap();
+        let approved = ws.diff_against_project(&project).unwrap().fingerprint();
+        ws.put_file("run.sh", b"echo ok\n", 0o755, None).unwrap();
+        assert!(ws.apply_reviewed(&project, Some(&approved)).is_err());
+        assert!(!project.join("run.sh").exists());
     }
 }
