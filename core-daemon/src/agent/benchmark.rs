@@ -328,3 +328,67 @@ async fn project_tools_read_and_write_the_registered_folder() -> Result<()> {
     assert_eq!(std::fs::read_to_string(path.join("result.txt"))?,"ok");
     Ok(())
 }
+
+/// Two chats of one project: the folder they share.
+fn project_pair(st: &Arc<AppState>) -> Result<(tempfile::TempDir, std::path::PathBuf, Worker, Worker)> {
+    let (_, template) = register(st, "http://localhost", "fixture", "local")?;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().canonicalize()?;
+    st.db.with_conn(|conn| {
+        conn.execute("INSERT INTO projects VALUES ('shared','demo',?1)", [path.to_str().unwrap()])?;
+        Ok(())
+    })?;
+    let mut workers = Vec::new();
+    for id in ["chat-a", "chat-b"] {
+        let mut chat = template.clone();
+        chat.id = id.into();
+        chat.project_id = Some("shared".into());
+        st.db.upsert_chat(&chat)?;
+        let req = serde_json::from_value(json!({"model":"test","agent":true}))?;
+        workers.push(Worker::new(st.clone(), Run::new(RunState::default()), req, chat));
+    }
+    let second = workers.pop().unwrap();
+    let first = workers.pop().unwrap();
+    Ok((folder, path, first, second))
+}
+
+#[tokio::test]
+async fn a_change_waits_while_another_chat_holds_the_project_folder() -> Result<()> {
+    let (_tmp, st) = crate::remote::tests::test_state();
+    let (_folder, path, a, b) = project_pair(&st)?;
+    // A command of the other chat is running in the same folder.
+    let other = folder::hold(&b.space.root).await;
+    let write = tools::execute(&a, 1, "write_file", r#"{"path":"result.txt","content":"ok"}"#);
+    tokio::pin!(write);
+    assert!(tokio::time::timeout(Duration::from_millis(150), &mut write).await.is_err(), "must wait for the folder");
+    assert!(!path.join("result.txt").exists());
+    drop(other);
+    let out = tokio::time::timeout(Duration::from_secs(5), write).await?;
+    assert_eq!(out.status, "ok", "{}", out.text);
+    assert_eq!(std::fs::read_to_string(path.join("result.txt"))?, "ok");
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_edit_never_overwrites_a_change_made_while_its_card_waited() -> Result<()> {
+    let (_tmp, st) = crate::remote::tests::test_state();
+    let (_folder, path, a, _b) = project_pair(&st)?;
+    std::fs::write(path.join("notes.txt"), "one two three")?;
+    let edit = tools::execute(&a, 1, "edit_file", r#"{"path":"notes.txt","old_text":"two","new_text":"2"}"#);
+    let respond = async {
+        loop {
+            if let Some((_, tx)) = a.run.waiting.lock().unwrap().take() {
+                // Another chat saves the file before this one is approved.
+                std::fs::write(path.join("notes.txt"), "one two three, changed by another chat").unwrap();
+                let _ = tx.send(json!({"decision":"approve"}));
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let (out, ()) = tokio::time::timeout(Duration::from_secs(10), async { tokio::join!(edit, respond) }).await?;
+    assert_eq!(out.status, "fail", "{}", out.text);
+    assert!(out.text.contains("изменился"), "{}", out.text);
+    assert_eq!(std::fs::read_to_string(path.join("notes.txt"))?, "one two three, changed by another chat");
+    Ok(())
+}

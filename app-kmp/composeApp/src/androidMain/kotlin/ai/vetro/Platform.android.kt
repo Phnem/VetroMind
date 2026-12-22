@@ -2,6 +2,7 @@ package ai.vetro
 
 import kotlinx.serialization.json.Json
 
+import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -9,6 +10,7 @@ import java.lang.ref.WeakReference
 
 internal object AndroidPlatformHolder {
     var appContext: WeakReference<Context>? = null
+    var currentActivity: WeakReference<Activity>? = null
 }
 
 actual fun currentPlatform(): PlatformKind = PlatformKind.Android

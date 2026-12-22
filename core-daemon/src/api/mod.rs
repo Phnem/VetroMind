@@ -51,6 +51,12 @@ pub enum HostEvent {
         minutes_remaining: i64,
         warning_3m_active: bool,
     },
+    BudgetWarning {
+        key_id: String,
+        daily_warning: bool,
+        monthly_warning: bool,
+        currency: String,
+    },
 }
 
 pub struct AppState {
@@ -74,6 +80,7 @@ pub struct AppState {
     pub mcp: crate::mcp::McpPool,
     pub sites: crate::sites::Sites,
     pub engine_install: Mutex<EngineInstall>,
+    pub inference: crate::inference::InferenceHub,
 }
 
 /// Progress of the engine build being downloaded, if any.
@@ -189,6 +196,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/media/{id}", get(media_get).put(media_put))
         .route("/api/v1/projects", get(crate::projects::list).post(crate::projects::create))
         .route("/api/v1/projects/attach", post(crate::projects::attach))
+        .route("/api/v1/canvas/preview", post(crate::canvas::preview))
+        .route("/api/v1/history/delta", get(history_delta))
         .route("/api/v1/chats", get(list_chats).post(create_chat))
         .route("/api/v1/chats/{id}", delete(delete_chat).patch(edit_chat))
         .route(
@@ -196,6 +205,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(list_chat_messages).post(append_chat_message),
         )
         .route("/api/v1/chats/{chat_id}/revision", post(commit_chat_revision))
+        .route("/api/v1/chats/{chat_id}/branch", post(switch_chat_branch))
+        .route("/api/v1/chats/{chat_id}/branch/open", post(open_history_branch))
         .route("/v1/models", get(openai_list_models))
         .route("/v1/chat/completions", post(openai_chat_completions))
         // Vetro Pipelines (Visual DAG Compiler + Workflow Engine)
@@ -276,11 +287,31 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/ws", get(ws_handler))
         .merge(local_mcp::routes())
         .merge(crate::providers::routes())
+        .merge(crate::budgets::routes())
+        .merge(crate::timers::routes())
+        .merge(crate::trust::routes())
+        .merge(crate::workspaces::routes())
+        .merge(crate::inference::routes())
+        .merge(crate::apps::routes())
         .merge(crate::agent::routes())
         .merge(crate::generation::routes())
         .merge(crate::sites::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
+}
+
+pub(crate) fn is_local_request(addr: &SocketAddr, headers: &axum::http::HeaderMap) -> bool {
+    let proxied = [
+        "cf-connecting-ip",
+        "cf-ray",
+        "x-forwarded-for",
+        "x-forwarded-host",
+        "x-real-ip",
+        "forwarded",
+    ]
+    .iter()
+    .any(|h| headers.contains_key(*h));
+    !proxied && addr.ip().to_canonical().is_loopback()
 }
 
 /// Every route except health and pairing completion needs either a connection from this machine
@@ -293,14 +324,16 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
     }
     // A tunnel or reverse proxy (cloudflared, nginx) terminates on 127.0.0.1, so a loopback peer address alone
     // proves nothing: such requests announce themselves with forwarding headers and must carry a paired token.
-    let proxied = ["cf-connecting-ip", "cf-ray", "x-forwarded-for", "x-forwarded-host", "x-real-ip", "forwarded"]
-        .iter()
-        .any(|h| req.headers().contains_key(*h));
-    let local = !proxied
-        && req
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .is_some_and(|c| c.0.ip().to_canonical().is_loopback());
+    let local = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .is_some_and(|c| is_local_request(&c.0, req.headers()));
+    if !local && matches!(path.as_str(), "/api/v1/trust/enrollment-code" | "/api/v1/trust/disable") {
+        return err_resp(
+            StatusCode::FORBIDDEN,
+            "Управление кодами привязки и выключение защищённого режима доступны только на самом хосте",
+        );
+    }
     if !local && path == "/api/v1/projects/attach" {
         return err_resp(StatusCode::FORBIDDEN, "Добавить существующую папку можно только на хосте");
     }
@@ -1260,8 +1293,22 @@ async fn media_get(Path(id): Path<String>) -> Response {
 
 // ---- Chats & OpenAI-Compatible API ----
 
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct HistoryCursor {
+    epoch: String,
+    after: i64,
+}
+
+async fn history_delta(State(st): State<Arc<AppState>>, Query(q): Query<HistoryCursor>) -> Response {
+    match st.db.history_delta(&q.epoch, q.after) {
+        Ok(delta) => ([("cache-control", "no-store")], Json(delta)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn list_chats(State(st): State<Arc<AppState>>) -> Response {
-    match st.db.list_chats() {
+    match st.db.chat_history() {
         Ok(list) => Json(list).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -1323,7 +1370,20 @@ async fn edit_chat(
     }
 }
 
+fn invalidate_chat_inference_caches(st: &AppState, chat_id: &str) {
+    let scope = st
+        .db
+        .list_chats()
+        .ok()
+        .and_then(|list| list.into_iter().find(|c| c.id == chat_id))
+        .and_then(|c| c.project_id)
+        .unwrap_or_else(|| chat_id.to_owned());
+    st.inference.prewarm.invalidate_project(&scope);
+    st.inference.virtualizer.reset_run_budget(&scope);
+}
+
 async fn delete_chat(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
+    invalidate_chat_inference_caches(&st, &id);
     match st.db.delete_chat(&id) {
         Ok(()) => Json(serde_json::json!({ "deleted": true })).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -1331,7 +1391,7 @@ async fn delete_chat(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
 }
 
 async fn list_chat_messages(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Response {
-    match st.db.list_messages(&id) {
+    match st.db.visible_messages(&id) {
         Ok(msgs) => Json(msgs).into_response(),
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -1350,6 +1410,10 @@ async fn append_chat_message(
     Path(chat_id): Path<String>,
     Json(body): Json<AppendMessageBody>,
 ) -> Response {
+    let _starting = st.agent.starting.lock().unwrap();
+    if st.agent.active_in(&chat_id) || crate::agent::queue::pending(&st.db, &chat_id).unwrap_or(true) {
+        return err_resp(StatusCode::CONFLICT, "Чат занят");
+    }
     let msg = ChatMessageRecord {
         id: uuid::Uuid::new_v4().to_string(),
         chat_id,
@@ -1365,6 +1429,51 @@ async fn append_chat_message(
 }
 
 #[derive(Deserialize)]
+struct HistorySelection {
+    branch: Option<String>,
+    expected_updated_at: i64,
+}
+
+async fn open_history_branch(
+    State(st): State<Arc<AppState>>, Path(chat): Path<String>, Json(body): Json<HistorySelection>,
+) -> Response {
+    let _starting = st.agent.starting.lock().unwrap();
+    if st.agent.active_in(&chat) || crate::agent::queue::pending(&st.db, &chat).unwrap_or(true) {
+        return err_resp(StatusCode::CONFLICT, "Чат занят");
+    }
+    match st.db.open_history_branch(&chat, body.branch.as_deref(), body.expected_updated_at) {
+        Ok(rows) => {
+            invalidate_chat_inference_caches(&st, &chat);
+            Json(rows).into_response()
+        }
+        Err(e) => err_resp(StatusCode::CONFLICT, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+struct BranchBody {
+    at: String,
+    direction: i32,
+    expected_last: String,
+}
+
+async fn switch_chat_branch(
+    State(st): State<Arc<AppState>>, Path(chat): Path<String>, Json(body): Json<BranchBody>,
+) -> Response {
+    let _starting = st.agent.starting.lock().unwrap();
+    if st.agent.active_in(&chat) || crate::agent::queue::pending(&st.db, &chat).unwrap_or(true) {
+        return err_resp(StatusCode::CONFLICT, "Чат занят");
+    }
+    match st.db.switch_branch(&chat, &body.at, body.direction, &body.expected_last) {
+        Ok(rows) => {
+            invalidate_chat_inference_caches(&st, &chat);
+            Json(rows).into_response()
+        }
+        Err(e) => err_resp(StatusCode::CONFLICT, e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
 struct RevisionBody {
     target: String,
     expected_last: String,
@@ -1376,7 +1485,8 @@ struct RevisionBody {
 async fn commit_chat_revision(
     State(st): State<Arc<AppState>>, Path(chat_id): Path<String>, Json(body): Json<RevisionBody>,
 ) -> Response {
-    if st.agent.active_in(&chat_id) {
+    let _starting = st.agent.starting.lock().unwrap();
+    if st.agent.active_in(&chat_id) || crate::agent::queue::pending(&st.db, &chat_id).unwrap_or(true) {
         return err_resp(StatusCode::CONFLICT, "Чат занят");
     }
     let result = st.db.list_messages(&chat_id).and_then(|rows| {
@@ -1385,10 +1495,13 @@ async fn commit_chat_revision(
             id: uuid::Uuid::new_v4().to_string(), chat_id: chat_id.clone(), role: "assistant".into(),
             model_id: Some(body.model), content: body.answer, created_at_ms: chrono::Utc::now().timestamp_millis(),
         })?;
-        st.db.list_messages(&chat_id)
+        st.db.visible_messages(&chat_id)
     });
     match result {
-        Ok(rows) => Json(rows).into_response(),
+        Ok(rows) => {
+            invalidate_chat_inference_caches(&st, &chat_id);
+            Json(rows).into_response()
+        }
         Err(e) => err_resp(StatusCode::CONFLICT, e.to_string()),
     }
 }
@@ -2002,6 +2115,10 @@ struct McpCallBody {
     arguments: serde_json::Value,
     #[serde(default)]
     confirmed_by_user: bool,
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    signed_envelope_b64: Option<String>,
 }
 
 async fn mcp_call_tool(
@@ -2018,6 +2135,75 @@ async fn mcp_call_tool(
         Ok(None) => return err_resp(StatusCode::NOT_FOUND, "MCP-сервер не найден"),
         Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
+    let mut confirmed_by_user = body.confirmed_by_user;
+    if crate::trust::is_protected_mode_active(&st.db) {
+        let low_tool = body.tool_name.to_ascii_lowercase();
+        if low_tool.contains("freefall") && !low_tool.contains("observe") {
+            return err_resp(
+                StatusCode::FORBIDDEN,
+                "Freefall Drive заблокирован в защищённом режиме при отсутствии пошагового подтверждения.",
+            );
+        }
+        let sensitive = crate::mcp::sensitive_tool(&body.tool_name);
+        let (dangerous, _) = crate::mcp::classify_tool_danger(&body.tool_name, "", None);
+        let risk = crate::trust::classify_operation(
+            &body.tool_name,
+            "mcp_call",
+            None,
+            false,
+            sensitive || dangerous,
+        );
+        if matches!(risk, crate::trust::OperationRisk::Critical(_)) || dangerous || sensitive {
+            let scope = body
+                .project_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("global");
+            let args_canonical = serde_json::to_string(&body.arguments).unwrap_or_default();
+            let args_sha = {
+                use sha2::{Digest, Sha256};
+                hex::encode(Sha256::digest(args_canonical.as_bytes()))
+            };
+            let op = crate::trust::protocol::HitlOperationPayload {
+                policy_version: 1,
+                tool_id: format!("mcp:{}:{}", srv.id, body.tool_name),
+                action: "mcp_call".into(),
+                argv: vec![],
+                cwd: String::new(),
+                target_path: String::new(),
+                destination: srv.name.clone(),
+                params_canonical: args_canonical,
+                content_sha256: args_sha,
+                file_snapshot_sha256: String::new(),
+                amount_display: String::new(),
+                secret_names: vec![],
+            };
+            let Some(env_b64) = body.signed_envelope_b64.as_deref().filter(|s| !s.trim().is_empty()) else {
+                let challenge = crate::trust::prepare_protected_challenge(
+                    &st,
+                    scope,
+                    &op,
+                    "Прямой вызов MCP требует подписи телефона",
+                )
+                .ok()
+                .flatten();
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(serde_json::json!({
+                        "error": "Защищённый режим требует одноразовую подпись телефона для этого вызова MCP.",
+                        "trust_challenge": challenge,
+                    })),
+                )
+                    .into_response();
+            };
+            let answer = serde_json::json!({ "signed_envelope_b64": env_b64 });
+            if let Err(e) = crate::trust::enforce_protected_answer(&st, scope, &op, &answer) {
+                return err_resp(StatusCode::FORBIDDEN, e.to_string());
+            }
+            confirmed_by_user = true;
+        }
+    }
     match st
         .mcp
         .call_tool(
@@ -2025,7 +2211,7 @@ async fn mcp_call_tool(
             &srv,
             &body.tool_name,
             body.arguments,
-            body.confirmed_by_user,
+            confirmed_by_user,
         )
         .await
     {
@@ -2289,6 +2475,8 @@ async fn voice_transcribe(
 
 #[derive(Deserialize)]
 struct VoiceSpeakBody {
+    #[serde(default)]
+    lang: crate::voice::dictation::Lang,
     text: String,
     #[serde(default)]
     play_locally: bool,
@@ -2304,7 +2492,7 @@ async fn voice_speak(
     }
     let engines = st.paths.engines_dir.clone();
     let res = tokio::task::spawn_blocking(move || {
-        crate::voice::synthesize_speech(&engines, &body.text, body.play_locally)
+        crate::voice::synthesize_speech(&engines, &body.text, body.play_locally, body.lang)
     })
     .await;
     match res {
@@ -2405,8 +2593,16 @@ async fn updates_status(State(st): State<Arc<AppState>>) -> impl IntoResponse {
         .iter()
         .find(|b| b.id == "localai")
         .and_then(|b| b.version.clone());
+    let llama_update = crate::backends::install::has_managed_update(st.backends.engines_dir());
+    let whisper_update = crate::runtime_updates::active_whisper_update(st.backends.engines_dir());
+    let whisper_ver = crate::voice::detect_voice_status(st.backends.engines_dir())
+        .asr_ready
+        .then(|| whisper_update.clone().unwrap_or_else(|| "b5907".into()));
     Json(default_update_statuses(
         llama_ver,
+        llama_update,
+        whisper_ver,
+        whisper_update,
         localai_ver,
         settings.auto_update_engines,
         settings.auto_update_models_require_confirm,

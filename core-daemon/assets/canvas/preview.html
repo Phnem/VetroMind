@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-@nonce@'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'; object-src 'none'; frame-src 'none'; connect-src 'none'">
+<style>
+  body { margin: 0; background: white; color: #13161b; font: 16px system-ui }
+  #stage { padding: 24px; overflow: hidden }
+  #stage > svg { max-width: 100%; max-height: 950px; display:block; margin:auto }
+  #stage pre { padding: 32px; font: 20px system-ui; color: #9e392d }
+</style>
+<div id="stage">Canvas</div>
+@libraries@
+<script nonce="@nonce@">
+(async function() {
+  const stage = document.getElementById('stage');
+  const kind = '@kind@';
+  try {
+    let markup = new TextDecoder().decode(Uint8Array.from(atob('@source@'), c => c.charCodeAt(0)));
+    if (kind === 'mermaid') {
+      if (/(?:^|\n)\s*(?:---|%%\{)/.test(markup)) throw Error('config');
+      mermaid.initialize({ startOnLoad:false, securityLevel:'strict', suppressErrorRendering:true,
+        htmlLabels:false, theme:'neutral', maxEdges:500, maxTextSize:50000, flowchart:{htmlLabels:false} });
+      markup = (await mermaid.render('diagram', markup)).svg;
+    }
+    const safe = DOMPurify.sanitize(markup, {
+      FORCE_BODY:true, RETURN_DOM_FRAGMENT:true, SANITIZE_DOM:true,
+      USE_PROFILES:{html:true,svg:true,svgFilters:true},
+      FORBID_TAGS:['base','meta','link','script','iframe','frame','frameset','object','embed','video','audio','source','track','portal','input','textarea','form','animate','set','animatetransform','animatemotion'],
+      FORBID_ATTR:['autofocus','action','formaction','srcdoc','srcset','ping','nonce','target'],
+      ADD_TAGS:kind==='mermaid'?['foreignObject']:[]
+    });
+    if (kind==='svg' && !safe.querySelector('svg')) throw Error('svg');
+    stage.replaceChildren(safe);
+  } catch (_) {
+    const error = document.createElement('pre');
+    error.textContent = 'Canvas  /  ' + kind.toUpperCase() + '  ·  Invalid source';
+    stage.replaceChildren(error);
+  }
+})();
+</script>

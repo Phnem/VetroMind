@@ -1,5 +1,7 @@
 package ai.vetro.ui.components
 
+import ai.vetro.trust.TrustPlatformBridge
+import ai.vetro.trust.TrustProtocol
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.theme.LocalVetroColors
@@ -34,9 +36,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import java.util.Base64
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.*
 import kotlin.math.roundToInt
+
+private val TrustPayloadJson = Json { ignoreUnknownKeys = true }
 
 private fun JsonObject.text(key: String) = (this[key] as? JsonPrimitive)?.contentOrNull.orEmpty()
 
@@ -84,10 +90,44 @@ private fun DecisionButton(text: String, enabled: Boolean, modifier: Modifier = 
 @Composable
 private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder.() -> Unit) -> Unit) {
     val c = LocalVetroColors.current
+    val scope = rememberCoroutineScope()
     val kind = card.text("kind")
-    val danger = kind == "delete"
+    val trustChallenge = card["trust_challenge"] as? JsonObject
+    val requiresPhoneSign = trustChallenge != null
+    val danger = kind == "delete" || requiresPhoneSign
     var always by remember { mutableStateOf(false) }
     var why by remember { mutableStateOf<String?>(null) }
+    var signing by remember { mutableStateOf(false) }
+    var signError by remember { mutableStateOf<String?>(null) }
+
+    // Stage 8: Enable FLAG_SECURE on Android while a protected approval sheet is visible.
+    if (requiresPhoneSign) {
+        DisposableEffect(trustChallenge) {
+            TrustPlatformBridge.setScreenSecure(true)
+            onDispose { TrustPlatformBridge.setScreenSecure(false) }
+        }
+    }
+
+    val verifiedHitl: Pair<TrustProtocol.HitlOperationPayload, ByteArray>? = remember(trustChallenge) {
+        if (trustChallenge == null) return@remember null
+        runCatching {
+            val payloadJson = trustChallenge["hitl_payload"]?.jsonObject ?: return@runCatching null
+            val payload = TrustPayloadJson.decodeFromJsonElement(
+                TrustProtocol.HitlOperationPayload.serializer(),
+                payloadJson,
+            )
+            // Phone recomputes the canonical CBOR SHA-256 itself and refuses if mismatched!
+            val localHash = payload.payloadHash()
+            val localHex = localHash.joinToString("") { "%02x".format(it.toInt() and 0xFF) }
+            val advertisedHex = trustChallenge.text("payload_hash_hex").lowercase()
+            if (localHex != advertisedHex) return@runCatching null
+            payload to localHash
+        }.getOrNull()
+    }
+    val enrolled = remember(requiresPhoneSign) {
+        if (requiresPhoneSign) TrustPlatformBridge.enrolledDevice() else null
+    }
+
     CardShell(when (kind) { "delete" -> MindIcons.Trash; "command" -> Icons.Outlined.Terminal; else -> MindIcons.Edit }, card.text("title"), danger) {
         val detail = card.text("detail")
         if (detail.isNotBlank()) Text(detail, color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
@@ -98,18 +138,97 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
         }
         val diff = card.text("diff")
         if (diff.isNotBlank()) Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.codeBackground).heightIn(max = 320.dp).verticalScroll(rememberScrollState())) { DiffLines(diff) }
+        if (requiresPhoneSign) {
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.inset).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    "Защищённый режим · подпись телефоном",
+                    color = c.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (verifiedHitl != null) {
+                    verifiedHitl.first.formatForApprovalDisplay().forEach { (k, v) ->
+                        Text("$k: $v", color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 12.sp, lineHeight = 17.sp)
+                    }
+                } else {
+                    Text(
+                        "Ошибка сверки хэша операции: подпись заблокирована.",
+                        color = c.onDanger,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (!TrustPlatformBridge.supportsHardwareBiometricSigning || enrolled == null) {
+                    Text(
+                        "Подтвердите эту операцию биометрией на привязанном телефоне Android.",
+                        color = c.textSecondary,
+                        fontSize = 12.sp,
+                    )
+                }
+                if (signError != null) {
+                    Text(signError!!, color = c.onDanger, fontSize = 12.sp)
+                }
+            }
+        }
         val warning = card.text("warning")
         if (warning.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Icon(Icons.Outlined.WarningAmber, null, Modifier.padding(top = 1.dp).size(17.dp), tint = c.onWarning)
             Text(warning, color = c.onWarning, fontSize = 13.sp, lineHeight = 19.sp)
         }
-        if (card.text("always").isNotBlank()) CheckRow(always, card.text("always")) { always = it }
+        if (!requiresPhoneSign && card.text("always").isNotBlank()) CheckRow(always, card.text("always")) { always = it }
         if (why != null) AnswerField(why.orEmpty(), "Что сделать иначе") { why = it }
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            DecisionButton(when (kind) { "delete" -> "Удалить"; "command" -> "Выполнить"; "edit" -> "Принять"; else -> "Разрешить" }, !sent, Modifier.weight(1f), danger) {
-                answer { put("decision", "approve"); put("always", always) }
+            val canApprove = if (!requiresPhoneSign) {
+                !sent
+            } else {
+                !sent && !signing && verifiedHitl != null && TrustPlatformBridge.supportsHardwareBiometricSigning && enrolled != null
             }
-            VetroSecondaryButton("Отклонить", { answer { put("decision", "reject"); put("comment", why.orEmpty()) } }, Modifier.weight(1f), enabled = !sent, height = 44.dp)
+            val approveLabel = if (requiresPhoneSign) {
+                if (signing) "Биометрия…" else "Подписать"
+            } else {
+                when (kind) { "delete" -> "Удалить"; "command" -> "Выполнить"; "edit" -> "Принять"; else -> "Разрешить" }
+            }
+            DecisionButton(approveLabel, canApprove, Modifier.weight(1f), danger) {
+                if (trustChallenge == null) {
+                    answer { put("decision", "approve"); put("always", always) }
+                } else {
+                    val ch = trustChallenge
+                    val (payload, localHash) = verifiedHitl ?: return@DecisionButton
+                    val device = enrolled ?: return@DecisionButton
+                    signing = true
+                    signError = null
+                    scope.launch {
+                        val env = TrustProtocol.UnsignedEnvelope(
+                            hostId = ch.text("host_id"),
+                            deviceId = device.deviceId,
+                            keyId = device.keyId,
+                            projectId = ch.text("project_id"),
+                            opType = ch.text("op_type").ifBlank { TrustProtocol.OP_HITL_APPROVE },
+                            requestId = ch.text("request_id"),
+                            payloadHash = localHash,
+                            nonce = Base64.getDecoder().decode(ch.text("nonce_b64")),
+                            issuedAt = (ch["issued_at_ms"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                            expiresAt = (ch["expires_at_ms"] as? JsonPrimitive)?.longOrNull ?: 0L,
+                        )
+                        TrustPlatformBridge.signEnvelopeWithBiometric(
+                            title = card.text("title").ifBlank { "Подтвердить операцию" },
+                            subtitle = "${payload.toolId} · ${payload.action}",
+                            envelope = env,
+                        ).onSuccess { signed ->
+                            answer {
+                                put("decision", "approve")
+                                put("signed_envelope_b64", Base64.getEncoder().encodeToString(signed))
+                            }
+                        }.onFailure { err ->
+                            signError = err.message ?: "Подпись отклонена"
+                        }
+                        signing = false
+                    }
+                }
+            }
+            VetroSecondaryButton("Отклонить", { answer { put("decision", "reject"); put("comment", why.orEmpty()) } }, Modifier.weight(1f), enabled = !sent && !signing, height = 44.dp)
         }
         if (why == null) Text("Отклонить с пояснением", color = c.accentText, fontSize = 13.sp, modifier = Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover) { why = "" }
             .padding(horizontal = 8.dp, vertical = 6.dp))
@@ -139,7 +258,55 @@ private fun AskForm(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder.
     val c = LocalVetroColors.current
     val questions = remember(card) { (card["questions"] as? JsonArray).orEmpty().filterIsInstance<JsonObject>() }
     val values = remember(card) { mutableStateMapOf<String, JsonElement>() }
+    val fork = card["optimistic_fork"] as? JsonObject
     CardShell(Icons.Outlined.Quiz, card.text("title").ifBlank { "Нужно уточнение" }) {
+        if (fork != null) {
+            val forkStatus = fork.text("status")
+            val chosen = fork.text("chosen_option").ifBlank { "A" }
+            val rationale = fork.text("rationale")
+            val testReport = fork.text("test_report")
+            Column(
+                Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.inset).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    when (forkStatus) {
+                        "fork_ready" -> "Подготовлен изолированный вариант «$chosen»"
+                        "interrupted" -> "Незавершённая копия «$chosen» (после перезапуска)"
+                        else -> "Пока работаю над вариантом «$chosen» в изолированной копии"
+                    },
+                    color = c.accentText,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                if (rationale.isNotBlank()) Text(rationale, color = c.textSecondary, fontSize = 12.sp)
+                if (testReport.isNotBlank()) Text(testReport, color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (forkStatus == "fork_ready") {
+                        VetroPrimaryButton(
+                            "Применить $chosen",
+                            { answer { put("fork_action", "apply"); put("chosen_option", chosen) } },
+                            Modifier.weight(1f),
+                            enabled = !sent,
+                        )
+                    }
+                    VetroSecondaryButton(
+                        "Выбрать другой вариант",
+                        { answer { put("fork_action", "switch") } },
+                        Modifier.weight(1f),
+                        enabled = !sent,
+                        height = 36.dp,
+                    )
+                    VetroSecondaryButton(
+                        "Отбросить",
+                        { answer { put("fork_action", "discard") } },
+                        Modifier.weight(1f),
+                        enabled = !sent,
+                        height = 36.dp,
+                    )
+                }
+            }
+        }
         questions.forEach { q -> Question(q, values[q.text("id")]) { v -> if (v == null) values.remove(q.text("id")) else values[q.text("id")] = v } }
         val filled = questions.count { it.text("id") in values }
         Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {

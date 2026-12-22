@@ -4,7 +4,7 @@ import androidx.compose.material.icons.outlined.Cloud
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.model.*
-import ai.vetro.net.GenerationCancelled
+import kotlinx.coroutines.sync.withLock
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.components.*
 import ai.vetro.ui.glass.GlassSurfaceKind
@@ -58,7 +58,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -145,7 +144,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                     onAgentMode = { select(profile.copy(agentMode = it)) },
                     onReset = {
                         startNow = false
-                        select(profile.copy(role = "unset", address = LOCAL_HOST))
+                        select(profile.copy(role = "unset", address = LOCAL_HOST, token = "", tunnel = ""))
                     },
                 )
             }
@@ -178,6 +177,18 @@ private fun HostSession(
     DisposableEffect(client) { onDispose { client.close() } }
 
     var hostConnected by remember { mutableStateOf(false) }
+    val cache = remember(client) { historyCache(profile) }
+    var offlineChat by remember(client) { mutableStateOf<String?>(null) }
+    val resetConnection: () -> Unit = {
+        stopRunAlerts()
+        notificationTarget.value = null
+        scope.launch {
+            if (cache != null) kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching { cache.erase() }
+            }
+            onReset()
+        }
+    }
     var hostError by remember { mutableStateOf<String?>(null) }
     var statusToast by remember { mutableStateOf<String?>(null) }
     var cloudflare by remember { mutableStateOf<CloudflareStatus?>(null) }
@@ -199,16 +210,18 @@ private fun HostSession(
 
     var chats by remember { mutableStateOf<List<ChatSession>>(emptyList()) }
     var selectedChatId by remember { mutableStateOf<String?>(null) }
+    // Discard late history responses when the user has already opened another path.
+    var switchingBranch by remember(client) { mutableStateOf(false) }
+    var selectionVersion by remember(client) { mutableStateOf(0) }
     var projects by remember { mutableStateOf<List<ChatProject>>(emptyList()) }
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var showProjects by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessageRecord>>(emptyList()) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     val efforts = remember { mutableStateMapOf<String, Int>() }
-    var speed by remember { mutableStateOf<Double?>(null) }
-    var speedChat by remember { mutableStateOf<String?>(null) }
-    var streamingReply by remember { mutableStateOf("") }
-    var generation by remember { mutableStateOf<Job?>(null) }
+    val promptGate = remember(client) { kotlinx.coroutines.sync.Mutex() }
+    var queueRevision by remember(client) { mutableIntStateOf(0) }
+    var promptQueue by remember(client, selectedChatId) { mutableStateOf(PromptQueue()) }
     var queue by remember { mutableStateOf<InferenceQueue?>(null) }
     var isStreaming by remember { mutableStateOf(false) }
     val runs = remember { RunSession(client, scope) }
@@ -236,6 +249,7 @@ private fun HostSession(
     var updates by remember { mutableStateOf<List<ComponentUpdateStatus>>(emptyList()) }
 
     var activeSection by remember { mutableStateOf(NavSection.Chat) }
+    var showMcpManager by remember { mutableStateOf(false) }
     var historyVisible by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var settingsPage by remember { mutableIntStateOf(0) }
@@ -281,79 +295,84 @@ private fun HostSession(
         if (selectedChatId == chatId) messages = client.listMessages(chatId)
     }
 
-    fun revise(target: String, edit: String?, temp: Float, topP: Float, max: Int) {
+    fun revise(target: String, edit: String?, temp: Float, topP: Float, max: Int, overrideModel: String? = null) {
         val chat = selectedChatId ?: return
         val original = messages
         val last = original.lastOrNull()?.id ?: return
-        val model = selectedModelId ?: original.lastOrNull()?.modelId ?: return
+        val model = overrideModel ?: selectedModelId ?: original.lastOrNull()?.modelId ?: return
         if (runs.live != null || isStreaming) return
         val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
-        val remote = runningModels.any { it.modelId == model && it.isRemoteGpu } ||
-            model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab")
         isStreaming = true
-        streamingReply = ""
-        generation = scope.launch {
+        scope.launch {
             try {
-                if (!remote) {
-                    val started = client.startRun(chat, edit.orEmpty(), model, profile.agentMode,
-                        true, temp, topP, max.takeIf { it > 0 }, reasoning, target, last)
-                    if (selectedChatId == chat) runs.follow(started.runId, chat, ::runFinished)
-                } else {
-                    val index = original.indexOfFirst { it.id == target }
-                    require(index >= 0)
-                    val end = if (edit != null) index else original.take(index).indexOfLast { it.role == "user" }
-                    require(end >= 0 && original[end].role == "user")
-                    val branch = original.take(end) + original[end].copy(content = edit ?: original[end].content)
-                    val request = VetroHostClient.OpenAiChatReq(
-                        model = model, messages = branch.filter { it.role != "tool" }.map {
-                            VetroHostClient.OpenAiMsg(it.role, if (it.role == "user") expandQuotesForLlm(it.content, branch.takeWhile { row -> row.id != it.id }) else it.content)
-                        }, temperature = temp, topP = topP, maxTokens = max.takeIf { it > 0 } ?: 4096,
-                        effort = reasoning, chatId = chat,
-                    )
-                    val answer = StringBuilder()
-                    client.streamChatCompletion(request).collect { token ->
-                        answer.append(token)
-                        streamingReply = answer.toString()
-                    }
-                    require(answer.isNotBlank()) { "Пустой ответ модели" }
-                    val saved = client.commitRevision(chat, target, last, edit, answer.toString(), model)
-                    if (selectedChatId == chat) messages = saved
-                }
+                val started = client.startRun(chat, edit.orEmpty(), model, profile.agentMode,
+                    true, temp, topP, max.takeIf { it > 0 }, reasoning, target, last)
+                if (selectedChatId == chat) runs.follow(started.runId, chat, ::runFinished)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 statusToast = e.message ?: "Не удалось перегенерировать ответ"
-            } finally {
-                isStreaming = false
-                streamingReply = ""
-                generation = null
-            }
+            } finally { isStreaming = false }
         }
+    }
+
+    LaunchedEffect(client, selectedChatId, hostConnected, runs.following, queueRevision) {
+        val chat = selectedChatId ?: return@LaunchedEffect
+        if (!hostConnected) return@LaunchedEffect
+        do {
+            try {
+                val next = client.promptQueue(chat)
+                if (selectedChatId == chat) promptQueue = next
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { /* Older hosts do not have this endpoint. */ }
+            delay(3000)
+        } while (runs.following != null || promptQueue.items.isNotEmpty())
     }
 
     // Work started on another device shows up here by itself, and the other way round.
     suspend fun syncRuns() {
+        val selection = selectionVersion
         val now = client.activeRuns()
         val before = activeRuns
         activeRuns = now
         val open = selectedChatId
         val mine = now.firstOrNull { it.chatId == open }
         if (mine != null && runs.following != mine.id) {
-            messages = client.listMessages(mine.chatId)
+            val rows = client.listMessages(mine.chatId)
+            if (selectedChatId != open || selectionVersion != selection || switchingBranch) return
+            messages = rows
             runs.follow(mine.id, mine.chatId, ::runFinished)
         }
         val known = chats.associate { it.id to it.updatedAtMs }
         val fresh = client.listChats()
+        if (selectionVersion != selection || switchingBranch) return
         if (fresh != chats) {
             chats = fresh
             if (fresh.any { chat -> chat.projectId != null && projects.none { it.id == chat.projectId } }) {
                 runCatching { client.listProjects() }.onSuccess { projects = it }
             }
             val changed = open != null && fresh.firstOrNull { it.id == open }?.updatedAtMs != known[open]
-            if (open != null && changed && mine == null && runs.live == null && !isStreaming) messages = client.listMessages(open)
+            if (open != null && changed && mine == null && runs.live == null && !isStreaming) {
+                val rows = client.listMessages(open)
+                if (selectedChatId == open && selectionVersion == selection && !switchingBranch) messages = rows
+            }
         }
         now.firstOrNull { run -> run.waiting && run.chatId != open && before.none { it.id == run.id && it.waiting } }?.let { run ->
             statusToast = "Модель ждёт вашего ответа: " + (fresh.firstOrNull { it.id == run.chatId }?.title ?: "другой чат")
+        }
+    }
+
+    LaunchedEffect(hostConnected, runs.following, selectedChatId) {
+        if (hostConnected && runs.following == null && selectedChatId != null) optional { syncRuns() }
+    }
+
+    LaunchedEffect(hostConnected, cache) {
+        if (!hostConnected || cache == null) return@LaunchedEffect
+        while (true) {
+            try { cache.refresh(client) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { delay(20_000) }
+            delay(10_000)
         }
     }
 
@@ -535,14 +554,23 @@ private fun HostSession(
         }
     }
 
-    // A late history response must never switch the active workspace after another selection.
-    var selectionVersion by remember(client) { mutableStateOf(0) }
-    val openChat: (String) -> Unit = { id ->
+    fun openConversation(id: String, history: ChatSession? = null, branch: String? = null) {
+        if (isStreaming || switchingBranch) return
         val request = ++selectionVersion
-        if (!isStreaming) scope.launch {
-            runCatching { client.listMessages(id) }.onSuccess { rows ->
+        if (history != null) switchingBranch = true
+        scope.launch {
+            try {
+                val rows = if (history == null) client.listMessages(id) else {
+                    val pending = runCatching { client.promptQueue(id) }.getOrNull()
+                    if (pending?.items?.isNotEmpty() == true) {
+                        statusToast = if (strings.langCode == "en") "Opened the branch with queued messages"
+                            else "Открыта ветка с очередью сообщений"
+                        client.listMessages(id)
+                    } else client.openHistoryBranch(history, branch)
+                }
                 if (!isStreaming && request == selectionVersion && chats.any { it.id == id }) {
                     if (runs.live?.chatId != id) runs.detach()
+                    if (history != null) runs.usage.remove(id)
                     selectedChatId = id
                     selectedProjectId = chats.find { it.id == id }?.projectId
                     messages = rows
@@ -555,13 +583,61 @@ private fun HostSession(
                         else -> selectedModelId
                     }
                 }
-            }.onFailure { statusToast = it.message }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                statusToast = e.message
+            } finally {
+                if (history != null) {
+                    try { chats = client.listChats() }
+                    catch (e: CancellationException) { throw e }
+                    catch (_: Exception) { /* syncRuns refreshes the list on reconnect. */ }
+                    finally { switchingBranch = false }
+                }
+            }
+        }
+    }
+    val openChat: (String) -> Unit = { openConversation(it) }
+    val openHistory: (ChatSession, String?) -> Unit = { chat, branch ->
+        openConversation(chat.id, chat, branch)
+    }
+
+    val target = notificationTarget.value
+    LaunchedEffect(target, chats, hostConnected, isStreaming, switchingBranch) {
+        if (target != null && hostConnected && !isStreaming && !switchingBranch) {
+            val chat = chats.firstOrNull { it.id == target.chat } ?: return@LaunchedEffect
+            notificationTarget.value = null
+            offlineChat = null
+            activeSection = NavSection.Chat
+            historyVisible = false
+            openConversation(chat.id, chat.takeIf { target.saved && activeRuns.none { r -> r.chatId == chat.id } },
+                target.branch)
         }
     }
 
     VetroTheme(darkTheme = settings.darkTheme) {
         val colors = LocalVetroColors.current
         val backdrop = rememberVetroBackdrop()
+
+        // HostSession is reached only after onboarding. Never gate access to a paired
+        // phone's private history on an HTTP request or on having cached rows already.
+        if (cache != null && !hostConnected) {
+            OfflineHistoryPage(cache, strings.langCode == "en", connecting,
+                initialChat = offlineChat ?: selectedChatId,
+                onSelect = { offlineChat = it },
+                reconnect = { if (!connecting) scope.launch { connect(false) } },
+                reset = resetConnection)
+            return@VetroTheme
+        }
+        LaunchedEffect(hostConnected, offlineChat, target, chats, isStreaming, switchingBranch) {
+            val id = offlineChat ?: return@LaunchedEffect
+            if (hostConnected && target == null && !isStreaming && !switchingBranch && chats.any { it.id == id }) {
+                offlineChat = null
+                activeSection = NavSection.Chat
+                historyVisible = false
+                openConversation(id)
+            }
+        }
 
         // Connecting / unreachable recovery screen
         if (settings.deviceRole == "unset") {
@@ -621,7 +697,7 @@ private fun HostSession(
                                 )
                                 VetroSecondaryButton(
                                     text = strings.changeRoleOrHost,
-                                    onClick = onReset,
+                                    onClick = resetConnection,
                                 )
                             }
                         }
@@ -634,6 +710,15 @@ private fun HostSession(
         if (hostConnected && !remoteReady) {
             WithUpdateBanner { RemoteSetupGate(client, strings.langCode == "en") { remoteReady = true } }
             return@VetroTheme
+        }
+
+        if (showMcpManager) {
+            McpManager(client, profile.local, settings.moduleMcpEnabled, strings.langCode == "en",
+                enable = {
+                    val latest = client.getSettings()
+                    val saved = client.saveSettings(latest.copy(moduleMcpEnabled = true))
+                    settings = settings.copy(moduleMcpEnabled = saved.moduleMcpEnabled)
+                }, close = { showMcpManager = false })
         }
 
         fun switchProject(id: String?, forceNew: Boolean = false) {
@@ -767,7 +852,7 @@ private fun HostSession(
                                                 settings = settings.copy(moduleVoiceEnabled = next.moduleVoiceEnabled)
                                             },
                                             notify = { statusToast = it },
-                                            speed = runs.live?.usage?.tps ?: speed.takeIf { speedChat == selectedChatId },
+                                            speed = runs.live?.usage?.tps ?: runs.usage[selectedChatId.orEmpty()]?.tps,
                                             effort = efforts[selectedModelId] ?: 0,
                                             onEffort = { level -> selectedModelId?.let { efforts[it] = level } },
                                             onEditChat = editSession,
@@ -805,11 +890,24 @@ private fun HostSession(
                                             chats = chats,
                                             selectedChatId = selectedChatId,
                                             messages = messages,
-                                            streamingReply = streamingReply,
+                                            streamingReply = "",
+                                            promptQueue = promptQueue,
+                                            onQueueAction = { id ->
+                                                selectedChatId?.let { chat ->
+                                                    scope.launch {
+                                                        try {
+                                                            if (id == null) client.resumePrompts(chat) else client.removePrompt(chat, id)
+                                                            syncRuns()
+                                                        } catch (e: CancellationException) { throw e }
+                                                        catch (e: Exception) { statusToast = e.message }
+                                                        finally { queueRevision++ }
+                                                    }
+                                                }
+                                            },
                                             isStreaming = isStreaming,
                                             onStopGeneration = runs.live?.let { run ->
-                                                { scope.launch { runCatching { client.stopRun(run.id) }.onFailure { statusToast = it.message } }; Unit }
-                                            } ?: generation?.let { job -> { job.cancel() } },
+                                                { scope.launch { runCatching { client.stopRun(run.id) }.onFailure { statusToast = it.message } } }
+                                            },
                                             run = runs.live?.takeIf { it.chatId == selectedChatId },
                                             runText = runs.text,
                                             runThink = runs.think,
@@ -829,7 +927,31 @@ private fun HostSession(
                                                 }
                                             },
                                             onEditMessage = { id, text, temp, topP, max -> revise(id, text, temp, topP, max) },
-                                            onRegenerateMessage = { id, temp, topP, max -> revise(id, null, temp, topP, max) },
+                                            onRegenerateMessage = { id, model, temp, topP, max -> revise(id, null, temp, topP, max, model) },
+                                            switchingBranch = switchingBranch,
+                                            onBranch = choose@{ at, direction ->
+                                                val chat = selectedChatId ?: return@choose
+                                                val last = messages.lastOrNull()?.id ?: return@choose
+                                                if (isStreaming || switchingBranch || runs.live != null) return@choose
+                                                val request = ++selectionVersion
+                                                switchingBranch = true
+                                                scope.launch {
+                                                    try {
+                                                        val rows = client.switchBranch(chat, at, direction, last)
+                                                        if (selectedChatId == chat && request == selectionVersion) {
+                                                            messages = rows
+                                                            runs.usage.remove(chat)
+                                                            chats = client.listChats()
+                                                        }
+                                                    } catch (e: CancellationException) {
+                                                        throw e
+                                                    } catch (e: Exception) {
+                                                        statusToast = e.message
+                                                    } finally {
+                                                        switchingBranch = false
+                                                    }
+                                                }
+                                            },
                                             onAnswer = { answer ->
                                                 runs.live?.id?.let { id ->
                                                     scope.launch { runCatching { client.answerCard(id, answer) }.onFailure { statusToast = it.message } }
@@ -844,7 +966,6 @@ private fun HostSession(
                                             },
                                             onRefreshMessages = {
                                                 selectedChatId?.let { chat -> scope.launch { runCatching { client.listMessages(chat) }.onSuccess { rows -> if (selectedChatId == chat) messages = rows } } }
-                                                Unit
                                             },
                                             installedModels = myModels.filter { it.task == "text-generation" || it.task == "image-text-to-text" },
                                             activeRuns = activeRuns,
@@ -857,110 +978,45 @@ private fun HostSession(
                                             },
                                             onCreateChat = createSession,
                                             onSelectChat = openChat,
+                                            onHistoryBranch = openHistory,
                                             onDeleteChat = deleteSession,
                                             onSendMessage = { text, temp, topP, maxTok ->
                                                 val request = ++selectionVersion
                                                 val model = selectedModelId
                                                 val project = selectedProjectId
                                                 val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
-                                                val remoteGpu = model != null && (runningModels.any { it.modelId == model && it.isRemoteGpu } ||
-                                                    model.substringBefore(':') in listOf("vast", "runpod", "tpu", "colab"))
-                                                if (!remoteGpu) {
-                                                    val chat = selectedChatId
-                                                    scope.launch {
-                                                        runCatching { client.startRun(chat, text, model ?: "auto", profile.agentMode, false, temp, topP, maxTok.takeIf { it > 0 }, reasoning, projectId = project) }
-                                                            .onSuccess { started ->
-                                                                if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
-                                                                if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
-                                                                    selectedChatId = started.chat.id
-                                                                    started.message?.let { messages = messages + it }
-                                                                    runs.follow(started.runId, started.chat.id, ::runFinished)
-                                                                }
-                                                            }
-                                                            .onFailure { statusToast = it.message ?: "Сообщение не отправлено"; drafts.forChat(chat, project).let { if (it.text.value.isBlank() && it.files.isEmpty() && it.quote.value == null) it.restore(text) } }
-                                                    }
-                                                } else {
-                                                speed = null
-                                                isStreaming = true
-                                                streamingReply = ""
+                                                val chat = selectedChatId
+                                                val after = runs.live?.takeIf { it.chatId == chat }?.id
+                                                if (after == null) isStreaming = true
                                                 scope.launch {
                                                     try {
-                                                        val chatId = selectedChatId ?: client.createChat(text.take(40), model, project).also {
-                                                            chats = listOf(it) + chats
-                                                            selectedChatId = it.id
-                                                        }.id
-                                                        val userMessage = client.appendMessage(chatId, "user", text, model)
-                                                        messages = messages + userMessage
-                                                        val req = VetroHostClient.OpenAiChatReq(
-                                                            model = model ?: "auto",
-                                                            messages = messages.filter { it.role != "tool" }
-                                                                .map {
-                                                                    val body = if (it.role == "user") expandQuotesForLlm(it.content, messages.takeWhile { row -> row.id != it.id }) else it.content
-                                                                    VetroHostClient.OpenAiMsg(it.role, body)
-                                                                },
-                                                            temperature = temp,
-                                                            topP = topP,
-                                                            maxTokens = maxTok.takeIf { it > 0 } ?: 4096, effort = reasoning, chatId = chatId,
-                                                        )
-                                                        val acc = StringBuilder()
-                                                        speedChat = chatId
-                                                        var firstToken = 0L
-                                                        var nextSample = 0L
-                                                        fun updateSpeed(final: Boolean) {
-                                                            val now = System.nanoTime()
-                                                            if (firstToken == 0L) firstToken = now
-                                                            if (!final && now < nextSample) return
-                                                            nextSample = now + 12_000_000_000L
-                                                            val seconds = (now - firstToken) / 1e9
-                                                            if (seconds > 0.01 && acc.isNotEmpty()) {
-                                                                speed = estimateTokens(acc.toString()) / seconds
+                                                        if (after != null && chat != null) {
+                                                            promptGate.withLock {
+                                                                client.enqueue(chat, project, after, text, model ?: "auto",
+                                                                    profile.agentMode, temp, topP, maxTok.takeIf { it > 0 }, reasoning)
                                                             }
-                                                        }
-                                                        val stream = launch {
-                                                            try {
-                                                                client.streamChatCompletion(req).collect { chunk ->
-                                                                    acc.append(chunk)
-                                                                    streamingReply = acc.toString()
-                                                                    updateSpeed(false)
-                                                                }
-                                                            } catch (_: GenerationCancelled) {
-                                                                statusToast = strings.interruptedLabel
-                                                            } catch (e: CancellationException) {
-                                                                throw e
-                                                            } catch (e: Exception) {
-                                                                statusToast = e.message ?: "Generation error"
+                                                            queueRevision++
+                                                        } else {
+                                                            val started = client.startRun(chat, text, model ?: "auto", profile.agentMode,
+                                                                false, temp, topP, maxTok.takeIf { it > 0 }, reasoning, projectId = project)
+                                                            if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
+                                                            if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
+                                                                selectedChatId = started.chat.id
+                                                                started.message?.let { msg -> if (messages.none { it.id == msg.id }) messages = messages + msg }
+                                                                runs.follow(started.runId, started.chat.id, ::runFinished)
                                                             }
-                                                        }
-                                                        generation = stream
-                                                        stream.join()
-                                                        updateSpeed(true)
-                                                        generation = null
-                                                        if (stream.isCancelled) statusToast = strings.interruptedLabel
-                                                        if (acc.isNotEmpty()) {
-                                                            val answer = acc.toString()
-                                                            val saved = runCatching {
-                                                                client.appendMessage(chatId, "assistant", answer, model)
-                                                            }.getOrElse {
-                                                                ChatMessageRecord(
-                                                                    id = "a-${System.currentTimeMillis()}",
-                                                                    chatId = chatId,
-                                                                    role = "assistant",
-                                                                    content = answer,
-                                                                    modelId = model,
-                                                                )
-                                                            }
-                                                            messages = messages + saved
                                                         }
                                                     } catch (e: CancellationException) {
                                                         throw e
                                                     } catch (e: Exception) {
-                                                        statusToast = e.message ?: "Send failed"
+                                                        statusToast = e.message ?: "Сообщение не отправлено"
+                                                        drafts.forChat(chat, project).let { draft ->
+                                                            if (draft.text.value.isBlank() && draft.files.isEmpty() && draft.quote.value == null) draft.restore(text)
+                                                            else draft.text.value = text + "\n" + draft.text.value
+                                                        }
                                                     } finally {
-                                                        generation = null
-                                                        streamingReply = ""
-                                                        isStreaming = false
+                                                        if (after == null) isStreaming = false
                                                     }
-                                                }
                                                 }
                                             },
                                             onInsertRendererDemo = {},
@@ -984,13 +1040,8 @@ private fun HostSession(
                                                     onToast = { statusToast = it },
                                                 )
                                             } else null,
-                                            onSpeakMessage = if (hostConnected && settings.moduleVoiceEnabled) { text ->
-                                                scope.launch {
-                                                    runCatching { client.speakText(text, playLocally = true) }
-                                                        .onFailure { statusToast = it.message }
-                                                }
-                                            } else null,
                                             compactMode = !isWideDesktop,
+                                            onOpenMcp = { showMcpManager = true },
                                             onOpenHistory = { historyVisible = true },
                                             onOpenModels = { activeSection = NavSection.Models },
                                         )
@@ -1169,6 +1220,13 @@ private fun HostSession(
                                             localMcpSection = if (profile.local) {
                                                 { LocalMcpSettings(client, onToast = { statusToast = it }) }
                                             } else null,
+                                            trustSection = {
+                                                TrustSettingsSection(
+                                                    client = client,
+                                                    isLocalHost = profile.local,
+                                                    onToast = { statusToast = it },
+                                                )
+                                            },
                                             page = settingsPage,
                                             onPage = { settingsPage = it },
                                             settings = settings,
@@ -1229,7 +1287,7 @@ private fun HostSession(
                                                 }
                                             },
                                             onResetRole = {
-                                                if (!isStreaming && !pipelineRunning) onReset()
+                                                if (!isStreaming && !pipelineRunning) resetConnection()
                                             },
                                             modulesSection = {
                                                 NativeModulesSettingsSection(
@@ -1271,8 +1329,11 @@ private fun HostSession(
                                         activeSection, { activeSection = it }, historyVisible, { historyVisible = it },
                                         history = {
                                             ChatHistoryPage(chats, selectedChatId, activeRuns,
+                                                openMcp = { showMcpManager = true },
                                                 close = { historyVisible = false },
                                                 select = { historyVisible = false; openChat(it) },
+                                                selectedBranch = messages.lastOrNull { it.branchIndex > 1 }?.id,
+                                                selectBranch = { chat, branch -> historyVisible = false; openHistory(chat, branch) },
                                                 create = { historyVisible = false; createSession() },
                                                 settings = { historyVisible = false; settingsPage = 0; activeSection = NavSection.Settings },
                                                 pin = { editSession(it.id, null, !it.pinned) },

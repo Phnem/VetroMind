@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::{io::AsyncWriteExt, process::Command};
 
-const VERSION: &str = "b13418";
+pub(crate) const VERSION: &str = "b13418";
 const MAX_BYTES: u64 = 40 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -142,7 +142,43 @@ impl Package {
 }
 
 pub fn installed(root: &Path, variant: Variant) -> Option<PathBuf> {
-    server(&root.join(build(variant)?.0))
+    let dir = root.join(build(variant)?.0);
+    let old = server(&dir)?;
+    Some(crate::runtime_updates::preferred(&dir, old))
+}
+
+pub(crate) fn update_targets_for(root: &Path, driver: Option<&str>) -> Vec<(PathBuf, Vec<String>)> {
+    use std::collections::HashSet;
+    use Variant::*;
+    let cuda_major: Option<u32> = driver
+        .and_then(|d| d.split('.').next()?.trim().parse().ok());
+    let mut seen = HashSet::new();
+    [Cpu, Gpu, Cuda12, Cuda13]
+        .into_iter()
+        .filter(|v| match v {
+            Cuda13 => cfg!(all(windows, target_arch = "x86_64")) && cuda_major.is_some_and(|m| m >= 580),
+            Cuda12 => cfg!(all(windows, target_arch = "x86_64")) && cuda_major.is_some_and(|m| m >= 551),
+            Cpu | Gpu => true,
+        })
+        .filter_map(|v| {
+            let (folder, archives) = build(v)?;
+            let dir = root.join(folder);
+            if !seen.insert(dir.clone()) {
+                return None;
+            }
+            server(&dir)?;
+            Some((dir, archives.into_iter().map(|a| a.name).collect()))
+        })
+        .collect()
+}
+
+pub(crate) fn has_managed_update(root: &Path) -> Option<String> {
+    use Variant::*;
+    [Cuda13, Cuda12, Gpu, Cpu].into_iter().find_map(|v| {
+        let dir = root.join(build(v)?.0);
+        server(&dir)?;
+        crate::runtime_updates::active_version(&dir)
+    })
 }
 
 async fn download(response: reqwest::Response, archive: &Path, digest: &str, limit: u64, progress: impl FnMut(u64)) -> Result<()> {

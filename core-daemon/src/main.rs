@@ -1,8 +1,10 @@
 mod advisor;
 mod agent;
 mod api;
+mod apps;
 mod backends;
 mod backup;
+mod budgets;
 mod cloud;
 mod cf_oauth;
 mod cloudflare;
@@ -10,10 +12,12 @@ mod config;
 mod db;
 mod downloader;
 mod generation;
+mod canvas;
 mod gguf;
 mod graft_mod;
 mod hardware;
 mod hf;
+mod inference;
 mod kv_cache;
 mod engines;
 mod launch;
@@ -29,10 +33,14 @@ mod secrets;
 mod sites;
 mod projects;
 mod skills;
+mod timers;
 mod tool_binaries;
+mod trust;
 mod updater;
 mod voice;
+mod runtime_updates;
 mod webfetch;
+mod workspaces;
 
 use crate::api::{build_router, sync_lan_listener, AppState, HostEvent};
 use crate::backends::BackendManager;
@@ -132,9 +140,18 @@ async fn main() -> Result<()> {
         gateway: Default::default(),
         voice: Default::default(),
         engine_install: Default::default(),
+        inference: Default::default(),
     });
 
     // iroh and the Cloudflare agent come up in the background; their state is what the setup screen reports.
+    if let Ok(overdue) = timers::mark_overdue_on_startup(&state.db, chrono::Utc::now().timestamp_millis()) {
+        if overdue > 0 {
+            tracing::info!(overdue, "Marked missed scheduled timers as overdue after startup");
+        }
+    }
+    workspaces::recover_on_startup(&state.db, &state.paths.data_dir);
+    tokio::spawn(timers::monitor(state.clone()));
+    tokio::spawn(runtime_updates::monitor(state.clone()));
     let remote_state = state.clone();
     tokio::spawn(async move { remote::start(&remote_state).await });
 

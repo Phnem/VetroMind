@@ -1,3 +1,5 @@
+mod branches;
+mod history;
 use crate::config::AppSettings;
 use anyhow::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -199,8 +201,9 @@ pub struct StorageSummary {
     pub unique_blob_count: usize,
 }
 
+#[derive(Clone)]
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: std::sync::Arc<Mutex<Connection>>,
 }
 
 impl Database {
@@ -211,7 +214,7 @@ impl Database {
              PRAGMA foreign_keys = ON;",
         )?;
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: std::sync::Arc::new(Mutex::new(conn)),
         };
         db.migrate()?;
         Ok(db)
@@ -222,7 +225,7 @@ impl Database {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch("PRAGMA foreign_keys = ON;")?;
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: std::sync::Arc::new(Mutex::new(conn)),
         };
         db.migrate()?;
         Ok(db)
@@ -306,6 +309,16 @@ impl Database {
                 FOREIGN KEY(chat_id) REFERENCES chats(id) ON DELETE CASCADE
             );
 
+            CREATE TABLE IF NOT EXISTS chat_requests (
+                id TEXT PRIMARY KEY,
+                chat_id TEXT NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+                fingerprint BLOB NOT NULL,
+                payload TEXT,
+                run_id TEXT,
+                message_id TEXT
+            );
+            CREATE INDEX IF NOT EXISTS pending_prompts ON chat_requests(chat_id) WHERE payload IS NOT NULL;
+
             CREATE TABLE IF NOT EXISTS chat_summaries (
                 chat_id TEXT PRIMARY KEY,
                 upto_ms INTEGER NOT NULL,
@@ -374,6 +387,7 @@ impl Database {
                 AND status IN ('running','warning_3m','provisioning');
             "#,
         )?;
+        branches::migrate(&conn)?;
         if !conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM pragma_table_info('chats') WHERE name='pinned')",
             [],
@@ -398,13 +412,21 @@ impl Database {
             id TEXT PRIMARY KEY, provider TEXT NOT NULL, active INTEGER NOT NULL,
             models TEXT NOT NULL, selected TEXT NOT NULL);
             CREATE UNIQUE INDEX IF NOT EXISTS active_source ON api_sources(provider) WHERE active=1;")?;
+        history::migrate(&conn)?;
         crate::rag::init_rag_schema(&conn)?;
         crate::mcp::init_mcp_schema(&conn)?;
+        crate::mcp::freefall::seed(&conn)?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS local_mcp_key (
             slot INTEGER PRIMARY KEY CHECK(slot=1), digest TEXT NOT NULL, issued INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS local_mcp_settings (
             model TEXT PRIMARY KEY REFERENCES models(id) ON DELETE CASCADE, options TEXT NOT NULL);")?;
         crate::kv_cache::init_kv_schema(&conn)?;
+        crate::budgets::init_schema(&conn)?;
+        crate::timers::init_schema(&conn)?;
+        crate::trust::init_schema(&conn)?;
+        crate::workspaces::init_schema(&conn)?;
+        crate::inference::init_schema(&conn)?;
+        crate::apps::init_schema(&conn)?;
         Ok(())
     }
 
@@ -703,7 +725,10 @@ impl Database {
     }
 
     pub fn list_chats(&self) -> Result<Vec<ChatSession>> {
-        let conn = self.conn.lock().unwrap();
+        Self::read_chats(&self.conn.lock().unwrap())
+    }
+
+    fn read_chats(conn: &Connection) -> Result<Vec<ChatSession>> {
         let mut stmt = conn.prepare(
             "SELECT id, title, model_id, created_at_ms, updated_at_ms, pinned, project_id FROM chats ORDER BY pinned DESC, updated_at_ms DESC",
         )?;
@@ -746,27 +771,6 @@ impl Database {
     pub fn save_chat_summary(&self, chat_id: &str, upto_ms: i64, text: &str) -> Result<()> {
         let conn = self.conn.lock().unwrap();
         conn.execute("INSERT OR REPLACE INTO chat_summaries (chat_id, upto_ms, text) VALUES (?1,?2,?3)", params![chat_id, upto_ms, text])?;
-        Ok(())
-    }
-
-    /// Commit a complete regenerated branch, only if the user still sees the same history.
-    pub fn commit_revision(&self, draft: &Revision, answer: &ChatMessageRecord) -> Result<()> {
-        let user = draft.rows.last().unwrap();
-        anyhow::ensure!(answer.chat_id == user.chat_id && answer.role == "assistant" && !answer.content.trim().is_empty(), "Нет нового ответа");
-        let mut conn = self.conn.lock().unwrap();
-        let tx = conn.transaction()?;
-        anyhow::ensure!(Self::read_messages(&tx, &user.chat_id)? == draft.original, "История уже изменилась. Обновите чат");
-        let rowid: i64 = tx.query_row("SELECT rowid FROM chat_messages WHERE id=?1 AND chat_id=?2 AND role='user'",
-            params![user.id, user.chat_id], |r| r.get(0))?;
-        tx.execute("DELETE FROM chat_messages WHERE chat_id=?1 AND (created_at_ms,rowid) > (?2,?3)",
-            params![user.chat_id,user.created_at_ms,rowid])?;
-        tx.execute("UPDATE chat_messages SET content=?2 WHERE id=?1", params![user.id, user.content])?;
-        tx.execute("DELETE FROM chat_summaries WHERE chat_id=?1 AND upto_ms>=?2",params![user.chat_id,user.created_at_ms])?;
-        let ts = answer.created_at_ms.max(user.created_at_ms.saturating_add(1));
-        tx.execute("INSERT INTO chat_messages (id,chat_id,role,content,model_id,created_at_ms) VALUES (?1,?2,'assistant',?3,?4,?5)",
-            params![answer.id,answer.chat_id,answer.content,answer.model_id,ts])?;
-        tx.execute("UPDATE chats SET updated_at_ms=?2 WHERE id=?1",params![user.chat_id,ts])?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -841,49 +845,6 @@ impl Database {
         Ok(free)
     }
 
-    pub fn add_message(&self, msg: &ChatMessageRecord) -> Result<()> {
-        let conn = self.conn.lock().unwrap();
-        conn.execute(
-            "INSERT INTO chat_messages (id, chat_id, role, content, model_id, created_at_ms)
-             VALUES (?1,?2,?3,?4,?5,?6)",
-            params![
-                msg.id,
-                msg.chat_id,
-                msg.role,
-                msg.content,
-                msg.model_id,
-                msg.created_at_ms
-            ],
-        )?;
-        conn.execute(
-            "UPDATE chats SET updated_at_ms = ?1 WHERE id = ?2",
-            params![msg.created_at_ms, msg.chat_id],
-        )?;
-        Ok(())
-    }
-
-    pub fn list_messages(&self, chat_id: &str) -> Result<Vec<ChatMessageRecord>> {
-        Self::read_messages(&self.conn.lock().unwrap(), chat_id)
-    }
-
-    fn read_messages(conn: &rusqlite::Connection, chat_id: &str) -> Result<Vec<ChatMessageRecord>> {
-        let mut stmt = conn.prepare(
-            "SELECT id, chat_id, role, content, model_id, created_at_ms
-             FROM chat_messages WHERE chat_id = ?1 ORDER BY created_at_ms ASC, rowid ASC",
-        )?;
-        let rows = stmt.query_map(params![chat_id], |r| {
-            Ok(ChatMessageRecord {
-                id: r.get(0)?,
-                chat_id: r.get(1)?,
-                role: r.get(2)?,
-                content: r.get(3)?,
-                model_id: r.get(4)?,
-                created_at_ms: r.get(5)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
-    }
-
     /// Case-insensitive (Unicode-aware) search over chat titles, messages and attached files.
     /// A file is a message that starts with `[name]` on its own line or carries a media marker.
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SearchHit>> {
@@ -913,7 +874,12 @@ impl Database {
         let titles: std::collections::HashMap<&str, &str> =
             chats.iter().map(|(i, t)| (i.as_str(), t.as_str())).collect();
         let mut stmt = conn.prepare(
-            "SELECT id, chat_id, content FROM chat_messages WHERE role != 'tool' ORDER BY created_at_ms DESC",
+            "WITH RECURSIVE active(id) AS (
+               SELECT id FROM chat_messages WHERE parent_id IS NULL AND chosen=1
+               UNION ALL
+               SELECT m.id FROM chat_messages m JOIN active a ON m.parent_id=a.id WHERE m.chosen=1
+             ) SELECT m.id, m.chat_id, m.content FROM chat_messages m JOIN active a ON a.id=m.id
+             WHERE m.role != 'tool' ORDER BY m.created_at_ms DESC",
         )?;
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
@@ -1265,7 +1231,7 @@ fn chat_metadata_survives_reopen_and_pin_does_not_rename() {
 }
 
 #[test]
-fn edit_and_rollback_truncate_tail_and_clear_stale_summary() {
+fn edit_and_rollback_preserve_branches_and_clear_stale_summary() {
     let db = Database::in_memory().unwrap();
     db.upsert_chat(&ChatSession {
         project_id: None,
@@ -1313,11 +1279,35 @@ fn edit_and_rollback_truncate_tail_and_clear_stale_summary() {
     let rows = db.list_messages("c1").unwrap();
     assert_eq!(rows[2].content,"Second prompt v2");
     assert_eq!(rows[3].content,"Updated");
+    assert_ne!(rows[2].id, "u2");
+    let view = db.visible_messages("c1").unwrap();
+    assert_eq!((view[2].branch_index, view[2].branch_count), (2,2));
+    assert!(db.switch_branch("c1", &rows[2].id, -1, "a2").is_err());
+    assert!(db.switch_branch("c1", &rows[2].id, 1, "new").is_err());
+    let original = db.switch_branch("c1", &rows[2].id, -1, "new").unwrap();
+    assert_eq!(original[3].message.id,"a2");
+    assert!(db.search("Updated",10).unwrap().is_empty());
+    answer.id = "other-model".into();
+    answer.model_id = Some("other".into());
+    db.commit_revision(&regen,&answer).unwrap();
+    let split = db.visible_messages("c1").unwrap();
+    assert_eq!(split.len(), 2);
+    assert_eq!(split[1].branch_index, 2);
+    assert_eq!(split[1].message.model_id.as_deref(),Some("other"));
+    assert!(db.switch_branch("c1","u2",1,"other-model").is_err());
+    let restored = db.switch_branch("c1","other-model",-1,"other-model").unwrap();
+    assert_eq!(restored[3].message.id,"a2");
+    let edited = db.switch_branch("c1","u2",1,"a2").unwrap();
+    assert_eq!(edited[3].message.id,"new");
+    db.switch_branch("c1","a1",1,"new").unwrap();
+    db.switch_branch("c1","other-model",-1,"other-model").unwrap();
+    assert_eq!(db.list_messages("c1").unwrap(),rows);
     assert!(db.chat_summary("c1").unwrap().is_none());
 }
 
 
 pub struct Revision {
+    fork: usize,
     original: Vec<ChatMessageRecord>,
     pub rows: Vec<ChatMessageRecord>,
 }
@@ -1337,7 +1327,11 @@ impl Revision {
             original[..i].iter().rposition(|m| m.role == "user").ok_or_else(|| anyhow::anyhow!("Нет исходного запроса"))?
         } else { i };
         let mut rows = original[..=end].to_vec();
-        if let Some(text) = new_text { rows[end].content = text.into(); }
-        Ok(Self { original, rows })
+        let fork = if let Some(text) = new_text {
+            rows[end].content = text.into();
+            rows[end].id = uuid::Uuid::new_v4().to_string();
+            end
+        } else if target.is_some() { i } else { end + 1 };
+        Ok(Self { original, rows, fork })
     }
 }

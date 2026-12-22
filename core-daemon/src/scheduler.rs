@@ -56,6 +56,8 @@ struct Queue {
     entries: Vec<Entry>,
     serial: bool,
     memory_pressure: bool,
+    /// Requests the server of a model decodes at once. Absent means one.
+    slots: std::collections::HashMap<String, u32>,
 }
 
 impl Queue {
@@ -72,12 +74,23 @@ impl Queue {
                 e.submitted,
             )
         });
-        let mut busy = std::collections::HashSet::new();
+        // A running or cancelling job keeps its slot until its ticket is dropped.
+        let mut held: std::collections::HashMap<&String, u32> = std::collections::HashMap::new();
+        let mut any = false;
         for entry in &mut self.entries {
-            if self.serial && !busy.is_empty() {
+            if self.serial && any {
                 break;
             }
-            if busy.insert(&entry.job.model_id) && entry.job.status == Status::Queued {
+            let used = held.entry(&entry.job.model_id).or_default();
+            if entry.job.status != Status::Queued {
+                *used += 1;
+                any = true;
+                continue;
+            }
+            let limit = self.slots.get(&entry.job.model_id).copied().unwrap_or(1).max(1);
+            if *used < limit {
+                *used += 1;
+                any = true;
                 entry.job.started_at_ms = Some(chrono::Utc::now().timestamp_millis());
                 entry.job.status = Status::Running;
                 entry.tx.send_replace(Status::Running);
@@ -107,6 +120,22 @@ impl Scheduler {
         q.memory_pressure = memory_pressure;
         q.serial = do_not_disturb || memory_pressure;
         q.dispatch();
+    }
+
+    /// How many requests the server of this model decodes at once. Called when the model starts, since the
+    /// count is fixed by its command line. Queued requests that now fit start at once.
+    pub fn set_slots(&self, model_id: &str, slots: u32) {
+        let mut q = self.0.lock().unwrap();
+        if slots > 1 {
+            q.slots.insert(model_id.into(), slots);
+        } else {
+            q.slots.remove(model_id);
+        }
+        q.dispatch();
+    }
+
+    pub fn slots_of(&self, model_id: &str) -> u32 {
+        self.0.lock().unwrap().slots.get(model_id).copied().unwrap_or(1)
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -268,6 +297,72 @@ mod tests {
         assert_eq!(*next.rx.borrow(), Status::Running);
         drop(next);
         assert!(!q.busy("a"));
+    }
+
+    #[tokio::test]
+    async fn a_tool_wait_hands_the_slot_to_another_chat() {
+        let q = Scheduler::default();
+        // Chat one is on a model call and chat two waits behind it.
+        let call = submit(&q, "a", Source::Chat);
+        let mut other = submit(&q, "a", Source::Chat);
+        assert_eq!(*other.rx.borrow(), Status::Queued);
+        // The reply is over and chat one runs a tool or waits for a card. It holds no ticket.
+        drop(call);
+        other.wait().await.unwrap();
+        assert_eq!(q.snapshot().jobs.len(), 1);
+        // The tool ends: the next call of chat one stands in line, ahead of a chat that comes after it.
+        let next = submit(&q, "a", Source::Chat);
+        let later = submit(&q, "a", Source::Chat);
+        assert_eq!(*next.rx.borrow(), Status::Queued);
+        drop(other);
+        assert_eq!(*next.rx.borrow(), Status::Running);
+        assert_eq!(*later.rx.borrow(), Status::Queued);
+    }
+
+    #[test]
+    fn a_model_with_two_slots_runs_two_requests_and_keeps_arrival_order() {
+        let q = Scheduler::default();
+        q.set_slots("a", 2);
+        assert_eq!(q.slots_of("a"), 2);
+        assert_eq!(q.slots_of("b"), 1);
+        let first = submit(&q, "a", Source::Chat);
+        let second = submit(&q, "a", Source::Chat);
+        let third = submit(&q, "a", Source::Chat);
+        let fourth = submit(&q, "a", Source::Chat);
+        let other = submit(&q, "b", Source::Chat);
+        assert_eq!(*first.rx.borrow(), Status::Running);
+        assert_eq!(*second.rx.borrow(), Status::Running);
+        assert_eq!(*third.rx.borrow(), Status::Queued);
+        assert_eq!(*other.rx.borrow(), Status::Running, "another model has its own slot");
+        drop(second);
+        assert_eq!(*third.rx.borrow(), Status::Running, "the oldest waiter takes the free slot");
+        assert_eq!(*fourth.rx.borrow(), Status::Queued);
+        // A restart with one slot never cuts requests in flight; new ones wait for all of them.
+        q.set_slots("a", 1);
+        drop(first);
+        assert_eq!(*fourth.rx.borrow(), Status::Queued);
+        drop(third);
+        assert_eq!(*fourth.rx.borrow(), Status::Running);
+    }
+
+    #[test]
+    fn serial_mode_overrides_extra_slots() {
+        let q = Scheduler::default();
+        q.set_slots("a", 2);
+        q.configure(true, false);
+        let first = submit(&q, "a", Source::Chat);
+        let second = submit(&q, "a", Source::Chat);
+        assert_eq!(*first.rx.borrow(), Status::Running);
+        assert_eq!(*second.rx.borrow(), Status::Queued);
+        q.configure(false, false);
+        assert_eq!(*second.rx.borrow(), Status::Running);
+        // Pressure after both run interrupts nobody, and a third waits until both are done.
+        q.configure(false, true);
+        let third = submit(&q, "a", Source::Chat);
+        drop(first);
+        assert_eq!(*third.rx.borrow(), Status::Queued);
+        drop(second);
+        assert_eq!(*third.rx.borrow(), Status::Running);
     }
 
     #[test]

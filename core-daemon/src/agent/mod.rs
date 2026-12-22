@@ -6,7 +6,10 @@
 pub mod context;
 pub mod guards;
 mod catalog;
+mod folder;
+pub(crate) mod queue;
 mod memory;
+mod selection;
 #[cfg(test)]
 mod benchmark;
 pub mod tools;
@@ -14,7 +17,7 @@ pub mod tools;
 use crate::api::AppState;
 use crate::db::{ChatMessageRecord, ChatSession};
 use anyhow::{anyhow, bail, Result};
-use axum::extract::{Path as UrlPath, State};
+use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -23,7 +26,7 @@ use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{broadcast, oneshot, watch};
@@ -82,6 +85,27 @@ struct Live {
     state: RunState,
     text: String,
     think: String,
+    cursor: u64,
+    recent: VecDeque<(usize, Value)>,
+    replay_bytes: usize,
+}
+
+impl Live {
+    // Called under the same lock as the state change and subscription. Never replay
+    // a partial suffix if a large state or a long disconnect evicted the cursor.
+    fn publish(&mut self, tx: &broadcast::Sender<Value>, mut event: Value) {
+        self.cursor += 1;
+        event["seq"] = self.cursor.into();
+        let size = event.to_string().len();
+        self.replay_bytes += size;
+        self.recent.push_back((size, event.clone()));
+        while self.recent.len() > 512 || self.replay_bytes > 512 * 1024 {
+            if let Some((old, _)) = self.recent.pop_front() {
+                self.replay_bytes -= old;
+            } else { break; }
+        }
+        let _ = tx.send(event);
+    }
 }
 
 pub struct Run {
@@ -118,7 +142,8 @@ impl Run {
     fn change(&self, f: impl FnOnce(&mut RunState)) {
         let mut live = self.live.lock().unwrap();
         f(&mut live.state);
-        let _ = self.tx.send(json!({ "t": "state", "state": live.state }));
+        let event = json!({ "t": "state", "state": live.state });
+        live.publish(&self.tx, event);
     }
 
     fn status(&self, status: &str) {
@@ -131,27 +156,31 @@ impl Run {
         if d.is_empty() { return }
         let mut live = self.live.lock().unwrap();
         live.text.push_str(d);
-        let _ = self.tx.send(json!({ "t": "text", "d": d }));
+        let event = json!({ "t": "text", "d": d });
+        live.publish(&self.tx, event);
     }
 
     fn push_think(&self, d: &str) {
         if d.is_empty() { return }
         let mut live = self.live.lock().unwrap();
         live.think.push_str(d);
-        let _ = self.tx.send(json!({ "t": "think", "d": d }));
+        let event = json!({ "t": "think", "d": d });
+        live.publish(&self.tx, event);
     }
 
     fn clear(&self) {
         let mut live = self.live.lock().unwrap();
         live.text.clear();
         live.think.clear();
-        let _ = self.tx.send(json!({ "t": "clear" }));
+        let event = json!({ "t": "clear" });
+        live.publish(&self.tx, event);
     }
 
     fn usage(&self, f: impl FnOnce(&mut Usage)) {
         let mut live = self.live.lock().unwrap();
         f(&mut live.state.usage);
-        let _ = self.tx.send(json!({ "t": "usage", "usage": live.state.usage }));
+        let event = json!({ "t": "usage", "usage": live.state.usage });
+        live.publish(&self.tx, event);
     }
 
     pub fn step(&self, kind: &str, title: impl Into<String>) -> u32 {
@@ -171,10 +200,19 @@ impl Run {
         });
     }
 
-    fn subscribe(&self) -> (Value, broadcast::Receiver<Value>) {
+    fn subscribe(&self, after: Option<u64>) -> (VecDeque<Value>, broadcast::Receiver<Value>) {
         let live = self.live.lock().unwrap();
         let rx = self.tx.subscribe();
-        (json!({ "t": "snap", "state": live.state, "text": live.text, "think": live.think }), rx)
+        if let Some(cursor) = after {
+            let available = live.cursor - live.recent.len() as u64;
+            if (available..=live.cursor).contains(&cursor) &&
+                (cursor < live.cursor || !matches!(live.state.status.as_str(), "done" | "error" | "cancelled")) {
+                let skip = (cursor - available) as usize;
+                return (live.recent.iter().skip(skip).map(|(_, event)| event.clone()).collect(), rx);
+            }
+        }
+        let snap = json!({ "t": "snap", "seq": live.cursor, "state": live.state, "text": live.text, "think": live.think });
+        (VecDeque::from([snap]), rx)
     }
 
     /// Puts a card in front of the user and waits for an answer to that very card.
@@ -200,6 +238,8 @@ impl Run {
 
 #[derive(Default)]
 pub struct AgentHub {
+    // Serialize the check-and-register step with edits and branch selection.
+    pub(crate) starting: Mutex<()>,
     runs: Mutex<HashMap<String, Arc<Run>>>,
 }
 
@@ -221,9 +261,14 @@ impl AgentHub {
 
 pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
+        .route("/api/v1/agent/queue/{chat}", get(queue::list).post(queue::enqueue))
+        .route("/api/v1/agent/queue/{chat}/resume", post(queue::resume))
+        .route("/api/v1/agent/queue/{chat}/{request}", axum::routing::delete(queue::remove))
+        .route("/api/v1/agent/receipt", post(queue::lookup))
         .route("/api/v1/agent/revisions", post(start_run))
         .route("/api/v1/agent/runs", get(list_runs).post(start_run))
         .route("/api/v1/agent/runs/{id}", axum::routing::delete(cancel_run))
+        .route("/api/v1/agent/runs/{id}/progress", get(run_progress))
         .route("/api/v1/agent/runs/{id}/events", get(run_events))
         .route("/api/v1/agent/runs/{id}/answer", post(answer_run))
 }
@@ -232,8 +277,10 @@ fn fail(status: StatusCode, msg: impl Into<String>) -> Response {
     (status, Json(json!({ "error": msg.into() }))).into_response()
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct StartRun {
+    pub request_id: Option<String>,
+    pub after_run: Option<String>,
     #[serde(default)]
     pub project_id: Option<String>,
     #[serde(default)]
@@ -264,18 +311,57 @@ pub struct StartRun {
 }
 
 async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -> Response {
-    if req.model.starts_with("api:") {
-        if let Err(e) = crate::providers::context(&st.db, &req.model) {
-            return fail(StatusCode::BAD_REQUEST, e.to_string());
-        }
+    let _starting = st.agent.starting.lock().unwrap();
+    if req.after_run.is_some() {
+        return fail(StatusCode::BAD_REQUEST, "Используйте очередь чата");
     }
+    match queue::receipt(&st, &req) {
+        Ok(Some(response)) => return response,
+        Ok(None) => (),
+        Err(e) => return fail(StatusCode::CONFLICT, e.to_string()),
+    }
+    begin_locked(st.clone(), req, false)
+}
+
+// Call only under AgentHub::starting. Register the next run before releasing the gate.
+fn begin_locked(st: Arc<AppState>, req: StartRun, from_queue: bool) -> Response {
     if req.text.trim().is_empty() && !req.retry {
         return fail(StatusCode::BAD_REQUEST, "Пустое сообщение");
     }
     let now = chrono::Utc::now().timestamp_millis();
     let chats = st.db.list_chats().unwrap_or_default();
-    let chat = match req.chat_id.as_ref().and_then(|id| chats.iter().find(|c| &c.id == id)) {
-        Some(c) => c.clone(),
+    let existing_chat = req.chat_id.as_ref().and_then(|id| chats.iter().find(|c| &c.id == id)).cloned();
+    let target_proj_for_slash = existing_chat
+        .as_ref()
+        .and_then(|c| c.project_id.clone())
+        .or_else(|| req.project_id.clone());
+
+    // Stage 11: Check if `/slash-command <input>` matches an enabled local deterministic mini-app
+    // BEFORE requiring any running LLM or external API key (executes with 0 LLM calls even offline!).
+    let matched_mini_app = if !req.retry {
+        let trimmed = req.text.trim_start();
+        if let (Some(rest), Some(pid)) = (trimmed.strip_prefix('/'), target_proj_for_slash.as_deref()) {
+            let split_at = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            let cmd_name = &rest[..split_at];
+            let app_input = rest[split_at..].trim().to_owned();
+            crate::apps::runtime::find_enabled_by_slash(&st.db, pid, cmd_name)
+                .ok()
+                .flatten()
+                .map(|app| (app, app_input))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    if matched_mini_app.is_none() && req.model.starts_with("api:") {
+        if let Err(e) = crate::providers::context(&st.db, &req.model) {
+            return fail(StatusCode::BAD_REQUEST, e.to_string());
+        }
+    }
+    let chat = match existing_chat {
+        Some(c) => c,
         None if req.retry || req.chat_id.is_some() => return fail(StatusCode::NOT_FOUND, "Чат не найден"),
         None => {
             if let Some(project) = req.project_id.as_deref() {
@@ -305,6 +391,9 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
         Ok(space) => space,
         Err(e) => return fail(StatusCode::CONFLICT, e.to_string()),
     };
+    if !from_queue && queue::pending(&st.db, &chat.id).unwrap_or(true) {
+        return fail(StatusCode::CONFLICT, "Сначала продолжите или очистите очередь");
+    }
     if st.agent.active_in(&chat.id) {
         return fail(StatusCode::CONFLICT, "В этом чате уже идёт работа. Ответьте в карточке или остановите её");
     }
@@ -318,20 +407,27 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
             Err(e) => return fail(StatusCode::CONFLICT, e.to_string()),
         }
     } else {
+        let (clean_text, findings) = crate::trust::sanitize::SanitizedText::from_untrusted(&req.text);
+        if !findings.is_empty() {
+            tracing::warn!(count = findings.len(), "Redacted secret(s) before storing chat message");
+        }
         let msg = ChatMessageRecord {
             id: uuid::Uuid::new_v4().to_string(),
             chat_id: chat.id.clone(),
             role: "user".into(),
-            content: req.text.clone(),
+            content: clean_text.into_string(),
             model_id: Some(req.model.clone()),
             created_at_ms: now,
         };
-        if let Err(e) = st.db.add_message(&msg) {
-            return fail(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
-        }
         message = Some(msg);
     }
     let id = uuid::Uuid::new_v4().to_string();
+    if let Err(e) = queue::claim(&st.db, &chat.id, &req, &id, message.as_ref(), from_queue) {
+        return fail(StatusCode::CONFLICT, e.to_string());
+    }
+    if let Some((app, app_input)) = matched_mini_app {
+        return finish_direct_mini_app_run(st, id, chat, req.model, message, app, &app_input, now);
+    }
     let run = Run::new(RunState {
         id: id.clone(),
         chat_id: chat.id.clone(),
@@ -356,6 +452,114 @@ async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -
     Json(json!({ "run_id": id, "chat": chat_out, "message": message })).into_response()
 }
 
+/// Stage 11: Executes an enabled deterministic mini-app directly from `/slash-command` with ZERO LLM calls
+/// (`llm_calls == 0`), rendering a native `vetro-a2ui` card in chat even when all models are stopped and offline!
+fn finish_direct_mini_app_run(
+    st: Arc<AppState>,
+    run_id: String,
+    chat: ChatSession,
+    model_id: String,
+    user_message: Option<ChatMessageRecord>,
+    app: crate::apps::runtime::PublishedMiniApp,
+    input_text: &str,
+    now: i64,
+) -> Response {
+    let run = Run::new(RunState {
+        id: run_id.clone(),
+        chat_id: chat.id.clone(),
+        model_id: model_id.clone(),
+        agent: false,
+        status: "tool".into(),
+        started_at_ms: now,
+        ..Default::default()
+    });
+    st.agent.insert(&run_id, run.clone());
+    let step_id = run.step(
+        "tool",
+        format!("Мини-приложение /{} · v{} (LLM=0)", app.slash_command, app.active_version),
+    );
+    let exec_res = crate::apps::runtime::execute_mini_app(&st.db, &app.app_id, input_text);
+    let (step_status, body_md, mini_json) = match exec_res {
+        Ok(out) if out.status == "ok" => {
+            let mut md = String::new();
+            if let Some(ref card) = out.a2ui {
+                let items: Vec<Value> = card
+                    .fields
+                    .iter()
+                    .map(|(l, v)| json!({ "label": l, "value": v }))
+                    .collect();
+                let a2ui_payload = json!({
+                    "title": card.title,
+                    "subtitle": card.subtitle.clone().unwrap_or_else(|| format!("v{} · 0 токенов LLM · {} мс", out.version, out.duration_ms)),
+                    "items": items,
+                });
+                md.push_str(&format!("```vetro-a2ui\n{a2ui_payload}\n```\n"));
+            } else if let Some(ref val) = out.output {
+                md.push_str(&format!("```json\n{}\n```\n", serde_json::to_string_pretty(val).unwrap_or_default()));
+            }
+            ("ok", md, serde_json::to_value(&out).unwrap_or_default())
+        }
+        Ok(out) => {
+            let fb_note = if let Some(ref fb) = out.fallback {
+                let usd = (fb.estimated_cost_micros as f64) / 1_000_000.0;
+                format!(
+                    "**Детерминированный разбор `/{}` (v{}) не подошёл к формату входа** (вызовов LLM: `0`).\n\n\
+                     - Причина: {}\n\
+                     - Предложение: выполнить разовый вызов модели (~{} токенов, оценка стоимости этапа 7: `${:.6}` {}). Рабочая версия мини-приложения не изменена.",
+                    app.slash_command, app.active_version, fb.reason, fb.estimated_prompt_tokens, usd, fb.currency
+                )
+            } else {
+                format!("Мини-приложение `/{}` завершилось со статусом `{}` (LLM=0).", app.slash_command, out.status)
+            };
+            ("skip", fb_note, serde_json::to_value(&out).unwrap_or_default())
+        }
+        Err(e) => (
+            "fail",
+            format!("Ошибка запуска мини-приложения `/{}` (LLM=0): {e}", app.slash_command),
+            json!({ "error": e.to_string(), "llm_calls": 0 }),
+        ),
+    };
+    run.update(step_id, |s| {
+        s.status = step_status.into();
+    });
+    let state = run.live.lock().unwrap().state.clone();
+    let head = json!({
+        "steps": state.steps,
+        "ms": state.steps.first().map(|s| s.ms).unwrap_or(0),
+        "tokens": 0,
+        "tps": Value::Null,
+        "compactions": 0,
+        "status": "done",
+    });
+    let full_content = format!("```vetro-steps\n{head}\n```\n\n{}", body_md.trim());
+    let record = ChatMessageRecord {
+        id: uuid::Uuid::new_v4().to_string(),
+        chat_id: chat.id.clone(),
+        role: "assistant".into(),
+        content: full_content,
+        model_id: Some(format!("mini-app:{}", app.app_id)),
+        created_at_ms: chrono::Utc::now().timestamp_millis(),
+    };
+    let saved = st.db.add_message(&record);
+    *run.finished.lock().unwrap() = Some(Instant::now());
+    run.change(|s| {
+        s.pending = None;
+        s.error = saved.as_ref().err().map(ToString::to_string);
+        s.status = if saved.is_err() { "error" } else { "done" }.into();
+        s.message = saved.is_ok().then_some(record);
+    });
+    if saved.is_ok() {
+        queue::advance(&st, &chat.id);
+    }
+    Json(json!({
+        "run_id": run_id,
+        "chat": chat,
+        "message": user_message,
+        "mini_app": mini_json,
+    }))
+    .into_response()
+}
+
 async fn list_runs(State(st): State<Arc<AppState>>) -> Response {
     let runs = st.agent.runs.lock().unwrap();
     let list: Vec<Value> = runs
@@ -367,6 +571,31 @@ async fn list_runs(State(st): State<Arc<AppState>>) -> Response {
         })
         .collect();
     Json(list).into_response()
+}
+
+// Keep background clients off the token stream. No prompt, path, arguments or generated text.
+async fn run_progress(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
+    let Some(run) = st.agent.get(&id) else { return StatusCode::NOT_FOUND.into_response() };
+    let (mut result, message) = {
+        let live = run.live.lock().unwrap();
+        let state = &live.state;
+        let steps: Vec<_> = state.steps.iter()
+            .filter(|step| step.status == "ok" && step.ms >= 30_000)
+            .map(|step| step.id).collect();
+        let media: Vec<_> = state.gens.iter().filter(|gen| gen.status == "done")
+            .map(|gen| json!({"id":gen.id, "kind":gen.kind})).collect();
+        (json!({"status":state.status, "chat":state.chat_id, "steps":steps, "media":media}),
+            state.message.as_ref().map(|m| m.id.clone()))
+    };
+    if let Some(message) = message {
+        if let Ok(branch) = st.db.with_conn(|c| Ok(c.query_row(
+            "SELECT branch_id FROM chat_messages WHERE id=?1", [message], |r| r.get::<_,Option<String>>(0)
+        )?)) {
+            result["branch"] = json!(branch);
+            result["saved"] = json!(true);
+        }
+    }
+    ([("cache-control", "no-store")], Json(result)).into_response()
 }
 
 async fn cancel_run(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
@@ -391,32 +620,35 @@ async fn answer_run(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String
     Json(json!({ "ok": true })).into_response()
 }
 
-async fn run_events(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
+#[derive(Deserialize)]
+struct EventCursor { after: Option<u64> }
+
+async fn run_events(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>, Query(cursor): Query<EventCursor>) -> Response {
     let Some(run) = st.agent.get(&id) else { return fail(StatusCode::NOT_FOUND, "Запуск не найден") };
-    let (snap, rx) = run.subscribe();
+    let (backlog, rx) = run.subscribe(cursor.after);
     fn terminal(v: &Value) -> bool {
         matches!(v["state"]["status"].as_str(), Some("done" | "error" | "cancelled"))
     }
-    let stream = futures_util::stream::unfold((Some(snap), rx, run, false), |(first, mut rx, run, over)| async move {
+    let stream = futures_util::stream::unfold((backlog, rx, run, false), |(mut backlog, mut rx, run, over)| async move {
         if over {
             return None;
         }
-        let event = match first {
+        let event = match backlog.pop_front() {
             Some(snap) => snap,
             None => match rx.recv().await {
                 Ok(v) => v,
                 // A slow client lost events: start over from a fresh snapshot.
                 Err(broadcast::error::RecvError::Lagged(_)) => {
-                    let (snap, fresh) = run.subscribe();
+                    let (mut snap, fresh) = run.subscribe(None);
                     rx = fresh;
-                    snap
+                    snap.pop_front()?
                 }
                 Err(_) => return None,
             },
         };
         let over = terminal(&event);
-        let out = Ok::<_, std::convert::Infallible>(Event::default().data(event.to_string()));
-        Some((out, (None, rx, run, over)))
+        let out = Ok::<_, std::convert::Infallible>(Event::default().id(event["seq"].to_string()).data(event.to_string()));
+        Some((out, (backlog, rx, run, over)))
     });
     Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(10))).into_response()
 }
@@ -482,6 +714,7 @@ pub struct Worker {
     before: HashMap<String, (u64, u128)>,
     compactions: u32,
     memory: memory::Memory,
+    selection: selection::Selection,
     catalog: Mutex<std::collections::BTreeSet<String>>,
     revision: Option<crate::db::Revision>,
 }
@@ -496,7 +729,7 @@ impl Worker {
     fn with_space(st: Arc<AppState>, run: Arc<Run>, req: StartRun, chat: ChatSession, space: tools::Workspace) -> Self {
         let before = space.listing().into_iter().map(|f| (f.path, (f.size, f.modified))).collect();
         Self {
-            st, run, req, chat, space, before, revision: None, catalog: Default::default(),
+            st, run, req, chat, space, before, selection: Default::default(), revision: None, catalog: Default::default(),
             history: vec![], tail: vec![], summary: String::new(), run_summary: String::new(),
             native_tools: true, ratio: 1.0, ctx: 8192, default_effort: None, generated: 0, started: Instant::now(), compactions: 0, memory: Default::default(),
         }
@@ -533,6 +766,8 @@ impl Worker {
     }
 
     async fn drive(&mut self) -> Result<String> {
+        let scope = self.chat.project_id.clone().unwrap_or_else(|| self.chat.id.clone());
+        self.st.inference.virtualizer.reset_run_budget(&scope);
         self.ensure_model().await?;
         if let Some(boundary) = self.load_history()? {
             self.migrate_context(boundary).await?;
@@ -548,13 +783,14 @@ impl Worker {
         let mut overflow_retries = 0;
         for turn in 0..MAX_STEPS {
             self.memory.turn = turn;
-            self.make_room(&tool_defs, false).await?;
+            let current = selection::select(self, &tool_defs).await;
+            self.make_room(&current, false).await?;
             let last_chance = turn + 1 == MAX_STEPS;
-            let reply = match self.stream(if last_chance { &[] } else { &tool_defs }).await {
+            let reply = match self.stream(if last_chance { &[] } else { &current }).await {
                 Ok(r) => r,
                 Err(e) if overflow_retries < 2 && context::is_overflow(&e.to_string()) => {
                     overflow_retries += 1;
-                    self.make_room(&tool_defs, true).await?;
+                    self.make_room(&current, true).await?;
                     continue;
                 }
                 Err(e) => return Err(e),
@@ -579,6 +815,7 @@ impl Worker {
             }
             self.record_calls(&reply);
             for call in reply.calls {
+                self.selection.step(&call.name, &call.args);
                 let (key, permitted) = self.memory.permit(&call.name, &call.args);
                 let step = call.step.unwrap_or_else(|| self.run.step(tools::kind_of(&call.name), tools::live_title(&call.name, &call.args)));
                 let t = Instant::now();
@@ -616,7 +853,7 @@ impl Worker {
                     if !out.detail.is_empty() { s.detail = out.detail.clone() }
                 });
                 let limit = (self.ctx as usize * 3 / 4).clamp(2500, 16_000);
-                let body = self.memory.label(self.tail.len(), &call.name, key, if permitted { out.status } else { "skip" }, context::clip(&out.text, limit));
+                let body = self.memory.label(self.tail.len(), if self.selection.direct.contains_key(&call.name) { "mcp_call" } else { &call.name }, key, if permitted { out.status } else { "skip" }, context::clip(&out.text, limit));
                 self.record_result(&call, body);
             }
         }
@@ -666,6 +903,9 @@ impl Worker {
             bail!("Нет сообщения для ответа");
         }
         let last = rows.iter().rev().find(|r| r.role == "user");
+        if self.req.agent {
+            self.selection.init(last.map_or(&self.req.text, |row| &row.content), &self.before);
+        }
         let prev = rows.iter().rev().find(|r| r.role == "assistant" && r.created_at_ms > cut);
         Ok(match (prev, last) {
             (Some(prev), Some(last)) if self.history.len() >= 2
@@ -676,7 +916,7 @@ impl Worker {
     }
 
     fn messages(&self, tool_defs: &[Value]) -> Vec<Value> {
-        let mut system = context::system_prompt(self.req.agent, self.req.model.starts_with("api:"), &self.space, &self.st);
+        let mut system = context::system_prompt(self.req.agent, self.req.model.starts_with("api:"), &self.space, &self.st, self.chat.project_id.as_deref());
         let can_forget = self.memory.enabled && tool_defs.iter().any(|t| t["function"]["name"] == "forget");
         if can_forget {
             system.push_str(memory::GUIDE);
@@ -738,6 +978,7 @@ impl Worker {
         let step = self.run.step("compact", "Сжимаю контекст");
         let t = Instant::now();
         let target = self.ctx * 55 / 100;
+        let _ = crate::inference::branch_context::collapse_superseded_failed_tail_results(&mut self.tail, 2);
         context::shrink_results(&mut self.tail, 2);
         let mut after = self.estimate(tool_defs);
         let mut failed = None;
@@ -798,9 +1039,28 @@ impl Worker {
             "stream": false, "temperature": 0.2, "max_tokens": 900,
             "chat_template_kwargs": { "enable_thinking": false },
         });
-        let (resp, _ticket) = crate::providers::forward(&self.st, &self.req.model, body).await?;
+        let (resp, _ticket, hold) = crate::providers::forward_budgeted(
+            &self.st,
+            &self.req.model,
+            body,
+            crate::providers::ForwardBudget::new("summary"),
+        )
+        .await?;
         let ok = resp.status().is_success();
         let value: Value = resp.json().await?;
+        if let Some(hold) = hold {
+            let prompt_tokens = value["usage"]["prompt_tokens"].as_u64().unwrap_or(0);
+            let completion_tokens = value["usage"]["completion_tokens"].as_u64().unwrap_or(0);
+            let exact_cost_micros = value["usage"]["cost"]
+                .as_f64()
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .map(|c| (c * 1_000_000.0).round() as i64);
+            let _ = hold.settle(crate::budgets::ActualUsage {
+                prompt_tokens,
+                completion_tokens,
+                exact_cost_micros,
+            });
+        }
         let text = context::split_think(value["choices"][0]["message"]["content"].as_str().unwrap_or_default()).1;
         if !ok || text.trim().is_empty() {
             bail!("Модель не составила краткое содержание");
@@ -836,6 +1096,11 @@ impl Worker {
     }
 
     fn record_result(&mut self, call: &CallBuf, text: String) {
+        let (clean, findings) = crate::trust::sanitize::SanitizedText::from_untrusted(&text);
+        if !findings.is_empty() {
+            tracing::warn!(tool = %call.name, count = findings.len(), "Redacted secret(s) in tool output");
+        }
+        let text = clean.into_string();
         self.tail.push(if self.native_tools {
             json!({ "role": "tool", "tool_call_id": call.id, "name": call.name, "content": text })
         } else {
@@ -847,7 +1112,8 @@ impl Worker {
         self.run.clear();
         self.run.status("reading");
         let mut attempt = 0;
-        let (resp, ticket) = loop {
+        let mut unknown_price_approved = false;
+        let (resp, ticket, hold) = loop {
             let messages = self.messages(tool_defs);
             let used = self.cost(&messages, tool_defs);
             let room = self.ctx.saturating_sub(used).saturating_sub(64).max(256);
@@ -863,9 +1129,11 @@ impl Worker {
             });
             if let Some(effort) = self.req.reasoning_effort.as_deref().or(self.default_effort) { body["reasoning_effort"] = effort.into() }
             if self.native_tools && !tool_defs.is_empty() { body["tools"] = tool_defs.into() }
-            match crate::providers::forward(&self.st, &self.req.model, body).await {
-                Ok((resp, ticket)) if resp.status().is_success() => break (resp, ticket),
-                Ok((resp, _)) => {
+            let mut meta = crate::providers::ForwardBudget::new(if attempt > 0 || self.req.retry { "retry" } else { "chat" });
+            meta.owner_approved_unknown_price = unknown_price_approved;
+            match crate::providers::forward_budgeted(&self.st, &self.req.model, body, meta).await {
+                Ok((resp, ticket, hold)) if resp.status().is_success() => break (resp, ticket, hold),
+                Ok((resp, _, _)) => {
                     let status = resp.status();
                     let text = resp.text().await.unwrap_or_default();
                     let low = text.to_lowercase();
@@ -878,12 +1146,27 @@ impl Worker {
                         .and_then(|v| v["error"]["message"].as_str().or(v["error"].as_str()).map(str::to_string)).unwrap_or(text);
                     bail!("Движок ответил {status}: {}", context::clip(&msg, 400));
                 }
+                Err(e) if e.downcast_ref::<crate::budgets::BudgetError>()
+                    .is_some_and(|b| matches!(b, crate::budgets::BudgetError::UnknownPrice { .. })) => {
+                    let answer = self.run.ask(json!({
+                        "type": "approval",
+                        "title": "Неизвестная цена модели",
+                        "detail": e.to_string(),
+                        "approve_label": "Разрешить вызов",
+                        "deny_label": "Отменить",
+                    })).await;
+                    if answer["approved"].as_bool() == Some(true) {
+                        unknown_price_approved = true;
+                        continue;
+                    }
+                    bail!("Вызов отменён: цена модели неизвестна при строгом лимите бюджета");
+                }
                 Err(e) if self.req.model.starts_with("api:") && self.native_tools && !tool_defs.is_empty()
                     && e.to_string().contains("tools") => {
                     self.native_tools = false;
                     continue;
                 }
-                Err(e) if attempt < 1 && !self.req.model.starts_with("api:") => {
+                Err(e) if attempt < 1 && !self.req.model.starts_with("api:") && !crate::cloud::cloud_model(&self.req.model) => {
                     attempt += 1;
                     tracing::warn!("Model request failed, trying once more: {e}");
                     // The model may have been unloaded while a card was waiting for its answer.
@@ -894,10 +1177,10 @@ impl Worker {
             }
         };
         let estimated = self.estimate(tool_defs).max(1) as f64 / self.ratio;
-        self.consume(resp, ticket, estimated).await
+        self.consume(resp, ticket, hold, estimated).await
     }
 
-    async fn consume(&mut self, resp: reqwest::Response, mut ticket: crate::scheduler::Ticket, estimated: f64) -> Result<Reply> {
+    async fn consume(&mut self, resp: reqwest::Response, mut ticket: crate::scheduler::Ticket, hold: Option<crate::budgets::BudgetHold>, estimated: f64) -> Result<Reply> {
         let run = self.run.clone();
         let mut meter = if crate::cloud::cloud_model(&self.req.model) {
             crate::cloud::metrics::Meter::new(self.st.clone(), &self.req.model).await
@@ -931,10 +1214,20 @@ impl Worker {
         let mut first: Option<Instant> = None;
         let mut chunks = 0u32;
         let mut call_usage = 0u32;
+        let mut billed_prompt = 0u64;
+        let mut billed_completion = 0u64;
+        let mut billed_exact_cost: Option<i64> = None;
         let mut last_usage = Instant::now();
         let mut last_live = Instant::now();
         let mut timed = false;
         let mut done = false;
+        let mut entropy_monitor = crate::inference::entropy::EntropyMonitor::new(
+            crate::inference::entropy::EntropyProfile::default_for(
+                if self.req.agent { "code" } else { "prose" },
+                f64::from(self.req.temperature.unwrap_or(0.7)),
+                5,
+            ),
+        );
         while !done {
             let chunk = tokio::select! {
                 biased;
@@ -966,6 +1259,11 @@ impl Worker {
                 if let Some(prompt) = v["usage"]["prompt_tokens"].as_u64() {
                     self.ratio = (prompt as f64 / estimated).clamp(0.4, 2.5);
                     let completion = v["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
+                    billed_prompt = prompt;
+                    billed_completion = u64::from(completion);
+                    if let Some(cost) = v["usage"]["cost"].as_f64().filter(|c| c.is_finite() && *c >= 0.0) {
+                        billed_exact_cost = Some((cost * 1_000_000.0).round() as i64);
+                    }
                     call_usage = completion;
                     run.usage(|u| u.used = prompt as u32 + completion);
                 }
@@ -982,6 +1280,28 @@ impl Worker {
                 }
                 let choice = &v["choices"][0];
                 if let Some(f) = choice["finish_reason"].as_str() { reply.finish = f.into() }
+                if let Some(lp_items) = choice["logprobs"]["content"].as_array() {
+                    let policy = crate::inference::entropy::EscalationPolicy {
+                        logprobs_supported: true,
+                        auto_cloud_check_enabled: false,
+                        allow_network: false,
+                        remaining_budget_micros: 0,
+                        estimated_check_cost_micros: 0,
+                    };
+                    for item in lp_items {
+                        let top: Vec<f64> = item["top_logprobs"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| x["logprob"].as_f64())
+                            .collect();
+                        if let crate::inference::entropy::EscalationAction::SoftHighlight { span_id, cursor } =
+                            entropy_monitor.observe_token(Some(&top), false, u64::from(chunks), &raw, &policy)
+                        {
+                            tracing::debug!(span_id = %span_id, cursor, "Stage 10 soft entropy highlight");
+                        }
+                    }
+                }
                 let delta = &choice["delta"];
                 let reasoning = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()).unwrap_or_default();
                 let content = delta["content"].as_str().unwrap_or_default();
@@ -1045,6 +1365,15 @@ impl Worker {
         pace.flush(&run, true);
         if let Some(t) = think_from.take() { park_think(&run, t) }
         if call_usage == 0 { call_usage = chunks }
+        if let Some(hold) = hold {
+            let prompt_tokens = if billed_prompt > 0 { billed_prompt } else { estimated.round().max(0.0) as u64 };
+            let completion_tokens = if billed_completion > 0 { billed_completion } else { u64::from(call_usage) };
+            let _ = hold.settle(crate::budgets::ActualUsage {
+                prompt_tokens,
+                completion_tokens,
+                exact_cost_micros: billed_exact_cost,
+            });
+        }
         self.generated += call_usage;
         let seconds = first.map_or(0.0, |t| t.elapsed().as_secs_f64());
         let total = self.generated;
@@ -1122,6 +1451,7 @@ impl Worker {
             created_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         // The chat may have been deleted while the run was going: nothing to save then.
+        let _starting = self.st.agent.starting.lock().unwrap();
         let commit = match &self.revision {
             Some(draft) if status == "done" && !body.trim().is_empty() => Some(self.st.db.commit_revision(draft, &record)),
             Some(_) => None,
@@ -1130,6 +1460,35 @@ impl Worker {
         let saved = commit.transpose();
         if let Err(e) = &saved { tracing::warn!("Could not save the answer: {e}") }
         self.space.drop_if_empty();
+        let advance = status == "done" && matches!(saved, Ok(Some(())));
+        if status == "done" && error.is_none() {
+            if let Some(ref pid) = self.chat.project_id {
+                let has_failures = state.steps.iter().any(|s| matches!(s.status.as_str(), "fail" | "skip"));
+                let tool_seq: Vec<String> = state
+                    .steps
+                    .iter()
+                    .filter(|s| !matches!(s.kind.as_str(), "think" | "say" | "compact" | "engine"))
+                    .map(|s| s.kind.clone())
+                    .collect();
+                if !has_failures && !tool_seq.is_empty() {
+                    let trace = crate::apps::detector::ScenarioTraceInput {
+                        project_id: pid.clone(),
+                        input_kind: "agent_task".into(),
+                        sample_input: self.req.text.clone(),
+                        tool_sequence: tool_seq,
+                        output_keys: vec!["report".into()],
+                        succeeded: true,
+                        cancelled: false,
+                        ambiguous: false,
+                    };
+                    let _ = crate::apps::detector::record_trace_and_check_suggestion(
+                        &self.st.db,
+                        &trace,
+                        chrono::Utc::now().timestamp_millis(),
+                    );
+                }
+            }
+        }
         *self.run.finished.lock().unwrap() = Some(Instant::now());
         self.run.change(|s| {
             s.steps = state.steps;
@@ -1138,6 +1497,7 @@ impl Worker {
             s.status = if saved.is_err() { "error" } else { status }.into();
             s.message = matches!(saved, Ok(Some(()))).then_some(record);
         });
+        if advance { queue::advance(&self.st, &self.chat.id); }
     }
 
     fn partial(&self) -> String {
@@ -1146,7 +1506,14 @@ impl Worker {
 }
 
 fn park_think(run: &Run, since: Instant) {
-    let think = std::mem::take(&mut run.live.lock().unwrap().think);
+    let think = {
+        let mut live = run.live.lock().unwrap();
+        let think = std::mem::take(&mut live.think);
+        if !think.is_empty() {
+            live.publish(&run.tx, json!({"t":"clear", "keep_text":true}));
+        }
+        think
+    };
     let ms = since.elapsed().as_millis() as u64;
     if think.trim().is_empty() { return }
     let id = run.step("think", "Размышление");
@@ -1155,7 +1522,6 @@ fn park_think(run: &Run, since: Instant) {
         s.ms = ms;
         s.detail = context::clip(think.trim(), 1500);
     });
-    let _ = run.tx.send(json!({ "t": "clear" }));
 }
 
 #[cfg(test)]
@@ -1179,10 +1545,39 @@ mod tests {
     }
 
     #[test]
+    fn cursor_replays_only_the_gap_and_recovers_from_eviction() {
+        let run = Run::new(RunState::default());
+        run.push_text("old");
+        let (initial, _) = run.subscribe(None);
+        let cursor = initial[0]["seq"].as_u64();
+        run.clear();
+        run.push_think("думаю");
+        run.push_text("готово");
+        let (gap, mut rx) = run.subscribe(cursor);
+        assert_eq!(gap.iter().map(|x|x["t"].as_str().unwrap()).collect::<Vec<_>>(), ["clear","think","text"]);
+        assert_eq!(gap[2]["seq"],4);
+        run.status("writing");
+        assert_eq!(rx.try_recv().unwrap()["seq"],5);
+        assert!(run.subscribe(Some(5)).0.is_empty());
+        for _ in 0..513 { run.push_text("x"); }
+        let (snapshot, _) = run.subscribe(cursor);
+        assert_eq!(snapshot.len(),1);
+        assert_eq!(snapshot[0]["t"],"snap");
+        assert_eq!(snapshot[0]["text"],format!("готово{}", "x".repeat(513)));
+        assert_eq!(run.subscribe(Some(u64::MAX)).0[0]["t"],"snap");
+        let last = snapshot[0]["seq"].as_u64();
+        run.status("done");
+        let (tail, _) = run.subscribe(last);
+        assert_eq!(tail[0]["state"]["status"],"done");
+        assert_eq!(run.subscribe(tail[0]["seq"].as_u64()).0[0]["t"],"snap");
+    }
+
+    #[test]
     fn a_late_subscriber_sees_everything_once() {
         let run = Run::new(RunState::default());
         run.push_text("при");
-        let (snap, mut rx) = run.subscribe();
+        let (mut initial, mut rx) = run.subscribe(None);
+        let snap = initial.pop_front().unwrap();
         run.push_text("вет");
         assert_eq!(snap["text"], "при");
         assert_eq!(rx.try_recv().unwrap()["d"], "вет");

@@ -286,6 +286,7 @@ pub(crate) mod tests {
             gateway: Default::default(),
             voice: Default::default(),
             engine_install: Default::default(),
+            inference: Default::default(),
         };
         (dir, Arc::new(state))
     }

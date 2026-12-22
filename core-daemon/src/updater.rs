@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Same as AppMeta.VERSION in the app.
-pub const APP_VERSION: &str = "0.7-Alpha";
+pub const APP_VERSION: &str = "0.8-Alpha";
 
 /// Класс обновляемой сущности в единой системе обновлений Vetro AI (док. 03, раздел 6)
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -107,11 +107,26 @@ impl DeltaPatchStrategy for FullDownloadFallbackStrategy {
 
 pub fn default_update_statuses(
     llama_version: Option<String>,
+    llama_managed_update: Option<String>,
+    whisper_version: Option<String>,
+    whisper_managed_update: Option<String>,
     localai_version: Option<String>,
     auto_update_engines: bool,
     models_require_confirm: bool,
 ) -> Vec<ComponentUpdateStatus> {
     let now = chrono::Utc::now().timestamp_millis();
+    let engine_policy = if auto_update_engines {
+        "auto_with_rollback"
+    } else {
+        "confirm_required"
+    };
+    let managed_state = |tag: Option<String>| match tag {
+        Some(target_version) => UnifiedUpdateState::Ready {
+            target_version,
+            rollback_available: true,
+        },
+        None => UnifiedUpdateState::Idle,
+    };
     vec![
         ComponentUpdateStatus {
             id: "vetro-mind-app".into(),
@@ -125,24 +140,28 @@ pub fn default_update_statuses(
             id: "engine-llama-cpp".into(),
             kind: UpdateComponentKind::Engine,
             display_name: "llama.cpp (llama-server)".into(),
-            current_version: llama_version.unwrap_or_else(|| "не установлен (ленивая установка)".into()),
-            policy: if auto_update_engines {
-                "auto_with_rollback".into()
-            } else {
-                "confirm_required".into()
-            },
-            state: UnifiedUpdateState::Idle,
+            current_version: llama_version
+                .or_else(|| llama_managed_update.clone())
+                .unwrap_or_else(|| "не установлен (ленивая установка)".into()),
+            policy: engine_policy.into(),
+            state: managed_state(llama_managed_update),
+        },
+        ComponentUpdateStatus {
+            id: "engine-whisper-cpp".into(),
+            kind: UpdateComponentKind::Engine,
+            display_name: "whisper.cpp (whisper-server)".into(),
+            current_version: whisper_version
+                .or_else(|| whisper_managed_update.clone())
+                .unwrap_or_else(|| "не установлен (ленивая установка)".into()),
+            policy: engine_policy.into(),
+            state: managed_state(whisper_managed_update),
         },
         ComponentUpdateStatus {
             id: "engine-localai".into(),
             kind: UpdateComponentKind::Engine,
             display_name: "LocalAI".into(),
             current_version: localai_version.unwrap_or_else(|| "не установлен (опционально)".into()),
-            policy: if auto_update_engines {
-                "auto_with_rollback".into()
-            } else {
-                "confirm_required".into()
-            },
+            policy: engine_policy.into(),
             state: UnifiedUpdateState::Idle,
         },
         ComponentUpdateStatus {

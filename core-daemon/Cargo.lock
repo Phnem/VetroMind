@@ -4579,22 +4579,26 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vetro-hostd"
-version = "0.7.0-alpha.1"
+version = "0.8.0-alpha.1"
 dependencies = [
+ "aes-gcm 0.10.3",
  "anyhow",
  "axum",
  "base64 0.22.1",
  "bytes",
  "chrono",
+ "curve25519-dalek",
  "flate2",
  "futures-util",
  "hex",
+ "hkdf",
  "hyper-util",
  "image",
  "keyring",
  "rand 0.8.8",
  "rcgen",
  "reqwest 0.12.28",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
@@ -4610,6 +4614,7 @@ dependencies = [
  "uuid",
  "vetro-tunnel",
  "windows-sys 0.61.2",
+ "zeroize",
  "zip",
 ]
 

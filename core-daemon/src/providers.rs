@@ -28,6 +28,10 @@ struct Model {
     id: String,
     name: String,
     context: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prompt_price_micros: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completion_price_micros: Option<i64>,
 }
 #[derive(Serialize)]
 struct Account {
@@ -178,10 +182,18 @@ fn model_page(p: &str, body: &Value) -> Result<Vec<Model>> {
             .find_map(|k| m[*k].as_u64())
             .unwrap_or(0)
             .min(8_000_000) as u32;
+            let prompt_price_micros = m
+                .pointer("/pricing/prompt")
+                .and_then(crate::budgets::parse_per_token_price_to_per_million_micros);
+            let completion_price_micros = m
+                .pointer("/pricing/completion")
+                .and_then(crate::budgets::parse_per_token_price_to_per_million_micros);
             Some(Model {
                 id: id.to_string(),
                 name: name.chars().take(160).collect(),
                 context,
+                prompt_price_micros,
+                completion_price_micros,
             })
         })
         .collect())
@@ -320,6 +332,7 @@ fn save(
             "INSERT INTO api_sources VALUES (?1,?2,?3,?4,'[]')",
             params![id.to_string(), p, active, serde_json::to_string(&models)?],
         )?;
+        sync_catalog_prices(&tx, &id.to_string(), &models)?;
         secrets.save_provider_key(id, key)?;
         if let Err(e) = tx.commit() {
             let _ = secrets.delete_provider_key(id);
@@ -367,6 +380,9 @@ fn forget(db: &Database, secrets: &SecretStore, id: Uuid) -> Result<()> {
         let old = account(&tx, id)?;
         let original = secrets.provider_key(id)?;
         tx.execute("DELETE FROM api_sources WHERE id=?1", [id.to_string()])?;
+        let now = chrono::Utc::now().timestamp_millis();
+        crate::budgets::mark_key_revoked(&tx, &id.to_string(), now)?;
+        crate::timers::cancel_for_revoked_key(&tx, &id.to_string(), now)?;
         if old.active {
             tx.execute(
                 "UPDATE api_sources SET active=1 WHERE rowid=(
@@ -454,6 +470,7 @@ async fn refresh(State(st): State<Arc<AppState>>, Path(id): Path<Uuid>) -> Respo
                     id.to_string()
                 ],
             )?;
+            sync_catalog_prices(conn, &id.to_string(), &models)?;
             Ok(())
         })
     };
@@ -532,13 +549,51 @@ fn prepare(p: &str, m: &str, mut body: Value) -> Result<Value> {
     Ok(body)
 }
 
-pub async fn forward(
+fn sync_catalog_prices(conn: &Connection, key_id: &str, models: &[Model]) -> Result<()> {
+    let now = chrono::Utc::now().timestamp_millis();
+    for m in models {
+        if let (Some(prompt), Some(completion)) = (m.prompt_price_micros, m.completion_price_micros) {
+            crate::budgets::upsert_model_price_conn(
+                conn,
+                key_id,
+                &m.id,
+                prompt,
+                completion,
+                "USD",
+                "catalog",
+                now,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone)]
+pub struct ForwardBudget {
+    pub attempt_id: String,
+    pub kind: String,
+    pub owner_approved_unknown_price: bool,
+}
+
+impl ForwardBudget {
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self {
+            attempt_id: Uuid::new_v4().to_string(),
+            kind: kind.into(),
+            owner_approved_unknown_price: false,
+        }
+    }
+}
+
+pub async fn forward_budgeted(
     st: &AppState,
     route: &str,
     body: Value,
-) -> Result<(reqwest::Response, Ticket)> {
+    meta: ForwardBudget,
+) -> Result<(reqwest::Response, Ticket, Option<crate::budgets::BudgetHold>)> {
     if !route.starts_with("api:") {
-        return st.backends.forward_raw(route, body).await;
+        let (resp, ticket) = st.backends.forward_raw(route, body).await?;
+        return Ok((resp, ticket, None));
     }
     let mut ticket =
         st.backends
@@ -550,6 +605,29 @@ pub async fn forward(
         .secrets
         .provider_key(id)?
         .ok_or_else(|| anyhow!("Ключ не найден в хранилище"))?;
+    let prepared = prepare(&p, &m.id, body)?;
+    let (est_prompt, max_completion) = crate::budgets::estimate_request_tokens(&prepared);
+    let hold = crate::budgets::reserve(
+        &st.db,
+        &crate::budgets::ReserveRequest {
+            attempt_id: meta.attempt_id,
+            key_id: id.to_string(),
+            model_id: m.id.clone(),
+            kind: meta.kind,
+            estimated_prompt_tokens: est_prompt,
+            max_completion_tokens: max_completion,
+            owner_approved_unknown_price: meta.owner_approved_unknown_price,
+        },
+    )?;
+    if hold.info().daily_warning || hold.info().monthly_warning {
+        let info = hold.info();
+        let _ = st.events_tx.send(crate::api::HostEvent::BudgetWarning {
+            key_id: info.key_id.clone(),
+            daily_warning: info.daily_warning,
+            monthly_warning: info.monthly_warning,
+            currency: info.currency.clone(),
+        });
+    }
     let suffix = if p == "gemini" {
         "openai/chat/completions"
     } else {
@@ -559,7 +637,7 @@ pub async fn forward(
         .post(format!("{}/{suffix}", endpoint(&p)?))
         .bearer_auth(key)
         .timeout(Duration::from_secs(900))
-        .json(&prepare(&p, &m.id, body)?);
+        .json(&prepared);
     let response = tokio::select! {
         err=ticket.cancelled()=>return Err(err.into()),
         result=request.send()=>result.map_err(|_|anyhow!("Ошибка соединения с API провайдера"))?,
@@ -578,7 +656,7 @@ pub async fn forward(
         }
         return Err(status_error(status));
     }
-    Ok((response, ticket))
+    Ok((response, ticket, Some(hold)))
 }
 
 #[cfg(test)]
@@ -590,6 +668,8 @@ mod tests {
                 id: format!("test/{i}:free"),
                 name: i.to_string(),
                 context: 4096,
+                prompt_price_micros: None,
+                completion_price_micros: None,
             })
             .collect()
     }

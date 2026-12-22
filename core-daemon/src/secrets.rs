@@ -23,6 +23,7 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "cloudflare_oauth_refresh",
     "iroh_secret_key",
     "relay_e2e_key",
+    "trust_host_x25519",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,5 +234,15 @@ impl SecretStore {
     pub(crate) fn delete_provider_key(&self, id: uuid::Uuid) -> Result<()> {
         self.primary.delete_secret(&format!("provider-{id}"))
             .map_err(|_| anyhow!("Не удалось удалить ключ из системного хранилища"))
+    }
+
+    pub(crate) fn save_trust_secret(&self, alias: &str, value: &str) -> Result<()> {
+        self.primary.set_secret(alias, value)
+            .map_err(|_| anyhow!("Системное хранилище недоступно. Секрет не сохранён"))
+    }
+
+    pub(crate) fn get_trust_secret(&self, alias: &str) -> Result<Option<String>> {
+        self.primary.get_secret(alias)
+            .map_err(|_| anyhow!("Не удалось прочитать секрет из системного хранилища"))
     }
 }

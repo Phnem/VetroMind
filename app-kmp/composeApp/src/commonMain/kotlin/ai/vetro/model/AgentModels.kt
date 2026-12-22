@@ -114,6 +114,8 @@ data class StartedRun(
 @Serializable
 data class AgentEvent(
     val t: String,
+    val seq: Long? = null,
+    @SerialName("keep_text") val keepText: Boolean = false,
     val state: AgentRun? = null,
     val text: String = "",
     val think: String = "",
@@ -191,3 +193,9 @@ data class HostFolder(
     val dirs: List<HostEntry> = emptyList(),
     val files: List<HostEntry> = emptyList(),
 )
+
+@Serializable
+data class QueuedPrompt(val id: String, val text: String, val model: String)
+
+@Serializable
+data class PromptQueue(val paused: Boolean = false, val items: List<QueuedPrompt> = emptyList())

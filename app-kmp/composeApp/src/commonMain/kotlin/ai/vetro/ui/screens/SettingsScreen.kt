@@ -56,6 +56,7 @@ fun SettingsScreen(
     onResetRole: () -> Unit,
     currentChatModel: Pair<String, String>? = null,
     localMcpSection: (@Composable () -> Unit)? = null,
+    trustSection: (@Composable () -> Unit)? = null,
     providerSection: (@Composable () -> Unit)? = null,
     modulesSection: (@Composable () -> Unit)? = null,
     currentLanguage: String = "ru",
@@ -185,6 +186,13 @@ fun SettingsScreen(
                                 subtitle = strings.hostAutoStartDesc,
                                 checked = settings.autoStartHost,
                                 onCheckedChange = { onUpdateSettings(settings.copy(autoStartHost = it)) },
+                            )
+                            VetroSwitchRow(
+                                title = if (strings.langCode == "en") "Update local engines" else "Обновлять локальные движки",
+                                subtitle = if (strings.langCode == "en") "Check llama.cpp and Whisper releases while idle"
+                                    else "Проверять новые версии llama.cpp и Whisper во время простоя",
+                                checked = settings.autoUpdateEngines,
+                                onCheckedChange = { onUpdateSettings(settings.copy(autoUpdateEngines = it)) },
                             )
                             VetroSwitchRow(
                                 title = strings.lanAccessLabel,
@@ -402,6 +410,9 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+            if (index == 3 && trustSection != null) {
+                item { trustSection() }
             }
 
             // 3. Native Modules & Skills Switchboard

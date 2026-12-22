@@ -128,7 +128,7 @@ impl Default for AppSettings {
             module_rag_enabled: true,
             module_web_search_enabled: false,
             searxng_url: String::new(),
-            module_mcp_enabled: false,
+            module_mcp_enabled: true,
             module_kv_cache_enabled: true,
             module_voice_enabled: false,
         }

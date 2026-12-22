@@ -75,9 +75,13 @@ impl Memory {
                 "list_files"
                     | "read_file"
                     | "search_files"
+                    | "file_map"
+                    | "context_map"
+                    | "peek"
                     | "web_search"
                     | "web_fetch"
                     | "run_command"
+                    | "load_tool"
                     | "mcp_list"
                     | "mcp_inspect"
                     | "mcp_call"
@@ -382,5 +386,30 @@ mod tests {
             tail[5]["content"],
             "<tool_response name=\"read_file\">\n[#5 заметка] small -> value\n</tool_response>"
         );
+    }
+
+    #[test]
+    fn peek_and_context_map_are_forgettable_and_reset_repeat_counter_for_reread() {
+        let mut m = Memory {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut tail = Vec::new();
+        let args_json = r#"{"id":"code1@r-123456","range":{"lines":[1,20]}}"#;
+        let (k1, ok1) = m.permit("peek", args_json);
+        assert!(ok1);
+        let (_, ok2) = m.permit("peek", args_json);
+        assert!(ok2);
+        let (_, blocked3) = m.permit("peek", args_json);
+        assert!(!blocked3, "third identical peek before forget is blocked");
+
+        let labeled = m.label(0, "peek", k1, "ok", "fn demo() {}".into());
+        assert!(labeled.starts_with("[#1 peek]\n"), "peek must not be marked protected");
+        tail.push(json!({ "role": "tool", "name": "peek", "content": labeled }));
+
+        assert_eq!(m.forget(&mut tail, r#"{"results":[1],"note":"read demo()"}"#).status, "ok");
+        // After forget, re-peeking the exact same revision & range MUST be permitted again!
+        let (_, allowed_again) = m.permit("peek", args_json);
+        assert!(allowed_again);
     }
 }

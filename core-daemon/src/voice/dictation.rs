@@ -58,6 +58,9 @@ pub struct Runtime {
     jobs: Mutex<Jobs>,
 }
 impl Runtime {
+    pub fn idle(&self) -> bool {
+        self.pair.try_lock().is_ok_and(|p| p.is_none()) && self.jobs.lock().unwrap().active.is_none()
+    }
     pub fn sweep(&self, pressure: bool, enabled: bool) {
         if !enabled {
             if let Some(p) = &self.jobs.lock().unwrap().active {
@@ -326,17 +329,38 @@ async fn prepare<'a>(slot: &'a mut Option<Pair>, pack: &Pack) -> Result<&'a mut 
             .build()?;
         let whisper = pack.whisper().context("Missing speech server")?;
         let llama = pack.llama().context("Missing editing server")?;
-        let (asr, vad, editor) = (pack.asr(), pack.vad(), pack.editor());
-        let (asr, editor) = tokio::join!(
-            Server::start(
-                &client,
-                &whisper,
-                &asr,
-                Some(&vad),
-                pack.weak || pack.low_memory
-            ),
-            Server::start(&client, &llama, &editor, None, pack.weak || pack.low_memory)
+        let (asr_model, vad, editor_model) = (pack.asr(), pack.vad(), pack.editor());
+        let cpu = pack.weak || pack.low_memory;
+        let (mut asr, mut editor) = tokio::join!(
+            Server::start(&client, &whisper, &asr_model, Some(&vad), cpu),
+            Server::start(&client, &llama, &editor_model, None, cpu)
         );
+        if asr.is_err() && crate::runtime_updates::reject(&whisper) {
+            if let Some(prev) = pack.whisper().filter(|p| p != &whisper) {
+                tracing::warn!(
+                    failed = %whisper.display(),
+                    fallback = %prev.display(),
+                    "Managed whisper-server failed to start; rolling back to previous build"
+                );
+                asr = Server::start(&client, &prev, &asr_model, Some(&vad), cpu).await;
+                if asr.is_err() {
+                    crate::runtime_updates::reject(&prev);
+                }
+            }
+        }
+        if editor.is_err() && crate::runtime_updates::reject(&llama) {
+            if let Some(prev) = pack.llama().filter(|p| p != &llama) {
+                tracing::warn!(
+                    failed = %llama.display(),
+                    fallback = %prev.display(),
+                    "Managed voice llama-server failed to start; rolling back to previous build"
+                );
+                editor = Server::start(&client, &prev, &editor_model, None, cpu).await;
+                if editor.is_err() {
+                    crate::runtime_updates::reject(&prev);
+                }
+            }
+        }
         if let Err(e) = &editor {
             tracing::warn!("Voice editor unavailable, using raw transcripts: {e}");
         }

@@ -1,8 +1,8 @@
 package ai.vetro
 
+import ai.vetro.net.VetroHostClient
 import ai.vetro.update.AppUpdateManager
 import androidx.compose.runtime.*
-import kotlinx.coroutines.runBlocking
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
@@ -10,9 +10,13 @@ import androidx.compose.ui.window.rememberWindowState
 import java.awt.*
 import java.awt.image.BufferedImage
 import javax.swing.JOptionPane
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 
-private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit): TrayIcon {
+private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit, ownsHost: Boolean): TrayIcon {
     val image = BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB)
     val g = image.createGraphics()
     g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
@@ -22,12 +26,16 @@ private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit): Tray
     g.stroke = BasicStroke(8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
     g.drawPolyline(intArrayOf(15, 32, 49), intArrayOf(16, 48, 16), 3)
     g.dispose()
-    val menu = PopupMenu().apply {
-        add(MenuItem("Vetro Mind").apply { addActionListener { open() } })
-        addSeparator()
-        add(MenuItem("Quit UI").apply { addActionListener { quit() } })
-        add(MenuItem("Stop Host & Quit…").apply { addActionListener { stop() } })
-    }
+    val menu = PopupMenu()
+    val initial = TraySnapshot(
+        localProfile = readDeviceConnection().local,
+        hostReachable = false,
+        vramLabel = "Подключение…",
+        tasksSummary = "Проверка состояния…",
+        canStopLocalHost = readDeviceConnection().local && ownsHost,
+        tooltip = "Vetro Mind",
+    )
+    populateTrayMenu(menu, initial, open, stop, quit) {}
     return TrayIcon(image, "Vetro Mind", menu).apply {
         isImageAutoSize = true
         addActionListener { open() }
@@ -60,31 +68,78 @@ fun main() = application {
                 state.isMinimized = false
                 EventQueue.invokeLater { window.toFront(); window.requestFocus() }
             }
+            fun showError(message: String?) {
+                val text = message ?: "Неизвестная ошибка"
+                EventQueue.invokeLater { JOptionPane.showMessageDialog(window, text) }
+            }
             fun stop() {
                 if (stopping) return
-                open()
-                if (!host.ownsHost) {
-                    JOptionPane.showMessageDialog(window, "Этот интерфейс не запускал локальный хост. Другие процессы останутся в работе.")
+                if (!readDeviceConnection().local) {
+                    showError("В удалённом профиле управление локальным хостом недоступно.")
                     return
                 }
-                val choice = JOptionPane.showConfirmDialog(
-                    window, "Остановить локальный хост и выйти? Генерации и загрузки будут прерваны.",
-                    "Vetro Mind", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
-                )
-                if (choice != JOptionPane.YES_OPTION) return
-                stopping = true
-                scope.launch {
-                    runCatching { host.stopOwned() }
-                        .onSuccess { exitApplication() }
-                        .onFailure { JOptionPane.showMessageDialog(window, it.message) }
-                    stopping = false
+                open()
+                if (!host.ownsHost) {
+                    showError("Этот интерфейс не запускал локальный хост. Другие процессы останутся в работе.")
+                    return
+                }
+                EventQueue.invokeLater {
+                    val choice = JOptionPane.showConfirmDialog(
+                        window, "Остановить локальный хост и выйти? Генерации и загрузки будут прерваны.",
+                        "Vetro Mind", JOptionPane.YES_NO_OPTION, JOptionPane.WARNING_MESSAGE,
+                    )
+                    if (choice != JOptionPane.YES_OPTION) return@invokeLater
+                    stopping = true
+                    scope.launch {
+                        runCatching { host.stopOwned() }
+                            .onSuccess { exitApplication() }
+                            .onFailure { showError(it.message) }
+                        stopping = false
+                    }
                 }
             }
             val icon = tray?.let {
-                runCatching { trayIcon(::open, ::stop, ::exitApplication).also(it::add) }.getOrNull()
+                runCatching { trayIcon(::open, ::stop, ::exitApplication, host.ownsHost).also(it::add) }.getOrNull()
             }
             trayAvailable = icon != null
-            onDispose { if (icon != null) tray.remove(icon) }
+            val refresh = Channel<Unit>(Channel.CONFLATED)
+            val monitor = icon?.let { current ->
+                scope.launch {
+                    val client = VetroHostClient(LOCAL_HOST)
+                    val gateway = ClientTrayHostGateway(client)
+                    var last: TraySnapshot? = null
+                    try {
+                        while (isActive) {
+                            val snapshot = gateway.readTraySnapshot(host.ownsHost)
+                            if (last != snapshot && isActive) {
+                                last = snapshot
+                                EventQueue.invokeLater {
+                                    applyTraySnapshot(current, snapshot, ::open, ::stop, ::exitApplication) { server ->
+                                        scope.launch {
+                                            gateway.unloadModelSafely(server.modelId, host.ownsHost)
+                                                .onSuccess {
+                                                    last = null
+                                                    refresh.trySend(Unit)
+                                                }
+                                                .onFailure { showError(it.message) }
+                                        }
+                                    }
+                                }
+                            }
+                            withTimeoutOrNull(6000) { refresh.receive() }
+                        }
+                    } finally {
+                        client.close()
+                    }
+                }
+            }
+            onDispose {
+                refresh.close()
+                monitor?.cancel()
+                if (icon != null) {
+                    EventQueue.invokeLater { runCatching { tray.remove(icon) } }
+                }
+            }
         }
         VetroApp(host)
     }

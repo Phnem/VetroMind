@@ -248,6 +248,8 @@ class VetroHostClient(
         @SerialName("top_p") val topP: Float,
         @SerialName("max_tokens") val maxTokens: Int?,
         @SerialName("reasoning_effort") val effort: String?,
+        @SerialName("request_id") val requestId: String,
+        @SerialName("after_run") val afterRun: String?,
         @SerialName("revision_target") val revisionTarget: String?,
         @SerialName("expected_last") val expectedLast: String?,
     )
@@ -256,10 +258,60 @@ class VetroHostClient(
         chatId: String?, text: String, model: String, agent: Boolean, retry: Boolean,
         temperature: Float, topP: Float, maxTokens: Int?, effort: String?,
         revisionTarget: String? = null, expectedLast: String? = null, projectId: String? = null,
-    ): StartedRun = client.post("$baseUrl/api/v1/agent/" + if (revisionTarget == null) "runs" else "revisions") {
-        contentType(ContentType.Application.Json)
-        setBody(RunBody(chatId, projectId, text, model, agent, retry, temperature, topP, maxTokens, effort, revisionTarget, expectedLast))
-    }.checked().body()
+        requestId: String = java.util.UUID.randomUUID().toString(),
+    ): StartedRun {
+        val body = RunBody(chatId, projectId, text, model, agent, retry, temperature, topP, maxTokens, effort,
+            requestId, null, revisionTarget, expectedLast)
+        suspend fun send(endpoint: String): StartedRun = client.post("$baseUrl/api/v1/agent/$endpoint") {
+            contentType(ContentType.Application.Json)
+            setBody(body)
+        }.checked().body()
+        try {
+            return send(if (revisionTarget == null) "runs" else "revisions")
+        } catch (lost: java.io.IOException) {
+            // Never re-submit a potentially paid operation to hosts without request IDs.
+            for (wait in listOf(650L, 1800L, 3500L)) {
+                kotlinx.coroutines.delay(wait)
+                try { return send("receipt") }
+                catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                catch (_: Exception) { /* Wait for the network or host transaction. */ }
+            }
+            throw lost
+        }
+    }
+
+    suspend fun enqueue(chat: String, project: String?, after: String, text: String, model: String, agent: Boolean,
+                        temperature: Float, topP: Float, maxTokens: Int?, effort: String?,
+                        requestId: String = java.util.UUID.randomUUID().toString()) {
+        val body = RunBody(chat, project, text, model, agent, false, temperature, topP, maxTokens, effort, requestId, after, null, null)
+        suspend fun submit() {
+            client.post("$baseUrl/api/v1/agent/queue/$chat") {
+                contentType(ContentType.Application.Json)
+                setBody(body)
+            }.checked()
+        }
+        try { submit() } catch (_: java.io.IOException) {
+            kotlinx.coroutines.delay(650)
+            submit() // same request ID if the host accepted it but the acknowledgement was lost
+        }
+    }
+
+    suspend fun promptQueue(chat: String): ai.vetro.model.PromptQueue =
+        client.get("$baseUrl/api/v1/agent/queue/$chat").checked().body()
+
+    suspend fun removePrompt(chat: String, request: String) {
+        client.delete("$baseUrl/api/v1/agent/queue/$chat/$request").checked()
+    }
+
+    suspend fun resumePrompts(chat: String) {
+        client.post("$baseUrl/api/v1/agent/queue/$chat/resume").checked()
+    }
+
+    internal suspend fun progress(id: String): ai.vetro.RunProgress? {
+        val response = client.get("$baseUrl/api/v1/agent/runs/$id/progress")
+        if (response.status.value == 404) return null
+        return response.checked().body()
+    }
 
     suspend fun activeRuns(): List<AgentRunBrief> = client.get("$baseUrl/api/v1/agent/runs").checked().body()
 
@@ -275,8 +327,9 @@ class VetroHostClient(
     }
 
     /** Live events of a run. Returns false when the host no longer knows it. */
-    suspend fun followRun(id: String, onEvent: suspend (AgentEvent) -> Unit): Boolean =
+    suspend fun followRun(id: String, after: Long? = null, onEvent: suspend (AgentEvent) -> Unit): Boolean =
         client.prepareGet("$baseUrl/api/v1/agent/runs/$id/events") {
+            if (after != null) parameter("after", after)
             timeout { requestTimeoutMillis = HttpTimeoutConfig.INFINITE_TIMEOUT_MS }
         }.execute { response ->
             if (response.status.value == 404) return@execute false
@@ -473,6 +526,18 @@ class VetroHostClient(
         setBody(mapOf("path" to path))
     }.checked().body()
 
+    internal suspend fun renderCanvas(kind: String, source: String): ByteArray =
+        client.post("$baseUrl/api/v1/canvas/preview") {
+            contentType(ContentType.Application.Json)
+            setBody(mapOf("kind" to kind, "source" to source))
+        }.checked().body()
+
+    internal suspend fun historyDelta(epoch: String, cursor: Long): ai.vetro.HistoryDelta =
+        client.get("$baseUrl/api/v1/history/delta") {
+            parameter("epoch", epoch)
+            parameter("after", cursor)
+        }.checked().body()
+
     suspend fun listChats(): List<ChatSession> = client.get("$baseUrl/api/v1/chats").body()
 
     @Serializable
@@ -510,6 +575,24 @@ class VetroHostClient(
             contentType(ContentType.Application.Json)
             setBody(AppendMsgBody(role, content, modelId))
         }.body()
+
+    @Serializable
+    private data class HistorySelection(val branch: String?, @SerialName("expected_updated_at") val version: Long)
+
+    suspend fun openHistoryBranch(chat: ChatSession, branch: String?): List<ChatMessageRecord> =
+        client.post("$baseUrl/api/v1/chats/${chat.id}/branch/open") {
+            contentType(ContentType.Application.Json)
+            setBody(HistorySelection(branch, chat.updatedAtMs))
+        }.checked().body()
+
+    @Serializable
+    private data class BranchBody(val at: String, val direction: Int, @SerialName("expected_last") val last: String)
+
+    suspend fun switchBranch(chat: String, at: String, direction: Int, last: String): List<ChatMessageRecord> =
+        client.post("$baseUrl/api/v1/chats/$chat/branch") {
+            contentType(ContentType.Application.Json)
+            setBody(BranchBody(at, direction, last))
+        }.checked().body()
 
     @Serializable
     private data class RevisionBody(
@@ -756,8 +839,8 @@ class VetroHostClient(
             setBody(WebFetchBody(url, false))
         }.checked().body()
 
-    suspend fun listMcpPresets(): List<McpPreset> = client.get("$baseUrl/api/v1/mcp/presets").body()
-    suspend fun listMcpServers(): List<McpServerRecord> = client.get("$baseUrl/api/v1/mcp/servers").body()
+    suspend fun listMcpPresets(): List<McpPreset> = client.get("$baseUrl/api/v1/mcp/presets").checked().body()
+    suspend fun listMcpServers(): List<McpServerRecord> = client.get("$baseUrl/api/v1/mcp/servers").checked().body()
 
     suspend fun saveMcpServer(server: McpServerRecord): McpServerRecord =
         client.post("$baseUrl/api/v1/mcp/servers") {
@@ -770,7 +853,9 @@ class VetroHostClient(
     }
 
     suspend fun discoverMcpTools(serverId: String): List<McpDiscoveredTool> =
-        client.post("$baseUrl/api/v1/mcp/servers/$serverId/discover").checked().body()
+        client.post("$baseUrl/api/v1/mcp/servers/$serverId/discover") {
+            timeout { requestTimeoutMillis = 115_000 }
+        }.checked().body()
 
     @Serializable
     private data class McpCallBody(
@@ -936,12 +1021,12 @@ class VetroHostClient(
     }
 
     @Serializable
-    private data class VoiceSpeakBody(val text: String, @SerialName("play_locally") val playLocally: Boolean = true)
+    private data class VoiceSpeakBody(val text: String, val lang: String, @SerialName("play_locally") val playLocally: Boolean = true)
 
-    suspend fun speakText(text: String, playLocally: Boolean = true): SpeakResponse =
+    suspend fun speakText(text: String, playLocally: Boolean = false, lang: String = "ru"): SpeakResponse =
         client.post("$baseUrl/api/v1/voice/speak") {
             contentType(ContentType.Application.Json)
-            setBody(VoiceSpeakBody(text, playLocally))
+            setBody(VoiceSpeakBody(text, lang, playLocally))
         }.checked().body()
 
     @Serializable
@@ -963,4 +1048,162 @@ class VetroHostClient(
         timeout { requestTimeoutMillis = 8_000 }
         setBody(CompletePairingBody(oneTimeToken, appName, deviceName, publicKeyB64))
     }.checked().body()
+
+    // ---- Stage 7: Budgets & Deferred Timers ----
+
+    suspend fun listBudgets(): List<BudgetSummary> =
+        client.get("$baseUrl/api/v1/budgets").checked().body()
+
+    suspend fun getBudget(keyId: String): BudgetSummary =
+        client.get("$baseUrl/api/v1/budgets/$keyId").checked().body()
+
+    suspend fun saveBudget(keyId: String, input: BudgetConfigInput): BudgetSummary =
+        client.put("$baseUrl/api/v1/budgets/$keyId") {
+            contentType(ContentType.Application.Json)
+            setBody(input)
+        }.checked().body()
+
+    @Serializable
+    private data class SetModelPriceBody(
+        @SerialName("model_id") val modelId: String,
+        @SerialName("prompt_per_million_micros") val promptPerMillionMicros: Long,
+        @SerialName("completion_per_million_micros") val completionPerMillionMicros: Long,
+        val currency: String = "USD",
+    )
+
+    suspend fun setModelPrice(
+        keyId: String,
+        modelId: String,
+        promptPerMillionMicros: Long,
+        completionPerMillionMicros: Long,
+        currency: String = "USD",
+    ): ModelPrice = client.put("$baseUrl/api/v1/budgets/$keyId/prices") {
+        contentType(ContentType.Application.Json)
+        setBody(SetModelPriceBody(modelId, promptPerMillionMicros, completionPerMillionMicros, currency))
+    }.checked().body()
+
+    suspend fun listBudgetLedger(keyId: String): List<BudgetLedgerEntry> =
+        client.get("$baseUrl/api/v1/budgets/$keyId/ledger").checked().body()
+
+    suspend fun listTimers(chatId: String? = null, status: String? = null): TimersResponse =
+        client.get("$baseUrl/api/v1/timers") {
+            if (!chatId.isNullOrBlank()) parameter("chat_id", chatId)
+            if (!status.isNullOrBlank()) parameter("status", status)
+        }.checked().body()
+
+    suspend fun createTimer(req: CreateTimerRequest): ScheduledTimer =
+        client.post("$baseUrl/api/v1/timers") {
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }.checked().body()
+
+    suspend fun cancelTimer(timerId: String) {
+        client.delete("$baseUrl/api/v1/timers/$timerId").checked()
+    }
+
+    suspend fun runOverdueTimer(timerId: String) {
+        client.post("$baseUrl/api/v1/timers/$timerId/run").checked()
+    }
+
+    // ---- Stage 8: Protected Mode & Phone HITL Trust ----
+
+    suspend fun trustStatus(): TrustStatus =
+        client.get("$baseUrl/api/v1/trust/status").checked().body()
+
+    suspend fun listTrustDevices(): List<TrustDeviceRecord> =
+        client.get("$baseUrl/api/v1/trust/devices").checked().body()
+
+    suspend fun createTrustEnrollmentCode(): TrustEnrollmentCode =
+        client.post("$baseUrl/api/v1/trust/enrollment-code").checked().body()
+
+    suspend fun requestTrustAttestationChallenge(): TrustAttestationChallenge =
+        client.post("$baseUrl/api/v1/trust/attestation-challenge").checked().body()
+
+    suspend fun registerTrustDevice(req: RegisterTrustDeviceRequest): TrustDeviceRecord =
+        client.post("$baseUrl/api/v1/trust/devices") {
+            contentType(ContentType.Application.Json)
+            setBody(req)
+        }.checked().body()
+
+    suspend fun revokeTrustDevice(
+        deviceId: String,
+        confirmLocalHost: Boolean = false,
+        signedEnvelopeB64: String? = null,
+    ) {
+        client.delete("$baseUrl/api/v1/trust/devices/$deviceId") {
+            if (confirmLocalHost) parameter("confirm_local_host", "true")
+            if (!signedEnvelopeB64.isNullOrBlank()) parameter("signed_envelope_b64", signedEnvelopeB64)
+        }.checked()
+    }
+
+    @Serializable
+    private data class DisableTrustBody(
+        @SerialName("confirm_host_disable") val confirmHostDisable: Boolean = true,
+    )
+
+    suspend fun disableTrustProtectedMode() {
+        client.post("$baseUrl/api/v1/trust/disable") {
+            contentType(ContentType.Application.Json)
+            setBody(DisableTrustBody(true))
+        }.checked()
+    }
+
+    // ---- Stage 9: Workspaces, Byte-Splice, Optimistic Forks & Portable Transfers ----
+
+    suspend fun listWorkspaceBranches(): List<WorkspaceBranchMeta> =
+        client.get("$baseUrl/api/v1/workspaces/branches").checked().body()
+
+    suspend fun discardWorkspaceBranch(branchId: String) {
+        client.delete("$baseUrl/api/v1/workspaces/branches/$branchId").checked()
+    }
+
+    suspend fun projectFileMap(projectId: String): WorkspaceFileMap =
+        client.get("$baseUrl/api/v1/workspaces/projects/$projectId/file-map").checked().body()
+
+    suspend fun listOptimisticForks(taskId: String? = null): List<OptimisticForkRecord> =
+        client.get("$baseUrl/api/v1/workspaces/forks") {
+            if (!taskId.isNullOrBlank()) parameter("task_id", taskId)
+        }.checked().body()
+
+    @Serializable
+    private data class DiscardForkBody(
+        @SerialName("switch_to_option") val switchToOption: String? = null,
+    )
+
+    suspend fun discardOptimisticFork(questionId: String, switchToOption: String? = null): OptimisticForkRecord =
+        client.post("$baseUrl/api/v1/workspaces/forks/$questionId/discard") {
+            contentType(ContentType.Application.Json)
+            setBody(DiscardForkBody(switchToOption))
+        }.checked().body()
+
+    // ---- Stage 10: Auto-KV Cartridges & Context Virtualization ----
+
+    suspend fun projectKvStats(projectId: String): ProjectKvCartridgeStats =
+        client.get("$baseUrl/api/v1/inference/kv-cartridges/$projectId").checked().body()
+
+    suspend fun clearProjectKvCartridges(projectId: String) {
+        client.delete("$baseUrl/api/v1/inference/kv-cartridges/$projectId").checked()
+    }
+
+    // ---- Stage 11: Local Deterministic Mini-Apps ----
+
+    suspend fun listMiniApps(projectId: String? = null): List<PublishedMiniAppSummary> =
+        client.get("$baseUrl/api/v1/apps") {
+            if (!projectId.isNullOrBlank()) parameter("project_id", projectId)
+        }.checked().body()
+
+    @Serializable
+    private data class RunMiniAppBody(
+        @SerialName("input_text") val inputText: String,
+    )
+
+    suspend fun runMiniApp(appId: String, inputText: String): MiniAppRunOutput =
+        client.post("$baseUrl/api/v1/apps/$appId/run") {
+            contentType(ContentType.Application.Json)
+            setBody(RunMiniAppBody(inputText))
+        }.checked().body()
+
+    suspend fun deleteMiniApp(appId: String) {
+        client.delete("$baseUrl/api/v1/apps/$appId").checked()
+    }
 }

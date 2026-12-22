@@ -177,6 +177,8 @@ impl BackendManager {
             "localai"
         };
 
+        // Requests the server decodes at once and the context of each; the scheduler admits as many.
+        let mut slots = (1u32, advice.recommended_context);
         let (child, endpoint_url) = match engine {
             "llama_cpp" => {
                 let bin = match server {
@@ -197,31 +199,73 @@ impl BackendManager {
                     .parent()
                     .unwrap_or(&self.engines)
                     .join("kv_snapshots");
-                let caps = crate::launch::probe_caps(&bin);
-                let plan = crate::launch::plan(Path::new(&model.local_path), advice, caps, companions);
-                let log = kv_dir.with_file_name("logs").join(format!("llama-{port}.log"));
-                for note in &plan.notes {
-                    tracing::info!(model = %model.display_name, "{note}");
+                let mut current_bin = bin;
+                let mut fallbacks = 0u8;
+                loop {
+                    let caps = crate::launch::probe_caps(&current_bin);
+                    let plan = crate::launch::plan(Path::new(&model.local_path), advice, caps, companions);
+                    let log = kv_dir.with_file_name("logs").join(format!("llama-{port}.log"));
+                    slots = (plan.slots, plan.slot_context);
+                    for note in &plan.notes {
+                        tracing::info!(model = %model.display_name, "{note}");
+                    }
+                    let spawn_res = llamacpp::spawn_llama_server(
+                        &current_bin,
+                        &model.local_path,
+                        port,
+                        advice.recommended_gpu_layers,
+                        // llama-server divides the context between its slots.
+                        plan.slots * plan.slot_context,
+                        advice.recommended_threads,
+                        Some(&kv_dir),
+                        &plan.extra_args,
+                        &log,
+                    );
+                    let mut child = match spawn_res {
+                        Ok(child) => child,
+                        Err(e) => {
+                            if fallbacks < 2 && crate::runtime_updates::reject(&current_bin) {
+                                if let Some(prev) = crate::runtime_updates::fallback_for(&current_bin) {
+                                    tracing::warn!(
+                                        failed = %current_bin.display(),
+                                        fallback = %prev.display(),
+                                        "Managed llama-server failed to spawn; rolling back to previous build"
+                                    );
+                                    current_bin = prev;
+                                    fallbacks += 1;
+                                    continue;
+                                }
+                            }
+                            return Err(e);
+                        }
+                    };
+                    guard::tie(&child);
+                    let url = format!("http://127.0.0.1:{port}");
+                    // A model larger than free memory is read from disk, which can take minutes.
+                    match llamacpp::wait_until_ready(&self.client, &url, &mut child, 600).await {
+                        Ok(()) => break (Some(child), url),
+                        Err(e) => {
+                            let exited = child.try_wait().ok().flatten().is_some()
+                                || e.to_string().contains("остановился при запуске");
+                            end(&mut child).await;
+                            let rolled_back = crate::runtime_updates::reject(&current_bin);
+                            if exited && rolled_back && fallbacks < 2 {
+                                if let Some(prev) = crate::runtime_updates::fallback_for(&current_bin) {
+                                    tracing::warn!(
+                                        failed = %current_bin.display(),
+                                        fallback = %prev.display(),
+                                        "Managed llama-server exited during startup; rolling back to previous build"
+                                    );
+                                    current_bin = prev;
+                                    fallbacks += 1;
+                                    continue;
+                                }
+                            }
+                            let reason = llamacpp::failure_reason(&log);
+                            bail!("{e}{}", if reason.is_empty() { String::new() } else { format!(" Причина из журнала: {reason}") });
+                        }
+                    }
                 }
-                let mut child = llamacpp::spawn_llama_server(
-                    &bin,
-                    &model.local_path,
-                    port,
-                    advice.recommended_gpu_layers,
-                    advice.recommended_context,
-                    advice.recommended_threads,
-                    Some(&kv_dir),
-                    &plan.extra_args,
-                    &log,
-                )?;
-                guard::tie(&child);
-                let url = format!("http://127.0.0.1:{port}");
-                // A model larger than free memory is read from disk, which can take minutes.
-                if let Err(e) = llamacpp::wait_until_ready(&self.client, &url, &mut child, 600).await {
-                    let reason = llamacpp::failure_reason(&log);
-                    bail!("{e}{}", if reason.is_empty() { String::new() } else { format!(" Причина из журнала: {reason}") });
-                }
-                (Some(child), url)
             }
             polystrata::ID => {
                 let config = polystrata.as_deref().unwrap_or(Path::new(""));
@@ -253,10 +297,11 @@ impl BackendManager {
             status: "ready".to_string(),
             // PolyStrata splits each layer itself: experts in RAM, the rest on the card.
             gpu_layers: if polystrata.is_some() { -1 } else { advice.recommended_gpu_layers },
-            context_length: polystrata.as_deref().map_or(advice.recommended_context, polystrata::context_of),
+            context_length: polystrata.as_deref().map_or(slots.1, polystrata::context_of),
             started_at_ms: now,
             last_used_ms: now,
         };
+        self.scheduler.set_slots(&model.id, slots.0);
 
         self.active.lock().await.insert(
             model.id.clone(),

@@ -25,7 +25,7 @@ const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpServerRecord {
     pub id: String,
     pub name: String,
@@ -205,7 +205,7 @@ struct McpPoolInner {
     http: http::Sessions,
     binaries: tokio::sync::RwLock<()>,
     sessions: TokioMutex<HashMap<String, Arc<TokioMutex<Option<StdioSession>>>>>,
-    tools_cache: TokioMutex<HashMap<String, (String, Vec<McpDiscoveredTool>)>>,
+    tools_cache: TokioMutex<HashMap<String, Arc<index::Catalog>>>,
     tools_dir: std::sync::RwLock<Option<PathBuf>>,
 }
 
@@ -268,7 +268,12 @@ impl McpPool {
                     "Не указана команда запуска MCP-сервера"
                 );
                 let _lease = self.binary_use().await;
-                let resolved = self.resolve_command(&server.command);
+                let mut resolved = self.resolve_command(&server.command);
+                if server.command == "uvx" && server.args == freefall::preset().args && !resolved.is_file() {
+                    if let Some(tools) = self.tools_dir() {
+                        resolved = freefall::launcher(http, &tools).await?;
+                    }
+                }
                 let fingerprint = server_fingerprint(&resolved, &server.args);
                 let slot = self.slot_for(&server.id).await;
                 let mut guard = slot.lock().await;
@@ -318,42 +323,26 @@ impl McpPool {
             ensure!(params["cursor"] != next && tools.len() < 4096 && result["tools"].as_array().is_some_and(|a| !a.is_empty()), "Ошибка пагинации MCP");
             params = json!({"cursor":next});
         }
-        let fp = format!("{}:{}:{:?}:{:?}", server.transport, server.command, server.args, server.url);
-        self.inner
-            .tools_cache
-            .lock()
-            .await
-            .insert(server.id.clone(), (fp, tools.clone()));
+        let catalog = Arc::new(index::Catalog::new(server, tools.clone()));
+        self.inner.tools_cache.lock().await.insert(server.id.clone(), catalog);
         Ok(tools)
     }
 
-    /// Возвращает кэшированный список инструментов (или запрашивает один раз при пустом кэше).
+    /// Passive lookup. Never connect to a transport or bootstrap a runtime here.
+    pub async fn cached_catalog(&self, server: &McpServerRecord) -> Option<Arc<index::Catalog>> {
+        self.inner.tools_cache.lock().await.get(&server.id)
+            .filter(|c| c.matches(server)).cloned()
+    }
+
     pub async fn cached_or_discover_tools(
         &self,
         http: &Client,
         server: &McpServerRecord,
     ) -> Result<Vec<McpDiscoveredTool>> {
-        let fp = format!("{}:{}:{:?}:{:?}", server.transport, server.command, server.args, server.url);
-        if let Some((cached_fp, tools)) = self.inner.tools_cache.lock().await.get(&server.id) {
-            if cached_fp == &fp {
-                return Ok(tools.clone());
-            }
+        if let Some(index) = self.cached_catalog(server).await {
+            return Ok(index.tools.clone());
         }
         self.discover_tools(http, server).await
-    }
-
-    /// Находит кэшированные метаданные инструмента (для точной классификации опасности и схемы).
-    pub async fn cached_tool_meta(
-        &self,
-        server_id: &str,
-        tool_name: &str,
-    ) -> Option<McpDiscoveredTool> {
-        self.inner
-            .tools_cache
-            .lock()
-            .await
-            .get(server_id)
-            .and_then(|(_, list)| list.iter().find(|t| t.name == tool_name).cloned())
     }
 
     /// Выполняет вызов инструмента MCP с обязательным гейтом подтверждения для опасных операций.
@@ -366,7 +355,7 @@ impl McpPool {
         confirmed_by_user: bool,
     ) -> Result<McpCallResult> {
         ensure!(server.enabled, "MCP-сервер «{}» выключен", server.name);
-        let (dangerous, reason) = if let Some(meta) = self.cached_tool_meta(&server.id, tool_name).await {
+        let (dangerous, reason) = if let Some(meta) = self.cached_catalog(server).await.and_then(|c| c.tool(tool_name).cloned()) {
             (meta.dangerous, meta.danger_reason)
         } else {
             classify_tool_danger(tool_name, "", None)
@@ -494,6 +483,9 @@ fn find_on_path_windows(name: &str) -> Option<PathBuf> {
     None
 }
 
+pub(crate) mod freefall;
+pub(crate) mod index;
+
 pub fn init_mcp_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         r#"
@@ -516,6 +508,7 @@ pub fn init_mcp_schema(conn: &Connection) -> Result<()> {
 
 pub fn curated_presets() -> Vec<McpPreset> {
     let mut presets = vec![
+        freefall::preset(),
         McpPreset {
             id: "preset-cua-driver".into(),
             name: "Cua Driver (Desktop + Browser)".into(),
@@ -729,7 +722,7 @@ pub fn classify_tool_danger(
 
 pub fn sensitive_tool(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    ["clipboard","screenshot","network","snapshot","recording","computer","browser","credential",
+    ["freefall_","clipboard","screenshot","network","snapshot","recording","computer","browser","credential",
      "password","list_windows","list_apps","read_file","console","listen","app_state","cookie"]
         .iter().any(|s| lower.contains(s))
 }

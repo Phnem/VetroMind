@@ -437,25 +437,15 @@ internal fun NativeModulesSettingsSection(
                             }.onFailure { onToast(if (english) "Host unavailable" else "ПК недоступен") }
                         }
                     }) { Text(if (english) "English language pack" else "Русский языковой пакет", fontSize = 12.sp) }
-                    if (local) MotionOutlinedButton(
-                        enabled = !busyVoiceInstall,
-                        onClick = {
-                            busyVoiceInstall = true
-                            scope.launch {
-                                runCatching { client.installVoiceComponent("tts") }
-                                    .onSuccess {
-                                        onToast("Piper TTS установлен в изолированное окружение uv")
-                                    }
-                                    .onFailure { onToast("Ошибка установки TTS: ${it.message}") }
-                                busyVoiceInstall = false
-                            }
-                        },
-                    ) { Text(if (english) "Install Piper TTS" else "Установить Piper TTS", fontSize = 12.sp) }
-                    if (local) MotionTextButton(onClick = {
+                    MotionTextButton(enabled = !busyVoiceInstall, onClick = {
+                        busyVoiceInstall = true
                         scope.launch {
-                            runCatching { client.speakText(if (english) "Vetro Mind is ready." else "Vetro Mind готов к работе.", playLocally = local) }
-                                .onSuccess { onToast("Тест TTS выполнен (${it.engine})") }
-                                .onFailure { onToast("Ошибка TTS: ${it.message}") }
+                            try {
+                                val reply = client.speakText(if (english) "Vetro Mind is ready." else "Vetro Mind готов к работе.", lang = voiceLang)
+                                ai.vetro.playSpeech(java.util.Base64.getDecoder().decode(checkNotNull(reply.audioWavB64)))
+                            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+                            catch (_: Exception) { onToast(if (english) "Speech test failed" else "Не удалось воспроизвести тестовую фразу") }
+                            finally { busyVoiceInstall = false }
                         }
                     }) { Text(if (english) "Test speech" else "Тест озвучивания", color = colors.accentText, fontSize = 12.sp) }
                 }

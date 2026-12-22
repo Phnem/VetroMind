@@ -71,8 +71,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.7-Alpha"
+        versionCode = 10
+        versionName = "0.8-Alpha"
     }
 
     compileOptions {
@@ -132,7 +132,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.7.0"
+                msiPackageVersion = "0.8.0"
             }
             linux {
                 packageName = "vetro-mind"

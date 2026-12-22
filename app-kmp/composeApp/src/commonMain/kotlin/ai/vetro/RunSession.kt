@@ -46,10 +46,20 @@ internal class RunSession(private val client: VetroHostClient, private val scope
             val painter = launch { while (true) { delay(60); publish() } }
             try {
                 var ended = false
+                var cursor: Long? = null
                 var misses = 0
                 while (!ended) {
                     val known = try {
-                        client.followRun(runId) { event ->
+                        client.followRun(runId, cursor) { event ->
+                            val previous = cursor
+                            val seq = event.seq
+                            if (event.t != "snap" && previous != null && seq != null) {
+                                if (seq <= previous) return@followRun
+                                if (seq != previous + 1) {
+                                    cursor = null
+                                    error("Stream gap")
+                                }
+                            }
                             misses = 0
                             when (event.t) {
                                 "snap", "state" -> event.state?.let { state ->
@@ -60,9 +70,10 @@ internal class RunSession(private val client: VetroHostClient, private val scope
                                 "usage" -> event.usage?.let { u -> live = live?.copy(usage = u); usage[chatId] = u }
                                 "text" -> { words.append(event.d); dirty = true }
                                 "think" -> { thoughts.append(event.d); dirty = true }
-                                "clear" -> { words.clear(); thoughts.clear(); dirty = true }
+                                "clear" -> { if (!event.keepText) words.clear(); thoughts.clear(); dirty = true }
                             }
                             if (event.t == "snap") { words.clear().append(event.text); thoughts.clear().append(event.think); dirty = true }
+                            cursor = seq
                         }
                     } catch (e: CancellationException) { throw e } catch (_: Exception) { true }
                     if (!known) ended = true

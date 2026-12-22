@@ -98,7 +98,7 @@ data class AppSettings(
     @SerialName("module_rag_enabled") val moduleRagEnabled: Boolean = true,
     @SerialName("module_web_search_enabled") val moduleWebSearchEnabled: Boolean = false,
     @SerialName("searxng_url") val searxngUrl: String = "",
-    @SerialName("module_mcp_enabled") val moduleMcpEnabled: Boolean = false,
+    @SerialName("module_mcp_enabled") val moduleMcpEnabled: Boolean = true,
     @SerialName("module_kv_cache_enabled") val moduleKvCacheEnabled: Boolean = true,
     @SerialName("module_voice_enabled") val moduleVoiceEnabled: Boolean = false,
     @SerialName("engine_variant") val engineVariant: String = "auto",
@@ -319,7 +319,11 @@ data class ChatSession(
     @SerialName("created_at_ms") val createdAtMs: Long = 0,
     @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
     @SerialName("project_id") val projectId: String? = null,
+    val branches: List<HistoryBranch> = emptyList(),
 )
+
+@Serializable
+data class HistoryBranch(val id: String, val parent: String? = null, val title: String)
 
 @Serializable
 data class ChatProject(
@@ -338,6 +342,8 @@ data class ChatMessageRecord(
     val content: String,
     @SerialName("model_id") val modelId: String? = null,
     @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("branch_index") val branchIndex: Int = 1,
+    @SerialName("branch_count") val branchCount: Int = 1,
 )
 
 // ---- Vetro Pipelines (док. 05, раздел 5) ----
@@ -811,4 +817,282 @@ data class RelayTicket(
     @SerialName("upload_url") val uploadUrl: String,
     val token: String,
     @SerialName("max_bytes") val maxBytes: Long = 100L * 1024 * 1024,
+)
+
+// ---- Stage 7: Budgets & Deferred Timers ----
+
+@Serializable
+data class KeyBudget(
+    @SerialName("key_id") val keyId: String,
+    val currency: String = "USD",
+    val timezone: String = "UTC",
+    @SerialName("daily_limit_micros") val dailyLimitMicros: Long? = null,
+    @SerialName("monthly_limit_micros") val monthlyLimitMicros: Long? = null,
+    val strict: Boolean = true,
+    @SerialName("warn_percent") val warnPercent: Int = 80,
+    @SerialName("revoked_at_ms") val revokedAtMs: Long? = null,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+)
+
+@Serializable
+data class BudgetConfigInput(
+    val currency: String = "USD",
+    val timezone: String = "UTC",
+    @SerialName("daily_limit_micros") val dailyLimitMicros: Long? = null,
+    @SerialName("monthly_limit_micros") val monthlyLimitMicros: Long? = null,
+    val strict: Boolean = true,
+    @SerialName("warn_percent") val warnPercent: Int = 80,
+)
+
+@Serializable
+data class BudgetSummary(
+    val config: KeyBudget,
+    @SerialName("day_key") val dayKey: String,
+    @SerialName("month_key") val monthKey: String,
+    @SerialName("day_spent_micros") val daySpentMicros: Long = 0,
+    @SerialName("day_reserved_micros") val dayReservedMicros: Long = 0,
+    @SerialName("month_spent_micros") val monthSpentMicros: Long = 0,
+    @SerialName("month_reserved_micros") val monthReservedMicros: Long = 0,
+    @SerialName("daily_warning") val dailyWarning: Boolean = false,
+    @SerialName("monthly_warning") val monthlyWarning: Boolean = false,
+)
+
+@Serializable
+data class ModelPrice(
+    @SerialName("key_id") val keyId: String,
+    @SerialName("model_id") val modelId: String,
+    @SerialName("prompt_per_million_micros") val promptPerMillionMicros: Long,
+    @SerialName("completion_per_million_micros") val completionPerMillionMicros: Long,
+    val currency: String = "USD",
+    val source: String = "manual",
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+)
+
+@Serializable
+data class BudgetLedgerEntry(
+    @SerialName("attempt_id") val attemptId: String,
+    @SerialName("key_id") val keyId: String,
+    @SerialName("model_id") val modelId: String,
+    val kind: String,
+    val status: String,
+    @SerialName("reserved_micros") val reservedMicros: Long,
+    @SerialName("actual_micros") val actualMicros: Long,
+    @SerialName("prompt_tokens") val promptTokens: Long = 0,
+    @SerialName("completion_tokens") val completionTokens: Long = 0,
+    @SerialName("day_key") val dayKey: String,
+    @SerialName("month_key") val monthKey: String,
+    @SerialName("created_at_ms") val createdAtMs: Long,
+    @SerialName("settled_at_ms") val settledAtMs: Long? = null,
+)
+
+@Serializable
+data class TimerPermissions(
+    val agent: Boolean = true,
+    @SerialName("allow_network") val allowNetwork: Boolean = false,
+    @SerialName("allow_tools") val allowTools: List<String> = emptyList(),
+    @SerialName("allow_unknown_price") val allowUnknownPrice: Boolean = false,
+)
+
+@Serializable
+data class ScheduledTimer(
+    val id: String,
+    @SerialName("chat_id") val chatId: String,
+    @SerialName("branch_id") val branchId: String? = null,
+    @SerialName("project_id") val projectId: String? = null,
+    @SerialName("model_id") val modelId: String,
+    @SerialName("key_id") val keyId: String? = null,
+    val task: String,
+    val permissions: TimerPermissions = TimerPermissions(),
+    @SerialName("due_at_ms") val dueAtMs: Long,
+    val timezone: String = "UTC",
+    val status: String,
+    @SerialName("request_id") val requestId: String? = null,
+    @SerialName("error_message") val errorMessage: String? = null,
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+    @SerialName("fired_at_ms") val firedAtMs: Long? = null,
+)
+
+@Serializable
+data class TimersResponse(
+    val timers: List<ScheduledTimer> = emptyList(),
+    @SerialName("overdue_count") val overdueCount: Int = 0,
+)
+
+@Serializable
+data class CreateTimerRequest(
+    @SerialName("chat_id") val chatId: String,
+    @SerialName("branch_id") val branchId: String? = null,
+    @SerialName("project_id") val projectId: String? = null,
+    @SerialName("model_id") val modelId: String,
+    val task: String,
+    @SerialName("due_at_ms") val dueAtMs: Long? = null,
+    @SerialName("due_at") val dueAt: String? = null,
+    @SerialName("delay_seconds") val delaySeconds: Long? = null,
+    val timezone: String = "UTC",
+    val permissions: TimerPermissions = TimerPermissions(),
+)
+
+// ---- Stage 8: Protected Mode & Phone HITL Trust ----
+
+@Serializable
+data class TrustStatus(
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("protected_mode") val protectedMode: Boolean = false,
+    @SerialName("recovery_required") val recoveryRequired: Boolean = false,
+    @SerialName("active_devices") val activeDevices: Int = 0,
+    @SerialName("host_x25519_public_b64") val hostX25519PublicB64: String? = null,
+    @SerialName("host_x25519_fingerprint") val hostX25519Fingerprint: String? = null,
+)
+
+@Serializable
+data class TrustDeviceRecord(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("key_id") val keyId: String,
+    @SerialName("host_id") val hostId: String = "",
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("key_fingerprint") val keyFingerprint: String = "",
+    @SerialName("attestation_level") val attestationLevel: String = "",
+    @SerialName("hardware_backed") val hardwareBacked: Boolean = false,
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("rotated_from_key_id") val rotatedFromKeyId: String? = null,
+    @SerialName("revoked_at_ms") val revokedAtMs: Long? = null,
+)
+
+@Serializable
+data class TrustEnrollmentCode(
+    @SerialName("code_id") val codeId: String,
+    val code: String,
+    @SerialName("issued_at_ms") val issuedAtMs: Long = 0,
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0,
+)
+
+@Serializable
+data class TrustAttestationChallenge(
+    @SerialName("challenge_id") val challengeId: String,
+    @SerialName("challenge_b64") val challengeB64: String,
+    @SerialName("issued_at_ms") val issuedAtMs: Long = 0,
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0,
+)
+
+@Serializable
+data class RegisterTrustDeviceRequest(
+    @SerialName("device_id") val deviceId: String,
+    @SerialName("key_id") val keyId: String,
+    @SerialName("device_name") val deviceName: String,
+    @SerialName("p256_public_key_b64") val p256PublicKeyB64: String,
+    @SerialName("attestation_challenge_id") val attestationChallengeId: String,
+    @SerialName("attestation_chain_b64") val attestationChainB64: List<String>,
+    @SerialName("enrollment_code") val enrollmentCode: String? = null,
+    @SerialName("approval_envelope_b64") val approvalEnvelopeB64: String? = null,
+)
+
+// ---- Stage 9: Isolated Branches, Byte-Splice, Optimistic Fork & Portable Transfer ----
+
+@Serializable
+data class WorkspaceBranchMeta(
+    @SerialName("branch_id") val branchId: String,
+    @SerialName("project_id") val projectId: String,
+    @SerialName("base_commit") val baseCommit: String? = null,
+    @SerialName("parent_branch_id") val parentBranchId: String? = null,
+    val status: String,
+    @SerialName("assumption_note") val assumptionNote: String? = null,
+    @SerialName("final_choice") val finalChoice: String? = null,
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+    @SerialName("expires_at_ms") val expiresAtMs: Long = 0,
+)
+
+@Serializable
+data class WorkspaceFileMapEntry(
+    val id: String,
+    val path: String,
+    val revision: String,
+    @SerialName("size_bytes") val sizeBytes: Int = 0,
+    val lines: Int = 0,
+)
+
+@Serializable
+data class WorkspaceFileMap(
+    val entries: List<WorkspaceFileMapEntry> = emptyList(),
+)
+
+@Serializable
+data class OptimisticForkRecord(
+    @SerialName("question_id") val questionId: String,
+    @SerialName("task_id") val taskId: String,
+    @SerialName("project_id") val projectId: String,
+    @SerialName("branch_id") val branchId: String? = null,
+    val status: String,
+    @SerialName("chosen_option") val chosenOption: String? = null,
+    val rationale: String? = null,
+    @SerialName("final_choice") val finalChoice: String? = null,
+    @SerialName("test_report") val testReport: String? = null,
+    @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    @SerialName("updated_at_ms") val updatedAtMs: Long = 0,
+)
+
+@Serializable
+data class StagedTransferImportReport(
+    @SerialName("transfer_id") val transferId: String,
+    @SerialName("staging_dir") val stagingDir: String,
+    @SerialName("base_commit_matches") val baseCommitMatches: Boolean,
+    @SerialName("manifest_base_commit") val manifestBaseCommit: String? = null,
+    @SerialName("target_head_commit") val targetHeadCommit: String? = null,
+    @SerialName("index_changes") val indexChanges: Int = 0,
+    @SerialName("worktree_changes") val worktreeChanges: Int = 0,
+    @SerialName("untracked_files") val untrackedFiles: Int = 0,
+    val conflicts: List<String> = emptyList(),
+)
+
+// ---- Stage 10: Context Virtualization & Auto-KV Cartridges ----
+
+@Serializable
+data class ProjectKvCartridgeStats(
+    @SerialName("project_id") val projectId: String,
+    @SerialName("cartridge_count") val cartridgeCount: Int = 0,
+    @SerialName("used_bytes") val usedBytes: Long = 0,
+    @SerialName("total_hits") val totalHits: Long = 0,
+)
+
+// ---- Stage 11: Repeatable Scenarios & Local Deterministic Mini-Apps (A2UI) ----
+
+@Serializable
+data class RenderedA2UiCard(
+    val title: String,
+    val subtitle: String? = null,
+    val fields: List<List<String>> = emptyList(),
+    @SerialName("table_rows") val tableRows: List<kotlinx.serialization.json.JsonElement> = emptyList(),
+)
+
+@Serializable
+data class MiniAppFallbackProposal(
+    val reason: String,
+    @SerialName("estimated_prompt_tokens") val estimatedPromptTokens: Long = 0,
+    @SerialName("estimated_cost_micros") val estimatedCostMicros: Long = 0,
+    val currency: String = "USD",
+)
+
+@Serializable
+data class MiniAppRunOutput(
+    @SerialName("app_id") val appId: String,
+    val version: Int = 1,
+    val status: String,
+    @SerialName("llm_calls") val llmCalls: Int = 0,
+    @SerialName("duration_ms") val durationMs: Long = 0,
+    val output: kotlinx.serialization.json.JsonElement? = null,
+    val a2ui: RenderedA2UiCard? = null,
+    val fallback: MiniAppFallbackProposal? = null,
+)
+
+@Serializable
+data class PublishedMiniAppSummary(
+    @SerialName("app_id") val appId: String,
+    @SerialName("project_id") val projectId: String,
+    @SerialName("active_version") val activeVersion: Int = 1,
+    @SerialName("slash_command") val slashCommand: String,
+    val name: String,
+    val description: String = "",
+    val enabled: Boolean = true,
+    @SerialName("manifest_sha256") val manifestSha256: String = "",
 )

@@ -132,7 +132,6 @@ internal fun ChatScreen(
     modulesSheet: (@Composable (only: String?, close: () -> Unit, insert: (String) -> Unit) -> Unit)? = null,
     moduleItems: List<Pair<String, String>> = emptyList(),
     localHost: Boolean = false,
-    onSpeakMessage: ((String) -> Unit)? = null,
     backdrop: VetroBackdropState = rememberVetroBackdrop(),
     compactMode: Boolean = false,
     onOpenModels: (() -> Unit)? = null,
@@ -144,7 +143,12 @@ internal fun ChatScreen(
     onAgentMode: (Boolean) -> Unit = {},
     onRetry: () -> Unit = {},
     onEditMessage: (messageId: String, newText: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit = { _, _, _, _, _ -> },
-    onRegenerateMessage: (messageId: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit = { _, _, _, _ -> },
+    onRegenerateMessage: (messageId: String, model: String, temperature: Float, topP: Float, maxTokens: Int) -> Unit = { _, _, _, _, _ -> },
+    onBranch: (String, Int) -> Unit = { _, _ -> },
+    promptQueue: ai.vetro.model.PromptQueue = ai.vetro.model.PromptQueue(),
+    onQueueAction: (String?) -> Unit = {},
+    onHistoryBranch: (ChatSession, String?) -> Unit = { _, _ -> },
+    switchingBranch: Boolean = false,
     onAnswer: (kotlinx.serialization.json.JsonObject) -> Unit = {},
     onCheck: (String, Int, Boolean) -> Unit = { _, _, _ -> },
     onRefreshMessages: () -> Unit = {},
@@ -154,6 +158,7 @@ internal fun ChatScreen(
     apiSources: List<ApiAccount> = emptyList(),
     unsent: String? = null,
     onOpenHistory: () -> Unit = {},
+    onOpenMcp: (() -> Unit)? = null,
     initialAttachments: List<PendingAttachment> = emptyList(),
     initialQuote: PendingQuote? = null,
     projects: List<ai.vetro.model.ChatProject> = emptyList(),
@@ -163,6 +168,7 @@ internal fun ChatScreen(
     drafts: ChatDrafts = remember(client.baseUrl) { ChatDrafts() },
 ) {
     val working = isStreaming || run != null
+    val busyChat = working || promptQueue.items.isNotEmpty()
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
     val density = LocalDensity.current
@@ -199,6 +205,10 @@ internal fun ChatScreen(
     val session = chats.firstOrNull { it.id == selectedChatId }
     var rename by remember(selectedChatId) { mutableStateOf<String?>(null) }
     var showMenu by remember { mutableStateOf(false) }
+    var canvas by remember(selectedChatId) { mutableStateOf(false) }
+    val completedArtifacts = remember(messages) { artifacts(messages) }
+    val liveArtifacts = remember(runText, streamingReply) { streamingArtifacts(runText.ifBlank { streamingReply }) }
+    val artifacts = completedArtifacts + liveArtifacts
     var showContext by remember { mutableStateOf(false) }
     var plus by remember { mutableStateOf(false) }
     var composerHeight by remember { mutableStateOf(66.dp) }
@@ -252,20 +262,46 @@ internal fun ChatScreen(
             }
         }
     }
-    val media = rememberChatMedia(::insert, notify, ::attachFile) {
-        if (!recording && !busyVoice) voiceJob = voiceScope.launch {
+    var conversation by remember(voiceScope) { mutableStateOf(false) }
+    var micRequested by remember(voiceScope) { mutableStateOf(false) }
+    var expectedSpeech by remember(voiceScope) { mutableStateOf<Pair<String?, String>?>(null) }
+    var playback by remember(voiceScope) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val mayConverse by rememberUpdatedState(!busyChat && inputText.isBlank() && pending.isEmpty() &&
+        pendingQuote == null && editingMessage == null && !agentMode && session != null)
+    val sendVoice by rememberUpdatedState(onSendMessage)
+    fun endConversation() {
+        conversation = false
+        expectedSpeech = null
+        micRequested = false
+        playback?.cancel()
+        finishRecording = true
+        voiceJob?.cancel()
+    }
+    val media = rememberChatMedia(::insert, { conversation = false; notify(it) }, ::attachFile) {
+        if (micRequested && !recording && !busyVoice) voiceJob = voiceScope.launch {
+            micRequested = false
             finishRecording = false
             level = 0f
             recording = true
             try {
-                val audio = recordVoice({ level = it }) { finishRecording }
+                val pause = SpeechPause()
+                val audio = recordVoice({
+                    level = it
+                    if (conversation && pause.ended(it, System.nanoTime() / 1_000_000)) finishRecording = true
+                }) { finishRecording }
                 recording = false
                 processing = true
                 busyVoice = true
                 val text = client.transcribe(audio, lang)
-                if (text.isBlank()) notify(if (en) "No speech detected" else "Речь не распознана") else insert(text)
+                if (conversation && mayConverse && text.isNotBlank()) {
+                    expectedSpeech = messages.lastOrNull()?.id to text
+                    sendVoice(text, temperature, topP, maxTokens)
+                } else {
+                    conversation = false
+                    if (text.isBlank()) notify(if (en) "No speech detected" else "Речь не распознана") else insert(text)
+                }
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { notify(if (en) "Dictation failed. Check the microphone and host." else "Ошибка диктовки. Проверьте микрофон и подключение к ПК.") }
+            catch (_: Exception) { conversation = false; notify(if (en) "Dictation failed. Check the microphone and host." else "Ошибка диктовки. Проверьте микрофон и подключение к ПК.") }
             finally { recording = false; busyVoice = false; processing = false }
         }
     }
@@ -273,10 +309,11 @@ internal fun ChatScreen(
     fun requestVoice() {
         if (busyVoice || recording) return
         busyVoice = true
-        voiceScope.launch {
+        voiceJob = voiceScope.launch {
             try {
                 var status = client.voicePack(lang)
                 if (status.needsOffer) {
+                    conversation = false
                     installVoice = status
                     return@launch
                 }
@@ -289,14 +326,65 @@ internal fun ChatScreen(
                     }
                 }
                 if (status.status != "ready") {
+                    conversation = false
                     installVoice = status
                     return@launch
                 }
                 busyVoice = false
+                micRequested = true
                 media.microphone()
             } catch (e: kotlinx.coroutines.CancellationException) { throw e }
-            catch (_: Exception) { notify(if (en) "Could not prepare voice input on the host" else "Не удалось подготовить голосовой ввод на ПК") }
+            catch (_: Exception) { conversation = false; notify(if (en) "Could not prepare voice input on the host" else "Не удалось подготовить голосовой ввод на ПК") }
             finally { if (!processing) busyVoice = false }
+        }
+    }
+    val nextListen by rememberUpdatedState({ requestVoice() })
+    fun speak(text: String, resume: Boolean = false) {
+        if (recording || busyVoice) return
+        playback?.cancel()
+        playback = voiceScope.launch {
+            try {
+                enableDictation()
+                val parts = speechParts(readable(text))
+                if (parts.isEmpty()) {
+                    conversation = false
+                    notify(if (en) "No prose to read" else "Нет текста для озвучивания")
+                    return@launch
+                }
+                if (soundMuted()) {
+                    conversation = false
+                    notify(if (en) "Sound is off. Turn the volume up to hear replies." else "Звук выключен. Прибавьте громкость, чтобы слышать ответы.")
+                    return@launch
+                }
+                // The next fragment is synthesized on the host while this one plays.
+                narrate(parts, { part ->
+                    val reply = client.speakText(part, lang = speechLang(part, lang))
+                    java.util.Base64.getDecoder().decode(checkNotNull(reply.audioWavB64))
+                }, { playSpeech(it) })
+                if (resume && conversation) {
+                    delay(350)
+                    if (conversation && mayConverse) nextListen() else conversation = false
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) {
+                conversation = false
+                notify(if (en) "Playback failed. Check the voice pack and audio output." else "Проверьте голосовой пакет и устройство вывода звука.")
+            } finally {
+                if (playback == coroutineContext[kotlinx.coroutines.Job]) playback = null
+            }
+        }
+    }
+    LaunchedEffect(expectedSpeech, messages.lastOrNull()?.id, busyChat) {
+        val (before, prompt) = expectedSpeech ?: return@LaunchedEffect
+        if (busyChat) return@LaunchedEffect
+        val reply = messages.lastOrNull()
+        if (conversation && reply?.role == "assistant" && reply.id != before &&
+            messages.dropLast(1).lastOrNull()?.let { it.role == "user" && it.content == prompt } == true) {
+            expectedSpeech = null
+            speak(reply.content, resume = true)
+        } else {
+            delay(3000)
+            endConversation()
         }
     }
     installVoice?.let { pack ->
@@ -311,30 +399,37 @@ internal fun ChatScreen(
             })
         }
     }
-    confirmRegenerate?.let { target ->
-        val followingCount = remember(messages, target.id) {
-            val idx = messages.indexOfFirst { it.id == target.id }
-            if (idx >= 0) (messages.size - idx - 1).coerceAtLeast(0) else 0
+    val modelLabels = remember(apiSources, runningModels, installedModels, selectedModelId) {
+        buildMap<String, String> {
+            apiSources.chatModels().forEach { (account, model) ->
+                put(account.route(model.id), account.title + " · " + model.name)
+            }
+            installedModels.forEach { put(it.id, it.displayName) }
+            runningModels.forEach { put(it.modelId, it.modelName) }
+            if (selectedModelId != null && selectedModelId !in this) put(selectedModelId, selectedModelId)
         }
+    }
+    confirmRegenerate?.let { target ->
+        var retryModel by remember(target.id) {
+            mutableStateOf(selectedModelId ?: target.modelId?.takeIf { it in modelLabels } ?: modelLabels.keys.firstOrNull())
+        }
+        val chosen = retryModel?.takeIf { it in modelLabels }
         CollectionSheet(
             title = if (en) "Regenerate response?" else "Перегенерировать ответ?",
             close = { confirmRegenerate = null },
         ) {
-            Text(
-                text = when {
-                    followingCount > 0 && en ->
-                        "A successful reply will replace this answer and the $followingCount messages after it."
-                    followingCount > 0 ->
-                        "Новый ответ заменит этот и все следующие сообщения ($followingCount шт.) только после успешной генерации."
-                    en ->
-                        "The current model response will be replaced with a newly generated answer."
-                    else ->
-                        "Текущий ответ будет заменён после успешной генерации."
-                },
-                color = colors.textSecondary,
-                fontSize = 13.5.sp,
-                lineHeight = 19.sp,
-            )
+            Text(if (en) "The original answer and the rest of the conversation will stay on their own branch."
+                else "Исходный ответ и продолжение диалога останутся в своей ветке.",
+                color = colors.textSecondary, fontSize = 14.sp, lineHeight = 19.sp)
+            Text(strings.selectModel, color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
+            modelLabels.forEach { (id, label) ->
+                MenuAction(MindIcons.Models, label, chosen == id) { retryModel = id }
+            }
+            if (modelLabels.isEmpty()) Text(if (en) "Add a model first." else "Сначала добавьте модель.", color = colors.textMuted)
+            if (chosen?.startsWith("api:") == true) Text(
+                if (en) "This provider receives the conversation up to this prompt. API charges may apply."
+                else "Сервис получит диалог до этого запроса включительно. Возможны расходы по тарифу API.",
+                color = colors.textSecondary, fontSize = 13.sp)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
@@ -344,12 +439,13 @@ internal fun ChatScreen(
                     Text(if (en) "Cancel" else "Отмена")
                 }
                 VetroPrimaryButton(
-                    text = if (en) "Regenerate" else "Перегенерировать",
+                    text = if (en) "Regenerate" else "Повторить",
+                    enabled = chosen != null && !busyChat && !switchingBranch && messages.any { it.id == target.id },
                     onClick = {
                         confirmRegenerate = null
                         editingMessage = null
                         editDraft.discard()
-                        onRegenerateMessage(target.id, temperature, topP, maxTokens)
+                        chosen?.let { onRegenerateMessage(target.id, it, temperature, topP, maxTokens) }
                     },
                 )
             }
@@ -442,16 +538,53 @@ internal fun ChatScreen(
         editingMessage = msg
     }
 
+    var projectMiniApps by remember(projectId, client.baseUrl) {
+        mutableStateOf<List<ai.vetro.model.PublishedMiniAppSummary>>(emptyList())
+    }
+    LaunchedEffect(projectId, client.baseUrl) {
+        val activeProj = session?.projectId ?: projectId
+        projectMiniApps = if (activeProj != null) {
+            runCatching { client.listMiniApps(activeProj) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+    }
+
+    val commands = if (editingMessage != null || pending.isNotEmpty() || pendingQuote != null ||
+        busyVoice || recording || !inputText.startsWith('/')) emptyList()
+    else slashCommands(inputText, en, onOpenMcp != null, !busyChat && !switchingBranch, projectMiniApps)
+    fun command(name: String) {
+        if (projectMiniApps.any { "/${it.slashCommand}" == name }) {
+            inputText = "$name\n"
+            return
+        }
+        inputText = ""
+        when (name) {
+            "/mcp" -> onOpenMcp?.invoke()
+            "/history" -> if (compactMode) onOpenHistory() else showHistorySheet = true
+            "/model" -> showModelPopover = true
+            "/agent" -> onAgentMode(!agentMode)
+            "/context" -> showContext = true
+        }
+    }
+
     fun submitInput() {
         val typed = inputText.trim()
+        if (commands.any { it.first == typed }) { command(typed); return }
+        val isMiniAppSlash = projectMiniApps.any { app ->
+            app.enabled && (typed.startsWith("/${app.slashCommand} ") || typed.startsWith("/${app.slashCommand}\n") || typed.startsWith("/${app.slashCommand}\t"))
+        }
         val ready = pending.filter { it.isReady }
         val quote = pendingQuote
         val editing = editingMessage
         if ((typed.isEmpty() && ready.isEmpty() && quote == null) || busyVoice || recording) return
-        if (run?.pending != null) { notify(if (en) "Answer on the card above" else "Модель ждёт ответа на карточке"); return }
-        if (working) return
+        if (isStreaming || switchingBranch || editing != null && busyChat) return
+        if (promptQueue.paused || run == null && promptQueue.items.isNotEmpty()) {
+            notify(if (en) "Resume or clear the queue first" else "Сначала продолжите или очистите очередь")
+            return
+        }
         if (pending.any { it.isUploading }) { notify(if (en) "Wait for the upload to finish" else "Дождитесь окончания загрузки"); return }
-        if (selectedModelId == null) { showModelPopover = true; return }
+        if (selectedModelId == null && !isMiniAppSlash) { showModelPopover = true; return }
         if (pending.any { !it.isReady }) {
             notify(if (en) "Remove failed attachments before sending" else "Удалите вложения с ошибкой перед отправкой")
             return
@@ -493,13 +626,20 @@ internal fun ChatScreen(
             save = onSaveTool,
         )
     }
-    ChatWorkspaceLayout(compactMode, showHistorySheet, close = { showHistorySheet = false }, history = { inline ->
+    ChatWorkspaceLayout(compactMode, showHistorySheet, canvas && artifacts.isNotEmpty(),
+        closeCanvas = { canvas = false }, panel = { ArtifactCanvas(artifacts, client, en) { canvas = false } },
+        close = { showHistorySheet = false }, history = { inline ->
         ChatHistoryPage(chats, selectedChatId, activeRuns, close = { showHistorySheet = false },
             select = { if (!inline) showHistorySheet = false; onSelectChat(it) },
             create = { if (!inline) showHistorySheet = false; onCreateChat() }, settings = {},
             pin = { onEditChat(it.id, null, !it.pinned) }, delete = onDeleteChat, projects = projects,
             newInProject = { if (!inline) showHistorySheet = false; onNewInProject(it) },
-            desktop = true, activeProject = projectId)
+            selectedBranch = messages.lastOrNull { it.branchIndex > 1 }?.id,
+            selectBranch = { chat, branch ->
+                if (!inline) showHistorySheet = false
+                onHistoryBranch(chat, branch)
+            },
+            openMcp = onOpenMcp, desktop = true, activeProject = projectId)
     }) {
         // 1) Conversation timeline or Vetro Fixik welcome empty state
         val bottomClearance = composerHeight + if (compactMode) 105.dp else 36.dp
@@ -553,7 +693,8 @@ internal fun ChatScreen(
                                 text = msg.content,
                                 en = en,
                                 isEditing = editingMessage?.id == msg.id,
-                                canEdit = !working,
+                                canEdit = !busyChat && !switchingBranch,
+                                branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
                                 onEdit = { beginEditMessage(msg) },
                             )
                         } else {
@@ -563,10 +704,12 @@ internal fun ChatScreen(
                             CompositionLocalProvider(LocalMessage provides place) {
                                 VetroAssistantBubble(
                                     messageId = msg.id,
+                                    branchModel = msg.modelId?.takeIf { msg.branchCount > 1 }?.let { modelLabels[it] ?: it.substringAfterLast(':') },
                                     text = msg.content,
                                     isStreaming = false,
-                                    onSpeak = onSpeakMessage,
-                                    onRegenerate = if (!working) ({ confirmRegenerate = msg }) else null,
+                                    onSpeak = { endConversation(); speak(it) },
+                                    onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({ confirmRegenerate = msg }) else null,
+                                    branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
                                     en = en,
                                     onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
                                     onQuoteSelection = { pendingQuote = it },
@@ -597,6 +740,7 @@ internal fun ChatScreen(
                         val place = remember(run.chatId) { MessageScope(null, run.chatId, last = false) }
                         CompositionLocalProvider(LocalMessage provides place) {
                             AssistantFrame(compactMode) {
+                                ai.vetro.RunAlertButton(run, client.baseUrl, en, notify)
                                 LiveSteps(run, runThink, writing = runText.isNotBlank())
                                 for (gen in run.gens) key(gen.id) { GenMediaCard(gen.shot()) }
                                 if (runText.isNotBlank()) {
@@ -670,6 +814,21 @@ internal fun ChatScreen(
                         modifier = Modifier.vetroFrostedGlass(backdrop, right, GlassSurfaceKind.Dock, colors.isDark),
                         size = 50.dp, iconSize = 23.dp, shape = right)
                     ChatMenu(showMenu, { showMenu = false }) {
+                        if (artifacts.isNotEmpty()) MenuAction(MindIcons.File, "Canvas · " + artifacts.size) {
+                            showMenu = false; showHistorySheet = false; canvas = true
+                        }
+                        if (mayConverse && !recording && !busyVoice && !conversation) {
+                            MenuAction(Icons.Outlined.Mic, if (en) "Conversation · auto-send" else "Разговор · автоотправка") {
+                                showMenu = false
+                                if (soundMuted()) {
+                                    notify(if (en) "Sound is off. Turn the volume up to hear replies." else "Звук выключен. Прибавьте громкость, чтобы слышать ответы.")
+                                } else {
+                                    playback?.cancel()
+                                    conversation = true
+                                    requestVoice()
+                                }
+                            }
+                        }
                         MenuAction(MindIcons.Edit, strings.newChat) { showMenu = false; if (!isStreaming) onCreateChat() }
                         if (session != null) {
                             MenuAction(Icons.Outlined.DriveFileRenameOutline, if (en) "Rename" else "Переименовать") {
@@ -719,6 +878,48 @@ internal fun ChatScreen(
                     modifier = Modifier.then(bubble).padding(horizontal = 13.dp, vertical = 7.dp))
             }
             }
+            if (conversation || playback != null) {
+                VetroSecondaryButton(if (conversation) {
+                    if (en) "End conversation" else "Завершить разговор"
+                } else if (en) "Stop reading" else "Остановить озвучку", ::endConversation)
+            }
+            if (commands.isNotEmpty()) {
+                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    commands.forEach { (name, title) ->
+                        VetroSecondaryButton("$name · $title", { command(name) })
+                    }
+                }
+            }
+            if (promptQueue.items.isNotEmpty()) {
+                Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(21.dp))
+                    .padding(horizontal = 12.dp, vertical = 5.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        val label = when {
+                            promptQueue.paused -> if (en) "Paused" else "На паузе"
+                            run?.pending != null -> if (en) "Waiting for card reply" else "Ждём ответа в карточке"
+                            else -> if (en) "Up next" else "Далее"
+                        }
+                        Text(label + " · " + promptQueue.items.size, Modifier.weight(1f),
+                            color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                        if (promptQueue.paused) Text(if (en) "Resume" else "Продолжить",
+                            Modifier.background(colors.actionFill, CircleShape)
+                                .vetroClickable(CircleShape) { onQueueAction(null) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            color = colors.onActionFill, fontSize = 13.sp)
+                    }
+                    Column(Modifier.heightIn(max = 112.dp).verticalScroll(rememberScrollState())) {
+                        promptQueue.items.forEachIndexed { index, item ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${index + 1}   " + plainMessage(item.text).trim().ifEmpty { if (en) "Attachment or quote" else "Вложение или цитата" },
+                                    Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                    fontSize = 13.sp, color = colors.textMuted)
+                                VetroIconAction(MindIcons.Close, if (en) "Remove from queue" else "Убрать из очереди",
+                                    { onQueueAction(item.id) }, size = 36.dp, iconSize = 15.dp)
+                            }
+                        }
+                    }
+                }
+            }
             editingMessage?.let { editing ->
                 EditMessageComposerBanner(
                     originalPreview = plainMessage(editing.content),
@@ -753,8 +954,7 @@ internal fun ChatScreen(
             }
                 if (recording || processing) {
                     VoiceRecordingPanel({ level }, processing, { finishRecording = true }, {
-                        finishRecording = true
-                        voiceJob?.cancel()
+                        endConversation()
                     })
                 } else Row(Modifier.fillMaxWidth().padding(7.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -785,7 +985,11 @@ internal fun ChatScreen(
                         }
                     }
                     Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
-                        if (inputText.isEmpty()) Text(if (en) "Message" else "Сообщение", color = colors.textMuted,
+                        if (inputText.isEmpty()) Text(when {
+                            run != null -> if (en) "Add to queue" else "В очередь"
+                            en -> "Message or /"
+                            else -> "Сообщение или /"
+                        }, color = colors.textMuted,
                             fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         BasicTextField(inputText, { inputText = it }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
                             textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
@@ -800,7 +1004,12 @@ internal fun ChatScreen(
                         size = 42.dp, iconSize = 22.dp, enabled = !working,
                         tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
                     val stop = working
-                    val send = !stop && (inputText.isNotBlank() || pending.any { it.isReady } || pendingQuote != null)
+                    val hasDraft = inputText.isNotBlank() || pending.any { it.isReady } || pendingQuote != null
+                    val send = !stop && hasDraft
+                    androidx.compose.animation.AnimatedVisibility(visible = run != null && hasDraft && !isStreaming) {
+                        VetroIconAction(MindIcons.Send, if (en) "Add to queue" else "В очередь",
+                            { submitInput() }, size = 42.dp, iconSize = 21.dp, tint = colors.accentText)
+                    }
                     val fill by androidx.compose.animation.animateColorAsState(when {
                         stop -> colors.dangerActionFill
                         send -> colors.actionFill
@@ -811,7 +1020,13 @@ internal fun ChatScreen(
                             when {
                                 working -> onStopGeneration?.invoke()
                                 send -> submitInput()
-                                else -> requestVoice()
+                                else -> {
+                                    // Tapping the microphone over a spoken reply interrupts it; a conversation goes on listening.
+                                    val interrupt = conversation && playback != null
+                                    playback?.cancel()
+                                    if (!interrupt) conversation = false
+                                    requestVoice()
+                                }
                             }
                         }), contentAlignment = Alignment.Center) {
                         androidx.compose.animation.Crossfade(when { busyVoice -> 3; stop -> 0; send -> 1; else -> 2 },
@@ -834,12 +1049,22 @@ internal fun ChatScreen(
 
 @Composable
 private fun ChatWorkspaceLayout(
-    compact: Boolean, show: Boolean, close: () -> Unit,
+    compact: Boolean, show: Boolean, canvas: Boolean, closeCanvas: () -> Unit,
+    panel: @Composable () -> Unit, close: () -> Unit,
     history: @Composable (Boolean) -> Unit, content: @Composable BoxScope.() -> Unit,
 ) {
-    if (compact) return Box(Modifier.fillMaxSize(), content = content)
     BoxWithConstraints(Modifier.fillMaxSize()) {
-        val inline = maxWidth >= 840.dp
+        val inline = !compact && maxWidth >= 840.dp
+        if (!inline && canvas) {
+            val colors = LocalVetroColors.current
+            FullScreenDialog(if (colors.isDark) Color(0xff111216) else Color.White, colors.isDark, closeCanvas) {
+                Box(Modifier.fillMaxSize().safeDrawingPadding()) { panel() }
+            }
+        }
+        if (compact) {
+            Box(Modifier.fillMaxSize(), content = content)
+            return@BoxWithConstraints
+        }
         if (!inline && show) {
             androidx.compose.ui.window.Dialog(onDismissRequest = close) {
                 Box(Modifier.width(360.dp).fillMaxHeight(.86f)) { history(false) }
@@ -852,6 +1077,12 @@ private fun ChatWorkspaceLayout(
                 Box(Modifier.width(328.dp).padding(end = 12.dp)) { history(true) }
             }
             Box(Modifier.weight(1f).fillMaxHeight(), content = content)
+            androidx.compose.animation.AnimatedVisibility(inline && canvas,
+                enter = androidx.compose.animation.expandHorizontally() + androidx.compose.animation.fadeIn(),
+                exit = androidx.compose.animation.shrinkHorizontally() + androidx.compose.animation.fadeOut()) {
+                Box(Modifier.width((this@BoxWithConstraints.maxWidth * .45f).coerceAtMost(750.dp)).fillMaxHeight()
+                    .padding(start = 12.dp, top = 72.dp).clip(RoundedCornerShape(26.dp))) { panel() }
+            }
         }
     }
 }
@@ -976,7 +1207,7 @@ private fun EditMessageComposerBanner(
             ) {
                 Icon(MindIcons.Edit, null, tint = colors.accentText, modifier = Modifier.size(13.dp))
                 Text(
-                    text = if (en) "A new reply replaces all later messages" else "Новый ответ заменит все сообщения ниже",
+                    text = if (en) "Editing creates a new branch" else "Правка создаст новую ветку",
                     color = colors.accentText,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -1007,12 +1238,30 @@ private fun EditMessageComposerBanner(
 }
 
 @Composable
+private fun BranchNavigation(message: ChatMessageRecord, en: Boolean, enabled: Boolean, select: (String, Int) -> Unit) {
+    val count = message.branchCount
+    if (count < 2) return
+    val index = message.branchIndex
+    val c = LocalVetroColors.current
+    Row(Modifier.background(c.card, CircleShape), verticalAlignment = Alignment.CenterVertically) {
+        VetroIconAction(MindIcons.Left, if (en) "Previous branch" else "Предыдущая ветка",
+            { select(message.id, -1) }, enabled = enabled && index > 1, size = 32.dp, iconSize = 14.dp)
+        androidx.compose.animation.AnimatedContent(index, label = "branchCounter") { position ->
+            Text("$position/$count", fontSize = 12.sp, color = c.textSecondary, fontWeight = FontWeight.Medium)
+        }
+        VetroIconAction(MindIcons.Right, if (en) "Next branch" else "Следующая ветка",
+            { select(message.id, 1) }, enabled = enabled && index < count, size = 32.dp, iconSize = 14.dp)
+    }
+}
+
+@Composable
 private fun VetroUserBubble(
     text: String,
     en: Boolean = false,
     isEditing: Boolean = false,
     canEdit: Boolean = true,
     onEdit: (() -> Unit)? = null,
+    branches: @Composable () -> Unit = {},
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
@@ -1071,6 +1320,7 @@ private fun VetroUserBubble(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            branches()
             if (onEdit != null) {
                 VetroIconAction(
                     icon = MindIcons.Edit,
@@ -1103,7 +1353,9 @@ private fun VetroAssistantBubble(
     text: String,
     isStreaming: Boolean,
     onSpeak: ((String) -> Unit)?,
+    branchModel: String? = null,
     onRegenerate: (() -> Unit)? = null,
+    branches: @Composable () -> Unit = {},
     en: Boolean = false,
     onCopiedSelection: () -> Unit = {},
     onQuoteSelection: (PendingQuote) -> Unit = {},
@@ -1149,6 +1401,7 @@ private fun VetroAssistantBubble(
                             copied = true
                         },
                     )
+                    branches()
                     if (onRegenerate != null) {
                         VetroIconAction(
                             icon = Icons.Rounded.Refresh,
@@ -1166,9 +1419,13 @@ private fun VetroAssistantBubble(
                             size = 28.dp,
                             iconSize = 15.dp,
                             tint = colors.textMuted,
-                            onClick = { onSpeak(readable(text)) },
+                            onClick = { onSpeak(text) },
                         )
                     }
+                }
+                branchModel?.let { label ->
+                    Text(label, color = colors.textSecondary, fontSize = 12.sp,
+                        modifier = Modifier.padding(start = 6.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
     }

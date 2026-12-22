@@ -245,6 +245,25 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
         tool("read_file", "Прочитать текстовый файл целиком или по строкам.", json!({ "path": path, "start_line": { "type": "integer" }, "end_line": { "type": "integer" } }), &["path"]),
         tool("write_file", "Создать файл или полностью заменить его содержимое.", json!({ "path": path, "content": { "type": "string", "description": "Полное содержимое файла" } }), &["path", "content"]),
         tool("edit_file", "Заменить фрагмент файла. old_text должен встречаться ровно один раз.", json!({ "path": path, "old_text": { "type": "string" }, "new_text": { "type": "string" } }), &["path", "old_text", "new_text"]),
+        tool("file_map", "Получить карту файлов проекта с короткими ID (f1..fN), ревизиями (r-...) и числом строк для splice_edit.", json!({}), &[]),
+        tool("context_map", "Построить компактную локальную карту крупного файла (код: символы/сигнатуры, лог: группы ошибок, PDF: страницы/таблицы/сканы) с ID и ревизией для точечного чтения через peek.", json!({
+            "path": path
+        }), &["path"]),
+        tool("peek", "Точечно прочитать фрагмент файла по ID и ревизии из context_map (например id='log1@r-...', range={lines:[215,245]} или {symbol:'sym:2'} или {group:'err:1',occurrence:0} или {page:2}).", json!({
+            "id": { "type": "string", "description": "source_id или source_id@revision из context_map" },
+            "range": { "type": "object", "description": "{lines:[a,b]}, {bytes:[a,b]}, {symbol:'sym:1'}, {group:'err:1',occurrence:0}, {page:1}" }
+        }), &["id"]),
+        tool("run_mini_app", "Запустить опубликованное локальное мини-приложение проекта без расхода LLM-токенов.", json!({
+            "app_id": { "type": "string", "description": "Идентификатор мини-приложения из каталога проекта" },
+            "input_text": { "type": "string", "description": "Входной текст для разбора" }
+        }), &["app_id", "input_text"]),
+        tool("splice_edit", "Собрать или отредактировать длинный файл из ссылок на исходные строки/байты без перепечатки: parts=[{\"ref\":\"f1\",\"lines\":[1,88]},{\"text\":\"новая строка\\n\"},{\"ref\":\"f1\",\"lines\":[90,120]}]. Принимает ID и ревизии из file_map (f1) и context_map (code1, code1@r-...). Сохраняет CRLF, BOM и UTF-8.", json!({
+            "target": { "type": "string", "description": "ID файла из file_map/context_map (f1, code1@r-...) или относительный путь" },
+            "revision": { "type": "string", "description": "Ожидаемая ревизия цели (r-...) для защиты от конфликтов" },
+            "source_revisions": { "type": "object", "description": "Необязательные ревизии источников {\"f2\":\"r-...\"}" },
+            "allow_duplicate_ranges": { "type": "boolean", "description": "Разрешить повторную вставку одного диапазона (например при сборке отчёта)" },
+            "parts": { "type": "array", "description": "Массив частей: {\"ref\":\"f1\",\"lines\":[1,10]}, {\"ref\":\"f1\",\"bytes\":[0,128]}, {\"text\":\"...\"} или строка <<REF path:1-10>>" }
+        }), &["target", "parts"]),
         tool("search_files", "Найти строку во всех файлах рабочей папки.", json!({ "query": { "type": "string" } }), &["query"]),
         tool("delete_file", "Удалить файл. Пользователь подтвердит в карточке.", json!({ "path": path, "reason": { "type": "string" } }), &["path"]),
         tool("run_command", "Выполнить команду в рабочей папке. Пользователь подтвердит в карточке. Не запускай серверы и программы, которые не завершаются сами.", json!({ "command": { "type": "string" }, "reason": { "type": "string", "description": "Зачем нужна команда, одной фразой" }, "timeout_seconds": { "type": "integer" } }), &["command", "reason"]),
@@ -260,6 +279,21 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
         tool("load_skill", "Загрузить полные инструкции роли специалиста или скилла SKILL.md по его id.", json!({
             "id": { "type": "string", "description": "Идентификатор роли или скилла из списка в системном промпте" }
         }), &["id"]),
+        tool("timer_set", "Поставить отложенную задачу (таймер) в этом чате. Хост сохранит срок, чат, ветку, задачу и разрешения, и при срабатывании запустит задачу один раз через очередь с проверкой бюджета.", json!({
+            "task": { "type": "string", "description": "Что нужно сделать при срабатывании таймера" },
+            "delay_seconds": { "type": "integer", "description": "Через сколько секунд выполнить (либо укажите due_at)" },
+            "due_at": { "type": "string", "description": "Точное время в RFC 3339, например 2026-12-21T18:00:00+03:00" },
+            "timezone": { "type": "string", "description": "Часовой пояс, например UTC, +03:00, Europe/Moscow" },
+            "agent": { "type": "boolean", "description": "Разрешить инструменты агента при запуске" },
+            "allow_network": { "type": "boolean", "description": "Разрешить сетевые запросы при запуске" }
+        }), &["task"]),
+        tool("timer_list", "Показать запланированные и просроченные таймеры.", json!({
+            "chat_only": { "type": "boolean", "description": "Только таймеры текущего чата (по умолчанию true)" },
+            "status": { "type": "string", "description": "Фильтр статуса: pending, overdue, queued, cancelled, blocked_budget" }
+        }), &[]),
+        tool("timer_cancel", "Отменить запланированный или просроченный таймер по его id.", json!({
+            "timer_id": { "type": "string", "description": "Идентификатор таймера" }
+        }), &["timer_id"]),
     ];
     let settings = st.db.load_settings().unwrap_or_default();
     if external || settings.module_web_search_enabled {
@@ -310,9 +344,11 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
             .iter()
             .any(|s| s.enabled);
         if has_enabled {
+            out.push(tool("load_tool", "Найти инструмент или получить схему по имени server_id/tool_name без выполнения.",
+                json!({"name":{"type":"string"}}), &["name"]));
             out.push(tool(
                 "mcp_list",
-                "Показать компактный индекс инструментов включённых MCP-серверов (без тяжёлых JSON-схем).",
+                "Кэш MCP. Укажи server_id для загрузки каталога конкретного сервера.",
                 json!({ "server_id": { "type": "string", "description": "Необязательно: фильтр по id сервера" } }),
                 &[],
             ));
@@ -331,7 +367,7 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
                 json!({
                     "server_id": { "type": "string" },
                     "tool_name": { "type": "string" },
-                    "arguments": { "type": "object", "description": "Аргументы инструмента по схеме из mcp_inspect" }
+                    "arguments": { "type": "object", "description": "Аргументы по схеме из load_tool" }
                 }),
                 &["server_id", "tool_name"],
             ));
@@ -342,20 +378,20 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
 
 pub fn kind_of(name: &str) -> &'static str {
     match name {
-        "read_file" => "read",
+        "read_file" | "file_map" | "context_map" | "peek" => "read",
         "list_files" => "list",
         "search_files" => "search",
         "write_file" => "write",
-        "edit_file" => "edit",
+        "edit_file" | "splice_edit" => "edit",
         "delete_file" => "delete",
         "run_command" => "command",
         "ask_user" => "ask",
         "forget" => "forget",
         "web_search" | "web_fetch" | "browser" => "web",
         "find_skills" => "web",
-        "install_skill" => "tool",
+        "install_skill" | "run_mini_app" => "tool",
         "load_skill" => "read",
-        "mcp_list" | "mcp_inspect" | "mcp_call" => "tool",
+        "load_tool" | "mcp_list" | "mcp_inspect" | "mcp_call" => "tool",
         _ => "tool",
     }
 }
@@ -392,7 +428,12 @@ pub fn live_title(name: &str, args: &str) -> String {
         "write_file" if args.len() > 200 => format!("Пишу {path} · {}", size_text(args.len())),
         "write_file" => format!("Пишу {path}"),
         "edit_file" => format!("Правлю {path}"),
+        "splice_edit" => format!("Собираю {}", partial_str(args, "target").unwrap_or(path)),
         "read_file" => format!("Читаю {path}"),
+        "file_map" => "Карта файлов проекта".into(),
+        "context_map" => format!("Индекс контекста {path}"),
+        "peek" => format!("Читаю фрагмент {}", partial_str(args, "id").unwrap_or_default()),
+        "run_mini_app" => format!("Мини-приложение {}", partial_str(args, "app_id").unwrap_or_default()),
         "delete_file" => format!("Удаление {path}"),
         "list_files" => "Смотрю файлы".into(),
         "search_files" => format!("Ищу «{}»", partial_str(args, "query").unwrap_or_default()),
@@ -404,9 +445,14 @@ pub fn live_title(name: &str, args: &str) -> String {
         "find_skills" => "Ищу навыки на skills.sh".into(),
         "install_skill" => "Установка навыка".into(),
         "load_skill" => format!("Загружаю скилл {}", partial_str(args, "id").unwrap_or_default()),
+        "timer_set" => "Ставлю таймер".into(),
+        "timer_list" => "Проверяю таймеры".into(),
+        "timer_cancel" => "Отменяю таймер".into(),
         "generate_media" if partial_str(args, "kind").as_deref() == Some("video") => "Создаю видео".into(),
         "generate_media" => "Создаю изображение".into(),
         "browser" => format!("Браузер: {}", partial_str(args, "action").unwrap_or_default()),
+        "load_tool" => format!("Ищу MCP-инструмент {}", partial_str(args,"name").unwrap_or_default()),
+        n if n.starts_with("mcp__") => "Вызов MCP".into(),
         "mcp_list" => "Индекс инструментов MCP".into(),
         "mcp_inspect" => format!("Схема MCP {}", partial_str(args, "tool_name").unwrap_or_default()),
         "mcp_call" => format!("MCP: {}", partial_str(args, "tool_name").unwrap_or_default()),
@@ -458,15 +504,131 @@ pub async fn execute(w: &Worker, step: u32, name: &str, raw_args: &str) -> ToolO
             if crlf { next = next.replace('\n', "\r\n") }
             apply(w, step, full, rel, next, false).await
         }
+        "file_map" => {
+            let scope = trust_project_scope(w);
+            let rels: Vec<String> = w.space.listing().into_iter().map(|f| f.path).collect();
+            match crate::workspaces::splice::FileMap::build(&w.space.root, &rels) {
+                Ok(mut map) => {
+                    map.extend_virtual_entries(w.st.inference.virtualizer.splice_entries_for_scope(&scope));
+                    let lines: Vec<String> = map
+                        .entries
+                        .iter()
+                        .map(|e| format!("{} · {} ({} · {} строк · {} байт)", e.id, e.path, e.revision, e.lines, e.size_bytes))
+                        .collect();
+                    ToolOut::ok(
+                        format!("Карта файлов: {}", map.entries.len()),
+                        if lines.is_empty() { "Текстовых файлов нет".into() } else { lines.join("\n") },
+                    )
+                }
+                Err(e) => ToolOut::fail(e.to_string()),
+            }
+        }
+        "context_map" => {
+            let scope = trust_project_scope(w);
+            match w.st.inference.virtualizer.build_or_get_map(&scope, &w.space.root, &text("path")) {
+                Ok(map) => {
+                    let body = serde_json::to_string_pretty(&map).unwrap_or_default();
+                    ToolOut::ok(
+                        format!("Карта {} ({}@{})", map.path, map.source_id, map.revision),
+                        body,
+                    )
+                }
+                Err(e) => ToolOut::fail(e.to_string()),
+            }
+        }
+        "peek" => {
+            let scope = trust_project_scope(w);
+            let range: crate::inference::context_map::PeekRange = args
+                .get("range")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            match w.st.inference.virtualizer.peek(&scope, &text("id"), &range) {
+                Ok(resp) => ToolOut::ok(
+                    format!("Фрагмент {} ({})", resp.source_id, resp.result_id),
+                    serde_json::to_string_pretty(&resp).unwrap_or(resp.text),
+                ),
+                Err(stale) => ToolOut::fail(
+                    serde_json::to_string_pretty(&stale).unwrap_or(stale.error),
+                ),
+            }
+        }
+        "run_mini_app" => {
+            match crate::apps::runtime::execute_mini_app(&w.st.db, &text("app_id"), &text("input_text")) {
+                Ok(out) => ToolOut::ok(
+                    format!("Мини-приложение {} ({}, LLM={})", out.app_id, out.status, out.llm_calls),
+                    serde_json::to_string_pretty(&out).unwrap_or_default(),
+                ),
+                Err(e) => ToolOut::fail(e.to_string()),
+            }
+        }
+        "splice_edit" => {
+            let req: crate::workspaces::splice::SpliceRequest = match serde_json::from_value(args.clone()) {
+                Ok(r) => r,
+                Err(e) => return ToolOut::fail(format!("Некорректные параметры splice_edit: {e}")),
+            };
+            let scope = trust_project_scope(w);
+            let rels: Vec<String> = w.space.listing().into_iter().map(|f| f.path).collect();
+            let mut map = crate::workspaces::splice::FileMap::build(&w.space.root, &rels).ok();
+            if let Some(ref mut m) = map {
+                m.extend_virtual_entries(w.st.inference.virtualizer.splice_entries_for_scope(&scope));
+            }
+            let plan = match crate::workspaces::splice::plan_splice(&w.space.root, map.as_ref(), &req) {
+                Ok(p) => p,
+                Err(e) => return ToolOut::fail(e.to_string()),
+            };
+            let next = match String::from_utf8(plan.assembled_bytes.clone()) {
+                Ok(s) => s,
+                Err(_) => return ToolOut::fail("Результат splice_edit не является корректным UTF-8"),
+            };
+            apply_with_splice(w, step, plan.target_full.clone(), plan.target_rel.clone(), next, false, Some(&plan)).await
+        }
         "delete_file" => {
             let (full, rel) = match w.space.file(&text("path")) { Ok(p) => p, Err(e) => return ToolOut::fail(e) };
-            if !full.is_file() {
+            let Ok(before_bytes) = std::fs::read(&full) else {
                 return ToolOut::fail(format!("Файла {rel} нет"));
-            }
+            };
+            let snap_hash = trust_sha256(&before_bytes);
+            let scope = trust_project_scope(w);
+            let risk = crate::trust::classify_operation("delete_file", "delete", None, false, false);
+            let mut op = crate::trust::protocol::HitlOperationPayload {
+                policy_version: 1,
+                tool_id: "delete_file".into(),
+                action: "delete".into(),
+                argv: vec![],
+                cwd: w.space.root.to_string_lossy().into_owned(),
+                target_path: rel.clone(),
+                destination: "".into(),
+                params_canonical: format!("path={rel}"),
+                content_sha256: "".into(),
+                file_snapshot_sha256: snap_hash,
+                amount_display: "".into(),
+                secret_names: vec![],
+            };
+            let challenge = match risk {
+                crate::trust::OperationRisk::Critical(ref r) => {
+                    match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, r) {
+                        Ok(c) => c,
+                        Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+                    }
+                }
+                crate::trust::OperationRisk::Safe => None,
+            };
             w.run.update(step, |s| s.title = format!("Удаление {rel} ждёт подтверждения"));
-            let answer = w.run.ask(json!({ "type": "approval", "kind": "delete", "title": format!("Удалить {rel}?"), "detail": text("reason"), "path": rel, "warning": "Файл будет удалён без возможности восстановления." })).await;
+            let mut card = json!({ "type": "approval", "kind": "delete", "title": format!("Удалить {rel}?"), "detail": text("reason"), "path": rel, "warning": "Файл будет удалён без возможности восстановления." });
+            if let Some(ch) = challenge {
+                card["trust_challenge"] = ch;
+            }
+            let answer = w.run.ask(card).await;
             if answer["decision"] != "approve" {
                 return ToolOut::refused(format!("Удаление {rel} отклонено"), &answer);
+            }
+            let _turn = folder_turn(w, step, format!("Удаление {rel} ждёт, пока другой запуск закончит работу в папке")).await;
+            let Ok(now_bytes) = std::fs::read(&full) else {
+                return ToolOut::fail(format!("Файл {rel} уже удалён или недоступен"));
+            };
+            op.file_snapshot_sha256 = trust_sha256(&now_bytes);
+            if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer) {
+                return ToolOut::fail(format!("Удаление {rel} заблокировано: {e}"));
             }
             match std::fs::remove_file(&full) {
                 Ok(()) => ToolOut { path: Some(rel.clone()), ..ToolOut::ok(format!("Удалён {rel}"), "Файл удалён".into()) },
@@ -480,9 +642,28 @@ pub async fn execute(w: &Worker, step: u32, name: &str, raw_args: &str) -> ToolO
         "load_skill" => load_skill_tool(w, &args),
         "generate_media" => generate_media(w, step, &args).await,
         "browser" => browser_tool(w, step, &args).await,
+        "load_tool" => super::selection::load(w, &text("name")).await,
+        n if n.starts_with("mcp__") => {
+            let Some(hit) = w.selection.direct.get(n) else {
+                return ToolOut::fail("Эта схема недоступна. Запроси актуальную через load_tool.");
+            };
+            mcp_call_tool(w, step, &json!({"server_id":hit.server_id(),"tool_name":hit.tool().name,"arguments":args}), Some(hit.signature())).await
+        }
         "mcp_list" => mcp_list_tool(w, &args).await,
         "mcp_inspect" => mcp_inspect_tool(w, &args).await,
-        "mcp_call" => mcp_call_tool(w, step, &args).await,
+        "mcp_call" => mcp_call_tool(w, step, &args, None).await,
+        "timer_set" => match crate::timers::tool_set(&w.st.db, &w.chat.id, w.chat.project_id.clone(), &w.req.model, &args) {
+            Ok(text) => ToolOut::ok("Таймер поставлен".into(), text),
+            Err(e) => ToolOut::fail(e.to_string()),
+        },
+        "timer_list" => match crate::timers::tool_list(&w.st.db, &w.chat.id, &args) {
+            Ok(text) => ToolOut::ok("Список таймеров".into(), text),
+            Err(e) => ToolOut::fail(e.to_string()),
+        },
+        "timer_cancel" => match crate::timers::tool_cancel(&w.st.db, &args) {
+            Ok(text) => ToolOut::ok("Таймер отменён".into(), text),
+            Err(e) => ToolOut::fail(e.to_string()),
+        },
         other => ToolOut::fail(format!("Инструмента {other} нет")),
     }
 }
@@ -514,6 +695,56 @@ async fn generate_media(w: &Worker, step: u32, args: &Value) -> ToolOut {
         seed: args["seed"].as_u64(),
     };
     let video = req.kind == "video";
+    let protected = crate::trust::is_protected_mode_active(&w.st.db);
+    if protected {
+        let scope = trust_project_scope(w);
+        let risk = crate::trust::classify_operation("generate_media", &req.kind, None, false, false);
+        let params_canonical = format!(
+            "kind={};model={};aspect={}",
+            req.kind,
+            req.model.as_deref().unwrap_or("auto"),
+            req.aspect.as_deref().unwrap_or("default")
+        );
+        let op = crate::trust::protocol::HitlOperationPayload {
+            policy_version: 1,
+            tool_id: "generate_media".into(),
+            action: if video { "video" } else { "image" }.into(),
+            argv: vec![],
+            cwd: w.space.root.to_string_lossy().into_owned(),
+            target_path: "".into(),
+            destination: req.model.clone().unwrap_or_else(|| "local".into()),
+            params_canonical,
+            content_sha256: trust_sha256(req.prompt.as_bytes()),
+            file_snapshot_sha256: "".into(),
+            amount_display: "".into(),
+            secret_names: vec![],
+        };
+        let reason = match risk {
+            crate::trust::OperationRisk::Critical(r) => r,
+            crate::trust::OperationRisk::Safe => "Генерация медиа требует подтверждения".into(),
+        };
+        let challenge = match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, &reason) {
+            Ok(c) => c,
+            Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+        };
+        w.run.update(step, |s| s.title = "Генерация медиа ждёт подтверждения".into());
+        let mut card = json!({
+            "type": "approval",
+            "kind": "command",
+            "title": if video { "Запустить генерацию видео?" } else { "Запустить генерацию изображения?" },
+            "detail": super::context::clip(&super::guards::redact(&req.prompt), 280),
+        });
+        if let Some(ch) = challenge {
+            card["trust_challenge"] = ch;
+        }
+        let answer = w.run.ask(card).await;
+        if answer["decision"] != "approve" {
+            return ToolOut::refused("Генерация медиа отклонена".into(), &answer);
+        }
+        if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer) {
+            return ToolOut::fail(format!("Генерация медиа заблокирована: {e}"));
+        }
+    }
     let job = match crate::generation::start(&w.st, req).await {
         Ok(job) => job,
         Err(e) => return ToolOut::fail(format!("{e:#}")),
@@ -559,6 +790,38 @@ async fn generate_media(w: &Worker, step: u32, args: &Value) -> ToolOut {
 
 fn read_file(w: &Worker, args: &Value) -> ToolOut {
     let (full, rel) = match w.space.file(args["path"].as_str().unwrap_or_default()) { Ok(p) => p, Err(e) => return ToolOut::fail(e) };
+    let int = |key: &str| args[key].as_u64().or_else(|| args[key].as_str().and_then(|s| s.parse().ok())).map(|n| n as usize);
+    let explicit_range = int("start_line").is_some() || int("end_line").is_some();
+    let is_pdf = rel.to_ascii_lowercase().ends_with(".pdf");
+
+    // Stage 10 Zero-LLM Context Virtualization: compare size against available context budget on
+    // full-file reads (and PDFs) and automatically build a local DocumentMap instead of dumping megabytes!
+    if !explicit_range {
+        if let Ok(meta) = std::fs::metadata(&full) {
+            let ctx_budget_bytes = ((w.ctx as usize) / 2).clamp(
+                crate::inference::context_map::SMALL_FILE_DIRECT_THRESHOLD_BYTES,
+                32 * 1024,
+            );
+            if meta.is_file() && (is_pdf || (meta.len() as usize) > ctx_budget_bytes) {
+                let scope = trust_project_scope(w);
+                if let Ok(map) = w.st.inference.virtualizer.build_or_get_map(&scope, &w.space.root, &rel) {
+                    let body = serde_json::to_string_pretty(&map).unwrap_or_default();
+                    return ToolOut {
+                        path: Some(rel.clone()),
+                        ..ToolOut::ok(
+                            format!("Карта {} ({}@{})", rel, map.source_id, map.revision),
+                            format!(
+                                "[Крупный источник ({} байт): построена локальная карта контекста {}@{}. \
+                                 Читай нужные фрагменты через peek(id=\"{}@{}\", range=...) или правь через splice_edit.]\n{}",
+                                map.size_bytes, map.source_id, map.revision, map.source_id, map.revision, body
+                            ),
+                        )
+                    };
+                }
+            }
+        }
+    }
+
     let bytes = match std::fs::metadata(&full) {
         Ok(m) if m.len() > MAX_FILE as u64 => return ToolOut::fail(format!("Файл {rel} больше 2 МБ")),
         Ok(m) if m.is_file() => std::fs::read(&full).unwrap_or_default(),
@@ -566,7 +829,6 @@ fn read_file(w: &Worker, args: &Value) -> ToolOut {
     };
     let Ok(body) = String::from_utf8(bytes) else { return ToolOut::fail(format!("{rel} не текстовый файл")) };
     let total = body.lines().count();
-    let int = |key: &str| args[key].as_u64().or_else(|| args[key].as_str().and_then(|s| s.parse().ok())).map(|n| n as usize);
     let (from, to) = (int("start_line").unwrap_or(1).max(1), int("end_line").unwrap_or(total).min(total));
     let partial = from > 1 || to < total;
     let text = if partial { body.lines().skip(from - 1).take((to + 1).saturating_sub(from)).collect::<Vec<_>>().join("\n") } else { body };
@@ -602,43 +864,143 @@ fn in_packages(full: &Path) -> bool {
     named(full) || full.ancestors().find(|p| p.exists()).and_then(|p| p.canonicalize().ok()).is_some_and(|p| named(&p))
 }
 
+fn trust_sha256(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+fn trust_project_scope(w: &Worker) -> String {
+    w.chat.project_id.clone().unwrap_or_else(|| w.chat.id.clone())
+}
+
 async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, whole: bool) -> ToolOut {
+    apply_with_splice(w, step, full, rel, next, whole, None).await
+}
+
+async fn apply_with_splice(
+    w: &Worker,
+    step: u32,
+    full: PathBuf,
+    rel: String,
+    next: String,
+    whole: bool,
+    splice_plan: Option<&crate::workspaces::splice::SplicePlan>,
+) -> ToolOut {
     if in_packages(&full) {
         return ToolOut::fail("В node_modules писать нельзя: пакеты ставит npm. Добавь зависимость в package.json");
     }
     if next.len() > MAX_FILE {
         return ToolOut::fail("Файл больше 2 МБ");
     }
-    let old = std::fs::read(&full).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
-    let diff = unified_diff(old.as_deref().unwrap_or_default(), &next);
+    let old_bytes = std::fs::read(&full).ok();
+    let old = old_bytes.as_ref().map(|b| String::from_utf8_lossy(b).into_owned());
+    let mut diff = unified_diff(old.as_deref().unwrap_or_default(), &next);
+    if let Some(plan) = splice_plan {
+        if !plan.duplicate_range_warnings.is_empty() {
+            diff = format!(
+                "# Заметки структуры splice_edit: {}\n{}",
+                plan.duplicate_range_warnings.join("; "),
+                diff
+            );
+        }
+    }
     if old.as_deref() == Some(next.as_str()) {
         return ToolOut::ok(format!("{rel} без изменений"), "Содержимое уже такое".into());
     }
     let (plus, minus) = diff_stat(&diff);
     let sec_warnings = super::guards::scan_written_code(&rel, &next);
     let sec_note = super::guards::format_security_warnings(&sec_warnings);
+    let splice_note = splice_plan
+        .filter(|p| !p.duplicate_range_warnings.is_empty())
+        .map(|p| format!(" · {}", p.duplicate_range_warnings.join("; ")))
+        .unwrap_or_default();
     let diff = super::guards::redact(&diff);
-    // A file that existed before this run belongs to the user: show the change first.
-    if !sec_warnings.is_empty() || old.is_some() && (w.space.project || w.before.contains_key(&rel)) && !w.space.trusted.lock().unwrap().contains(&rel) {
+
+    let protected = crate::trust::is_protected_mode_active(&w.st.db);
+    let tool_name = if splice_plan.is_some() {
+        "splice_edit"
+    } else if whole {
+        "write_file"
+    } else {
+        "edit_file"
+    };
+    let action_name = if whole { "write" } else { "edit" };
+    let risk = crate::trust::classify_operation(tool_name, action_name, None, false, false);
+    let scope = trust_project_scope(w);
+    let mut op = crate::trust::protocol::HitlOperationPayload {
+        policy_version: 1,
+        tool_id: tool_name.into(),
+        action: action_name.into(),
+        argv: vec![],
+        cwd: w.space.root.to_string_lossy().into_owned(),
+        target_path: rel.clone(),
+        destination: "".into(),
+        params_canonical: format!("path={rel};whole={whole}"),
+        content_sha256: trust_sha256(next.as_bytes()),
+        file_snapshot_sha256: old_bytes.as_deref().map(trust_sha256).unwrap_or_default(),
+        amount_display: "".into(),
+        secret_names: vec![],
+    };
+
+    let needs_card = protected
+        || !sec_warnings.is_empty()
+        || old.is_some()
+            && (w.space.project || w.before.contains_key(&rel))
+            && !w.space.trusted.lock().unwrap().contains(&rel);
+    let mut approval_answer = Value::Null;
+    if needs_card {
+        let challenge = match risk {
+            crate::trust::OperationRisk::Critical(ref r) => {
+                match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, r) {
+                    Ok(c) => c,
+                    Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+                }
+            }
+            crate::trust::OperationRisk::Safe => None,
+        };
         w.run.update(step, |s| s.title = format!("Правка {rel} ждёт подтверждения"));
-        let answer = w.run.ask(json!({
+        let mut card = json!({
             "type": "approval", "kind": "edit", "title": format!("Изменить {rel}?"),
-            "detail": format!("+{plus} −{minus}{sec_note}"), "path": rel, "diff": diff, "always": sec_warnings.is_empty().then_some("Принимать правки этого файла до конца задачи"),
-        })).await;
+            "detail": format!("+{plus} −{minus}{splice_note}{sec_note}"), "path": rel, "diff": diff,
+            "always": (!protected && sec_warnings.is_empty()).then_some("Принимать правки этого файла до конца задачи"),
+        });
+        if let Some(ch) = challenge {
+            card["trust_challenge"] = ch;
+        }
+        let answer = w.run.ask(card).await;
         if answer["decision"] != "approve" {
             return ToolOut { diff: Some(diff), path: Some(rel.clone()), ..ToolOut::refused(format!("Правка {rel} отклонена"), &answer) };
         }
-        if answer["always"] == true {
+        if !protected && answer["always"] == true {
             w.space.trusted.lock().unwrap().insert(rel.clone());
         }
+        approval_answer = answer;
     }
-    let written = full.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&full, &next));
+    let _turn = folder_turn(w, step, format!("Правка {rel} ждёт, пока другой запуск закончит работу в папке")).await;
+    // The card, or another run, may have changed the file while this one waited.
+    let current_bytes = std::fs::read(&full).ok();
+    if current_bytes.as_ref().map(|b| String::from_utf8_lossy(b).into_owned()) != old {
+        return ToolOut::fail(format!("Файл {rel} изменился, пока правка ждала. Прочитай его заново и повтори правку"));
+    }
+    op.file_snapshot_sha256 = current_bytes.as_deref().map(trust_sha256).unwrap_or_default();
+    if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &approval_answer) {
+        return ToolOut::fail(format!("Правка {rel} заблокирована: {e}"));
+    }
+    let written = if let Some(plan) = splice_plan {
+        // Re-verify ALL referenced source file hashes AND target hash atomically under folder lock!
+        crate::workspaces::splice::commit_splice(&w.space.root, plan)
+    } else {
+        full.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|_| std::fs::write(&full, &next))
+            .map_err(anyhow::Error::from)
+    };
     if let Err(e) = written {
         return ToolOut::fail(format!("Не удалось записать {rel}: {e}"));
     }
     let title = if old.is_none() { format!("Создан {rel} · {}", size_text(next.len())) } else { format!("Изменён {rel} · +{plus} −{minus}") };
     let msg = format!(
-        "Файл {rel} {}, {} байт{sec_note}",
+        "Файл {rel} {}, {} байт{splice_note}{sec_note}",
         if whole { "записан" } else { "изменён" },
         next.len()
     );
@@ -647,6 +1009,19 @@ async fn apply(w: &Worker, step: u32, full: PathBuf, rel: String, next: String, 
         diff: old.is_some().then_some(diff),
         ..ToolOut::ok(title, msg)
     }
+}
+
+/// The folder for one change or command. When another chat of the project holds it, the card says so and the
+/// wait is not counted as the tool's own time.
+async fn folder_turn(w: &Worker, step: u32, title: String) -> tokio::sync::OwnedMutexGuard<()> {
+    if let Some(turn) = super::folder::try_hold(&w.space.root) {
+        return turn;
+    }
+    w.run.update(step, |s| s.title = title);
+    let since = std::time::Instant::now();
+    let turn = super::folder::hold(&w.space.root).await;
+    *w.run.waited.lock().unwrap() += since.elapsed();
+    turn
 }
 
 /// Kills the whole process tree when a run is cancelled or a command times out.
@@ -700,15 +1075,49 @@ async fn run_command(w: &Worker, step: u32, args: &Value) -> ToolOut {
         return ToolOut::fail("Пустая команда");
     }
     let short: String = command.lines().next().unwrap_or_default().chars().take(90).collect();
+    let scope = trust_project_scope(w);
+    let risk = crate::trust::classify_operation("run_command", "exec", Some(&command), false, false);
+    let op = crate::trust::protocol::HitlOperationPayload {
+        policy_version: 1,
+        tool_id: "run_command".into(),
+        action: "exec".into(),
+        argv: vec![command.clone()],
+        cwd: w.space.root.to_string_lossy().into_owned(),
+        target_path: "".into(),
+        destination: "".into(),
+        params_canonical: format!("timeout={}", args["timeout_seconds"].as_u64().unwrap_or(120).clamp(5, 900)),
+        content_sha256: trust_sha256(command.as_bytes()),
+        file_snapshot_sha256: "".into(),
+        amount_display: "".into(),
+        secret_names: vec![],
+    };
+    let challenge = match risk {
+        crate::trust::OperationRisk::Critical(ref r) => {
+            match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, r) {
+                Ok(c) => c,
+                Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+            }
+        }
+        crate::trust::OperationRisk::Safe => None,
+    };
     w.run.update(step, |s| s.title = format!("Команда ждёт подтверждения: {short}"));
-    let answer = w.run.ask(json!({
+    let mut card = json!({
         "type": "approval", "kind": "command", "title": "Выполнить команду?", "command": command,
         "detail": args["reason"].as_str().unwrap_or_default(), "cwd": w.space.root.to_string_lossy(),
         "warning": "Команда выполняется с правами вашего пользователя и может выйти за пределы рабочей папки.",
-    })).await;
+    });
+    if let Some(ch) = challenge {
+        card["trust_challenge"] = ch;
+    }
+    let answer = w.run.ask(card).await;
     if answer["decision"] != "approve" {
         return ToolOut::refused(format!("Команда отклонена: {short}"), &answer);
     }
+    if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer) {
+        return ToolOut::fail(format!("Команда заблокирована: {e}"));
+    }
+    // Builds and tests of two chats must not write to the same output folder at once.
+    let _turn = folder_turn(w, step, format!("Команда ждёт, пока другой запуск закончит работу в папке: {short}")).await;
     w.run.update(step, |s| s.title = format!("Выполняю: {short}"));
     let limit = args["timeout_seconds"].as_u64().unwrap_or(120).clamp(5, 900);
     let mut cmd = shell(&command);
@@ -815,7 +1224,22 @@ async fn ask_user(w: &Worker, step: u32, args: &Value) -> ToolOut {
         };
     }
     w.run.update(step, |s| s.title = "Жду ответа в карточке".into());
-    let answer = w.run.ask(json!({ "type": "ask", "title": title, "questions": questions })).await;
+    let question_id = format!("q-{}-{step}", w.run.live.lock().unwrap().state.id);
+    if let Some(ref proj_id) = w.chat.project_id {
+        let now = chrono::Utc::now().timestamp_millis();
+        let run_id = w.run.live.lock().unwrap().state.id.clone();
+        let _ = crate::workspaces::fork::register_waiting_question(&w.st.db, &question_id, &run_id, proj_id, now);
+    }
+    let answer = w.run.ask(json!({ "type": "ask", "question_id": question_id, "title": title, "questions": questions })).await;
+    if w.chat.project_id.is_some() {
+        let now = chrono::Utc::now().timestamp_millis();
+        let choice_summary = if answer["skipped"] == true {
+            "skipped".to_owned()
+        } else {
+            answer["values"].to_string()
+        };
+        let _ = crate::workspaces::fork::claim_early_user_answer(&w.st.db, &question_id, &choice_summary, now);
+    }
     if answer["skipped"] == true {
         w.run.declined.lock().unwrap().extend(questions.iter().map(label));
         return ToolOut {
@@ -876,80 +1300,57 @@ fn load_skill_tool(w: &Worker, args: &Value) -> ToolOut {
 }
 
 async fn mcp_list_tool(w: &Worker, args: &Value) -> ToolOut {
-    let settings = w.st.db.load_settings().unwrap_or_default();
-    if !settings.module_mcp_enabled {
-        return ToolOut::fail("Менеджер MCP выключен в Настройках");
-    }
     let filter = args["server_id"].as_str().map(str::trim).filter(|s| !s.is_empty());
-    let servers: Vec<_> = w
-        .st
-        .db
-        .with_conn(crate::mcp::list_servers)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|s| s.enabled && filter.is_none_or(|f| s.id == f || s.name.eq_ignore_ascii_case(f)))
-        .collect();
-    if servers.is_empty() {
-        return ToolOut::fail("Нет включённых MCP-серверов");
-    }
-    let mut lines = Vec::new();
-    let mut total_tools = 0usize;
+    let servers = match filter {
+        Some(id) => resolve_mcp_server(w, id).map(|srv| vec![srv]),
+        None => super::selection::servers(w),
+    };
+    let servers = match servers {
+        Ok(list) if !list.is_empty() => list,
+        Ok(_) => return ToolOut::fail("Нет включённых MCP-серверов"),
+        Err(e) => return ToolOut::fail(e),
+    };
+    let mut lines = vec![];
+    let mut catalogs = vec![];
+    let mut count = 0;
     for srv in &servers {
-        match w.st.mcp.cached_or_discover_tools(&w.st.http, srv).await {
-            Ok(tools) => {
-                total_tools += tools.len();
-                let names: Vec<String> = tools
-                    .iter()
-                    .map(|t| {
-                        if t.dangerous {
-                            format!("{}[!]", t.name)
-                        } else {
-                            t.name.clone()
-                        }
-                    })
-                    .collect();
-                lines.push(format!(
-                    "- {} (server_id=`{}`): {} шт. — {}",
-                    srv.name,
-                    srv.id,
-                    tools.len(),
-                    names.join(", ")
-                ));
-            }
-            Err(e) => {
-                lines.push(format!("- {} (server_id=`{}`): ошибка подключения ({e})", srv.name, srv.id));
+        if filter.is_some() && w.st.mcp.cached_catalog(srv).await.is_none() {
+            if let Err(e) = w.st.mcp.discover_tools(&w.st.http, srv).await {
+                return ToolOut::fail(format!("Ошибка опроса MCP «{}»: {e}", srv.name));
             }
         }
+        if let Some(index) = w.st.mcp.cached_catalog(srv).await {
+            count += index.tools.len();
+            let names = index.tools.iter().map(|t| format!("{}{}", t.name, if t.dangerous {"[!]"} else {""})).collect::<Vec<_>>();
+            lines.push(format!("{} (id={}): {}",srv.name, srv.id, names.join(", ")));
+            catalogs.push(index);
+        } else {
+            lines.push(format!("{} (id={}) — загрузить через mcp_list(server_id)",srv.name,srv.id));
+        }
     }
-    let body = format!(
-        "Компактный индекс MCP ([!] — требует подтверждения пользователя):\n{}\n\nДля просмотра параметров вызови mcp_inspect(server_id, tool_name).",
-        lines.join("\n")
-    );
-    ToolOut {
-        detail: format!("Серверов: {}, инструментов: {total_tools}", servers.len()),
-        ..ToolOut::ok(format!("Индекс MCP: {total_tools} инстр."), body)
+    let best = w.selection.rank(&catalogs);
+    if !best.is_empty() {
+        lines.insert(0,format!("Кандидаты: {}",best.iter().map(|h|h.full_name()).collect::<Vec<_>>().join(", ")));
     }
+    ToolOut::ok(format!("Индекс MCP: {count} инстр."), format!("[!] — подтверждение. Для схемы вызови load_tool(server_id/tool_name).\n{}",lines.join("\n")))
 }
 
-async fn resolve_mcp_server(w: &Worker, id_or_name: &str) -> Result<crate::mcp::McpServerRecord, String> {
-    let settings = w.st.db.load_settings().unwrap_or_default();
-    if !settings.module_mcp_enabled {
-        return Err("Менеджер MCP выключен в Настройках".into());
-    }
-    let servers = w.st.db.with_conn(crate::mcp::list_servers).unwrap_or_default();
-    servers
-        .into_iter()
-        .find(|s| s.enabled && (s.id == id_or_name || s.name.eq_ignore_ascii_case(id_or_name)))
-        .ok_or_else(|| format!("Включённый MCP-сервер «{id_or_name}» не найден. Проверь через mcp_list"))
+fn resolve_mcp_server(w: &Worker, key: &str) -> Result<crate::mcp::McpServerRecord, String> {
+    let servers = super::selection::servers(w)?;
+    if let Some(srv) = servers.iter().find(|s| s.id == key) { return Ok(srv.clone()) }
+    let mut matching = servers.into_iter().filter(|s| s.name.eq_ignore_ascii_case(key));
+    let srv = matching.next().ok_or_else(|| format!("Включённый MCP-сервер «{key}» не найден. Проверь через mcp_list"))?;
+    if matching.next().is_some() { return Err("Имя сервера неоднозначно. Укажи server_id.".into()) }
+    Ok(srv)
 }
 
-async fn mcp_inspect_tool(w: &Worker, args: &Value) -> ToolOut {
+pub(super) async fn mcp_inspect_tool(w: &Worker, args: &Value) -> ToolOut {
     let srv_key = args["server_id"].as_str().unwrap_or_default().trim();
     let tool_name = args["tool_name"].as_str().unwrap_or_default().trim();
     if srv_key.is_empty() || tool_name.is_empty() {
         return ToolOut::fail("Укажи server_id и tool_name");
     }
-    let srv = match resolve_mcp_server(w, srv_key).await {
+    let srv = match resolve_mcp_server(w, srv_key) {
         Ok(s) => s,
         Err(e) => return ToolOut::fail(e),
     };
@@ -960,67 +1361,120 @@ async fn mcp_inspect_tool(w: &Worker, args: &Value) -> ToolOut {
     let Some(t) = tools.into_iter().find(|t| t.name == tool_name) else {
         return ToolOut::fail(format!("Инструмент «{tool_name}» не найден на сервере «{}»", srv.name));
     };
-    let schema = serde_json::to_string_pretty(&t.input_schema).unwrap_or_default();
+    super::selection::pin(w, &srv.id, tool_name);
+    let schema = serde_json::to_string(&t.input_schema).unwrap_or_default();
     let body = format!(
         "Сервер: {} (id={})\nИнструмент: {}\nОпасный: {}\nОписание: {}\nСхема аргументов:\n{}",
         srv.name,
         srv.id,
         t.name,
         if t.dangerous { "да (покажет карточку подтверждения)" } else { "нет" },
-        t.description,
+        super::context::clip(&t.description, 300),
         super::context::clip(&schema, 4000)
     );
     ToolOut::ok(format!("Схема MCP: {}", t.name), body)
 }
 
-async fn mcp_call_tool(w: &Worker, step: u32, args: &Value) -> ToolOut {
+async fn mcp_call_tool(w: &Worker, step: u32, args: &Value, expected: Option<&str>) -> ToolOut {
     let srv_key = args["server_id"].as_str().unwrap_or_default().trim();
     let tool_name = args["tool_name"].as_str().unwrap_or_default().trim();
     if srv_key.is_empty() || tool_name.is_empty() {
         return ToolOut::fail("Укажи server_id и tool_name");
     }
-    let srv = match resolve_mcp_server(w, srv_key).await {
+    let srv = match resolve_mcp_server(w, srv_key) {
         Ok(s) => s,
         Err(e) => return ToolOut::fail(e),
     };
-    let call_args = if args["arguments"].is_object() {
-        args["arguments"].clone()
-    } else {
-        json!({})
+    let call_args = match args.get("arguments") {
+        Some(obj) if obj.is_object() => obj.clone(),
+        None => json!({}),
+        _ => return ToolOut::fail("Аргументы MCP должны быть JSON-объектом"),
     };
-
-    // Ensure tool metadata is cached for accurate readOnlyHint / destructiveHint detection.
-    let _ = w.st.mcp.cached_or_discover_tools(&w.st.http, &srv).await;
-    let (dangerous, reason) = if let Some(meta) = w.st.mcp.cached_tool_meta(&srv.id, tool_name).await {
-        (meta.dangerous, meta.danger_reason)
-    } else {
-        crate::mcp::classify_tool_danger(tool_name, "", None)
+    if expected.is_none() && w.st.mcp.cached_catalog(&srv).await.is_none() {
+        if let Err(e) = w.st.mcp.discover_tools(&w.st.http,&srv).await {
+            return ToolOut::fail(format!("Не удалось получить каталог MCP: {e}"));
+        }
+    }
+    let Some(hit) = w.st.mcp.cached_catalog(&srv).await.and_then(|c| c.exact(tool_name)) else {
+        return ToolOut::fail("Инструмент недоступен. Проверь актуальный каталог MCP.");
     };
-
-    let trust_key = format!("mcp:{}:{tool_name}", srv.id);
+    if expected.is_some_and(|sig| sig != hit.signature()) {
+        return ToolOut::fail("Схема MCP изменилась. Обнови её через load_tool.");
+    }
+    let protected = crate::trust::is_protected_mode_active(&w.st.db);
+    let low_tool = tool_name.to_ascii_lowercase();
+    if protected && low_tool.contains("freefall") && !low_tool.contains("observe") {
+        return ToolOut::fail(
+            "Freefall Drive заблокирован в защищённом режиме при отсутствии пошагового подтверждения.",
+        );
+    }
+    let meta = hit.tool();
+    let (dangerous, reason) = (meta.dangerous, meta.danger_reason.clone());
+    let trust_key = format!("mcp:{}", hit.signature());
     let sensitive = crate::mcp::sensitive_tool(tool_name);
-    let mut confirmed = !sensitive && (!dangerous || !srv.require_confirm_dangerous || w.space.trusted.lock().unwrap().contains(&trust_key));
+    let risk = crate::trust::classify_operation(tool_name, "mcp_call", None, false, sensitive);
+    let scope = trust_project_scope(w);
+    let args_canonical = serde_json::to_string(&call_args).unwrap_or_default();
+    let op = crate::trust::protocol::HitlOperationPayload {
+        policy_version: 1,
+        tool_id: format!("mcp:{}:{}", srv.id, tool_name),
+        action: "mcp_call".into(),
+        argv: vec![],
+        cwd: w.space.root.to_string_lossy().into_owned(),
+        target_path: "".into(),
+        destination: srv.name.clone(),
+        params_canonical: args_canonical.clone(),
+        content_sha256: trust_sha256(args_canonical.as_bytes()),
+        file_snapshot_sha256: "".into(),
+        amount_display: "".into(),
+        secret_names: vec![],
+    };
+    let mut confirmed = !protected
+        && !sensitive
+        && (!dangerous || !srv.require_confirm_dangerous || w.space.trusted.lock().unwrap().contains(&trust_key));
     if !confirmed {
-        let preview = super::context::clip(&super::guards::redact(&serde_json::to_string(&call_args).unwrap_or_default()), 300);
+        let preview = super::context::clip(&super::guards::redact(&args_canonical), 300);
+        let challenge = match risk {
+            crate::trust::OperationRisk::Critical(ref r) => {
+                match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, r) {
+                    Ok(c) => c,
+                    Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+                }
+            }
+            crate::trust::OperationRisk::Safe => None,
+        };
         w.run.update(step, |s| s.title = format!("MCP {tool_name} ждёт подтверждения"));
-        let answer = w.run.ask(json!({
+        let mut card = json!({
             "type": "approval",
             "kind": "command",
             "title": format!("Вызвать MCP «{tool_name}» ({})?", srv.name),
             "command": format!("{}.{tool_name}({preview})", srv.name),
             "detail": reason.unwrap_or_else(|| "Инструмент может изменять состояние системы или приложений.".into()),
-            "always": (!sensitive).then(||format!("Разрешить «{tool_name}» до конца задачи")),
+            "always": (!protected && !sensitive).then(||format!("Разрешить «{tool_name}» до конца задачи")),
             "warning": if w.req.model.starts_with("api:") { "Результат будет отправлен внешнему API. Проверьте параметры и доступ к данным." } else { "Инструмент получит доступ к приложениям на хосте." },
-        })).await;
+        });
+        if let Some(ch) = challenge {
+            card["trust_challenge"] = ch;
+        }
+        let answer = w.run.ask(card).await;
         if answer["decision"] != "approve" {
             return ToolOut::refused(format!("MCP {tool_name} отклонён"), &answer);
         }
-        if answer["always"] == true {
+        if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer) {
+            return ToolOut::fail(format!("MCP {tool_name} заблокирован: {e}"));
+        }
+        if !protected && !sensitive && answer["always"] == true {
             w.space.trusted.lock().unwrap().insert(trust_key);
         }
         confirmed = true;
     }
 
+    // A server can be disabled, replaced, or re-discovered while an approval card is open.
+    if !super::selection::servers(w).is_ok_and(|rows| rows.contains(&srv))
+        || !w.st.mcp.cached_catalog(&srv).await.and_then(|c| c.exact(tool_name))
+            .is_some_and(|current| current.signature() == hit.signature()) {
+        return ToolOut::fail("Сервер MCP или его права изменились. Запроси схему заново.");
+    }
     w.run.update(step, |s| s.title = format!("MCP: {}.{}", srv.name, tool_name));
     match w.st.mcp.call_tool(&w.st.http, &srv, tool_name, call_args, confirmed).await {
         Ok(res) => {
@@ -1157,25 +1611,73 @@ async fn browser_tool(w: &Worker, step: u32, args: &Value) -> ToolOut {
         other => return ToolOut::fail(format!("Неизвестное действие browser: {other}")),
     }
 
-    if is_mutating && !w.space.trusted.lock().unwrap().contains("browser:interact") {
-        w.run.update(step, |s| s.title = format!("Браузер ({action}) ждёт подтверждения"));
+    let protected = crate::trust::is_protected_mode_active(&w.st.db);
+    let risk = crate::trust::classify_operation("browser", action, None, false, false);
+    let needs_protected_sign = protected && matches!(risk, crate::trust::OperationRisk::Critical(_));
+    let needs_confirm = needs_protected_sign
+        || (is_mutating && !w.space.trusted.lock().unwrap().contains("browser:interact"));
+    if needs_confirm {
+        let scope = trust_project_scope(w);
         let desc = format!(
-            "{action} {} {}",
+            "{action} {} {} {}",
+            args["url"].as_str().unwrap_or_default(),
             args["target"].as_str().unwrap_or_default(),
             args["text"].as_str().unwrap_or_default()
         );
-        let answer = w.run.ask(json!({
+        let params_canonical = serde_json::to_string(args).unwrap_or_default();
+        let op = crate::trust::protocol::HitlOperationPayload {
+            policy_version: 1,
+            tool_id: "browser".into(),
+            action: action.to_owned(),
+            argv: cli_args.clone(),
+            cwd: w.space.root.to_string_lossy().into_owned(),
+            target_path: screenshot_rel.clone().unwrap_or_default(),
+            destination: args["url"]
+                .as_str()
+                .or_else(|| args["target"].as_str())
+                .unwrap_or_default()
+                .to_owned(),
+            params_canonical: params_canonical.clone(),
+            content_sha256: trust_sha256(params_canonical.as_bytes()),
+            file_snapshot_sha256: "".into(),
+            amount_display: "".into(),
+            secret_names: vec![],
+        };
+        let challenge = if needs_protected_sign {
+            let reason = match risk {
+                crate::trust::OperationRisk::Critical(r) => r,
+                crate::trust::OperationRisk::Safe => "Действие в браузере требует подтверждения".into(),
+            };
+            match crate::trust::prepare_protected_challenge(&w.st, &scope, &op, &reason) {
+                Ok(c) => c,
+                Err(e) => return ToolOut::fail(format!("Не удалось создать запрос подтверждения: {e}")),
+            }
+        } else {
+            None
+        };
+        w.run.update(step, |s| s.title = format!("Браузер ({action}) ждёт подтверждения"));
+        let mut card = json!({
             "type": "approval",
             "kind": "command",
             "title": format!("Выполнить действие в браузере ({action})?"),
             "command": format!("browser {}", desc.trim()),
-            "detail": "Интерактивное действие на открытой веб-странице (клик, ввод текста или нажатие клавиши).",
-            "always": "Разрешить действия в браузере до конца задачи",
-        })).await;
+            "detail": "Действие в браузере (переход, клик, ввод текста или снимок экрана).",
+        });
+        if !protected {
+            card["always"] = json!("Разрешить действия в браузере до конца задачи");
+        }
+        if let Some(ch) = challenge {
+            card["trust_challenge"] = ch;
+        }
+        let answer = w.run.ask(card).await;
         if answer["decision"] != "approve" {
             return ToolOut::refused(format!("Действие браузера ({action}) отклонено"), &answer);
         }
-        if answer["always"] == true {
+        if needs_protected_sign {
+            if let Err(e) = crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer) {
+                return ToolOut::fail(format!("Действие браузера ({action}) заблокировано: {e}"));
+            }
+        } else if answer["always"] == true {
             w.space.trusted.lock().unwrap().insert("browser:interact".into());
         }
     }
@@ -1360,5 +1862,165 @@ mod tests {
         let out = shell(cmd).output().await.unwrap();
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Привет");
         assert_eq!(out.status.code(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn protected_mode_enforces_phone_signed_permits_on_apply_delete_and_command() {
+        use base64::Engine;
+        let (_tmp, st) = crate::remote::tests::test_state();
+        let now = chrono::Utc::now().timestamp_millis();
+        let (kp, _, _, _) = crate::trust::tests::enroll_test_device(
+            &st.db,
+            st.pairing.host_id(),
+            "phone-guard",
+            "k-guard",
+            2,
+            None,
+            now,
+        )
+        .unwrap();
+
+        let chat = crate::db::ChatSession {
+            id: "chat-guard".into(),
+            title: "Protected".into(),
+            model_id: None,
+            project_id: None,
+            pinned: false,
+            created_at_ms: now,
+            updated_at_ms: now,
+        };
+        st.db.upsert_chat(&chat).unwrap();
+        let req = super::super::StartRun {
+            request_id: None,
+            after_run: None,
+            project_id: None,
+            chat_id: Some(chat.id.clone()),
+            text: "test".into(),
+            model: "local".into(),
+            agent: true,
+            forget: None,
+            retry: false,
+            revision_target: None,
+            expected_last: None,
+            temperature: None,
+            top_p: None,
+            max_tokens: None,
+            reasoning_effort: None,
+        };
+        let space = Workspace::open(&st.paths.data_dir, &chat.id);
+        std::fs::create_dir_all(&space.root).unwrap();
+        let run = super::super::Run::new(super::super::RunState {
+            id: "run-guard".into(),
+            chat_id: chat.id.clone(),
+            ..Default::default()
+        });
+        let worker = super::super::Worker::with_space(st.clone(), run.clone(), req, chat, space);
+
+        // Helper to answer the next pending approval card either with plain unsigned approve or signed CBOR.
+        let answer_card = |run: Arc<super::super::Run>, sign: Option<&ring::signature::EcdsaKeyPair>, mutate_file: Option<(PathBuf, &'static str)>| {
+            let signed_kp = sign;
+            let _ = signed_kp;
+            async move {
+                loop {
+                    let pending = run.live.lock().unwrap().state.pending.clone();
+                    if let Some(card) = pending {
+                        if let Some((path, new_data)) = mutate_file {
+                            std::fs::write(path, new_data).unwrap();
+                        }
+                        return card;
+                    }
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            }
+        };
+
+        let send_reply = |run: &super::super::Run, payload: Value| {
+            let (_, tx) = run.waiting.lock().unwrap().take().expect("waiting card");
+            let _ = tx.send(payload);
+        };
+
+        // 1) write_file (apply): plain {"decision":"approve"} WITHOUT phone signature MUST fail and NOT write!
+        let run_clone = run.clone();
+        let responder = tokio::spawn(async move {
+            let card = answer_card(run_clone.clone(), None, None).await;
+            assert!(card.get("trust_challenge").is_some(), "card must carry trust_challenge");
+            assert!(card["always"].is_null(), "always bypass must be disabled in protected mode");
+            send_reply(&run_clone, json!({ "decision": "approve" }));
+        });
+        let out = execute(&worker, 1, "write_file", r#"{"path":"secret.txt","content":"hello"}"#).await;
+        responder.await.unwrap();
+        assert_eq!(out.status, "fail", "unsigned approve must fail: {out:?}");
+        assert!(!worker.space.root.join("secret.txt").exists(), "file must NOT be written without signature");
+
+        // 2) write_file (apply): WITH valid P-256 phone signature SUCCEEDS!
+        let run_clone = run.clone();
+        let kp_ref = Arc::new(kp);
+        let kp_for_write = kp_ref.clone();
+        let responder = tokio::spawn(async move {
+            let card = answer_card(run_clone.clone(), None, None).await;
+            let ch_val = &card["trust_challenge"];
+            let ch = crate::trust::TrustChallenge {
+                request_id: ch_val["request_id"].as_str().unwrap().into(),
+                nonce_b64: ch_val["nonce_b64"].as_str().unwrap().into(),
+                host_id: ch_val["host_id"].as_str().unwrap().into(),
+                project_id: ch_val["project_id"].as_str().unwrap().into(),
+                op_type: ch_val["op_type"].as_str().unwrap().into(),
+                payload_hash_hex: ch_val["payload_hash_hex"].as_str().unwrap().into(),
+                frozen_payload_json: "{}".into(),
+                status: "pending".into(),
+                issued_at_ms: ch_val["issued_at_ms"].as_i64().unwrap(),
+                expires_at_ms: ch_val["expires_at_ms"].as_i64().unwrap(),
+            };
+            let env = crate::trust::tests::sign_challenge(&kp_for_write, &ch, "phone-guard", "k-guard");
+            send_reply(&run_clone, json!({
+                "decision": "approve",
+                "signed_envelope_b64": base64::engine::general_purpose::STANDARD.encode(env)
+            }));
+        });
+        let out = execute(&worker, 2, "write_file", r#"{"path":"secret.txt","content":"hello"}"#).await;
+        responder.await.unwrap();
+        assert_eq!(out.status, "ok", "signed approve must succeed: {out:?}");
+        assert_eq!(std::fs::read_to_string(worker.space.root.join("secret.txt")).unwrap(), "hello");
+
+        // 3) delete_file: if file changes on disk BEFORE approval arrives, EVEN a valid signature for the old hash MUST FAIL!
+        let run_clone = run.clone();
+        let kp_for_swap = kp_ref.clone();
+        let target_path = worker.space.root.join("secret.txt");
+        let responder = tokio::spawn(async move {
+            let card = answer_card(run_clone.clone(), None, Some((target_path, "CHANGED ON DISK"))).await;
+            let ch_val = &card["trust_challenge"];
+            let ch = crate::trust::TrustChallenge {
+                request_id: ch_val["request_id"].as_str().unwrap().into(),
+                nonce_b64: ch_val["nonce_b64"].as_str().unwrap().into(),
+                host_id: ch_val["host_id"].as_str().unwrap().into(),
+                project_id: ch_val["project_id"].as_str().unwrap().into(),
+                op_type: ch_val["op_type"].as_str().unwrap().into(),
+                payload_hash_hex: ch_val["payload_hash_hex"].as_str().unwrap().into(),
+                frozen_payload_json: "{}".into(),
+                status: "pending".into(),
+                issued_at_ms: ch_val["issued_at_ms"].as_i64().unwrap(),
+                expires_at_ms: ch_val["expires_at_ms"].as_i64().unwrap(),
+            };
+            let env = crate::trust::tests::sign_challenge(&kp_for_swap, &ch, "phone-guard", "k-guard");
+            send_reply(&run_clone, json!({
+                "decision": "approve",
+                "signed_envelope_b64": base64::engine::general_purpose::STANDARD.encode(env)
+            }));
+        });
+        let out = execute(&worker, 3, "delete_file", r#"{"path":"secret.txt","reason":"cleanup"}"#).await;
+        responder.await.unwrap();
+        assert_eq!(out.status, "fail", "file swap must invalidate delete permit: {out:?}");
+        assert!(worker.space.root.join("secret.txt").is_file(), "swapped file must NOT be deleted");
+
+        // 4) run_command: plain unsigned approve MUST fail and NEVER execute!
+        let run_clone = run.clone();
+        let responder = tokio::spawn(async move {
+            let card = answer_card(run_clone.clone(), None, None).await;
+            let _ = card;
+            send_reply(&run_clone, json!({ "decision": "approve" }));
+        });
+        let out = execute(&worker, 4, "run_command", r#"{"command":"echo pwned","reason":"test"}"#).await;
+        responder.await.unwrap();
+        assert_eq!(out.status, "fail", "unsigned run_command must fail in protected mode: {out:?}");
     }
 }

@@ -24,13 +24,21 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = false
         }
         AndroidPlatformHolder.appContext = WeakReference(applicationContext)
+        AndroidPlatformHolder.currentActivity = WeakReference(this)
+        receiveRunAlert(intent)
         setContent {
             VetroApp()
         }
     }
 
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        receiveRunAlert(intent)
+    }
+
     override fun onResume() {
         super.onResume()
+        AndroidPlatformHolder.currentActivity = WeakReference(this)
         AppUpdateManager.onAppResumed()
     }
 }

@@ -155,15 +155,52 @@ async fn run(w: &Worker, tool: &str, args: &Value) -> Result<ToolOut> {
         crate::skills::load_skill(name, Some(&w.space.root), Some(&w.st.paths.data_dir)).is_none(),
         "Уже установлен навык с таким именем"
     );
-    let answer=w.run.ask(json!({"type":"approval","kind":"edit","title":format!("Установить навык «{name}»?"),
-        "detail":format!("GitHub · {id}. Только инструкции SKILL.md в этом проекте."),"diff":super::guards::redact(&doc),
-        "warning":"Сторонние инструкции могут влиять на ответы агента. Проверьте источник и содержимое."})).await;
+    let target_rel = format!(".agents/skills/{name}/SKILL.md");
+    let doc_sha256 = {
+        use sha2::{Digest, Sha256};
+        hex::encode(Sha256::digest(doc.as_bytes()))
+    };
+    let scope = w.chat.project_id.clone().unwrap_or_else(|| w.chat.id.clone());
+    let risk = crate::trust::classify_operation("install_skill", "install", None, false, false);
+    let op = crate::trust::protocol::HitlOperationPayload {
+        policy_version: 1,
+        tool_id: "install_skill".into(),
+        action: "install".into(),
+        argv: vec![],
+        cwd: w.space.root.to_string_lossy().into_owned(),
+        target_path: target_rel.clone(),
+        destination: id.to_owned(),
+        params_canonical: format!("id={id};name={name}"),
+        content_sha256: doc_sha256,
+        file_snapshot_sha256: "".into(),
+        amount_display: "".into(),
+        secret_names: vec![],
+    };
+    let challenge = match risk {
+        crate::trust::OperationRisk::Critical(ref r) => {
+            crate::trust::prepare_protected_challenge(&w.st, &scope, &op, r)?
+        }
+        crate::trust::OperationRisk::Safe => None,
+    };
+    let mut card = json!({
+        "type": "approval",
+        "kind": "edit",
+        "title": format!("Установить навык «{name}»?"),
+        "detail": format!("GitHub · {id}. Только инструкции SKILL.md в этом проекте."),
+        "diff": super::guards::redact(&doc),
+        "warning": "Сторонние инструкции могут влиять на ответы агента. Проверьте источник и содержимое."
+    });
+    if let Some(ch) = challenge {
+        card["trust_challenge"] = ch;
+    }
+    let answer = w.run.ask(card).await;
     if answer["decision"] != "approve" {
         return Ok(ToolOut::refused("Установка отклонена".into(), &answer));
     }
+    crate::trust::enforce_protected_answer(&w.st, &scope, &op, &answer)?;
     let (path, _) = w
         .space
-        .resolve(&format!(".agents/skills/{name}/SKILL.md"))
+        .resolve(&target_rel)
         .map_err(anyhow::Error::msg)?;
     let parent = path.parent().unwrap();
     std::fs::create_dir_all(parent)?;

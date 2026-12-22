@@ -268,6 +268,7 @@ pub(super) fn state(cloud: Cloud) -> (tempfile::TempDir, AppState) {
         gateway: Default::default(),
         voice: Default::default(),
         engine_install: Default::default(),
+        inference: Default::default(),
     };
     (dir, st)
 }

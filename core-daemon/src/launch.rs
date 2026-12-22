@@ -36,6 +36,9 @@ pub struct LaunchPlan {
     pub expert_used_count: Option<u32>,
     pub params_b: Option<f32>,
     pub active_params_b: Option<f32>,
+    /// Requests the server decodes at once, and the context of each. `-c` must be their product.
+    pub slots: u32,
+    pub slot_context: u32,
     pub sidecars: Vec<Sidecar>,
     pub extra_args: Vec<String>,
     /// Human-readable decisions, including what was found but left unused and why.
@@ -158,6 +161,49 @@ pub fn apply_traits(spec: &mut ModelSpec, path: &Path) -> (ModelTraits, Option<f
     (traits, params, active)
 }
 
+/// Smallest context a slot may get when two of them share the card. Agent runs carry a system prompt, tool
+/// schemas and file reads, which 4k cannot hold.
+const MIN_SLOT_CONTEXT: u32 = 8192;
+/// A second slot pays off when one answer takes long enough for another request to wait behind it.
+const TWO_SLOTS_FROM_PARAMS_B: f32 = 7.0;
+/// Same rule by file size when the name does not say how many parameters the model has.
+const TWO_SLOTS_FROM_WEIGHTS_MB: u64 = 4000;
+
+/// How many requests llama-server decodes at once and how much context each of them gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Slots {
+    pub count: u32,
+    /// Context of one slot. The server is started with `count` times this, since it splits `-c` between slots.
+    pub context: u32,
+}
+
+/// Two slots for dense models of about 7B and more that fit the card twice: measured on an RTX 3060 Ti, the
+/// second slot cut the wait of a short request from 3.3 s to 1.3 s and the time of three tool-heavy tasks by
+/// 14%, while a third added nothing and a 2B model gained nothing at all. Everything not measured keeps one
+/// slot: mixture-of-experts, speculative decoding, partial GPU offload and CPU.
+/// `extra_mb` is video memory taken by files the advisor did not count, such as the vision projector.
+pub fn slots(params_b: Option<f32>, is_moe: bool, speculative: bool, extra_mb: u64, advice: &HardwareAdvice) -> Slots {
+    let one = Slots { count: 1, context: advice.recommended_context };
+    let big = params_b.map_or(advice.weights_mb >= TWO_SLOTS_FROM_WEIGHTS_MB, |p| p >= TWO_SLOTS_FROM_PARAMS_B);
+    if is_moe || speculative || advice.moe_expert_offload || !big
+        || advice.recommended_gpu_layers != -1
+        || advice.recommended_context < MIN_SLOT_CONTEXT
+        || advice.kv_cache_mb == 0
+    {
+        return one;
+    }
+    // What is left for the caches once weights and buffers are in, with the same margin the advisor keeps.
+    let room = (advice.available_vram_budget_mb * 95 / 100)
+        .saturating_sub(advice.weights_mb + advice.runtime_overhead_mb + extra_mb);
+    let mb_per_token = advice.kv_cache_mb as f64 / f64::from(advice.recommended_context);
+    let fits = (room as f64 / (2.0 * mb_per_token)) as u32 / 1024 * 1024;
+    let context = fits.min(advice.recommended_context);
+    if context < MIN_SLOT_CONTEXT {
+        return one;
+    }
+    Slots { count: 2, context }
+}
+
 /// `extra` are companions downloaded from the model's repository.
 pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps, extra: &[Sidecar]) -> LaunchPlan {
     let (traits, is_moe, params, active) = model_spec_traits(model);
@@ -167,8 +213,8 @@ pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps, extra: &[Si
             sidecars.push(side.clone());
         }
     }
-    // One conversation at a time: the whole context belongs to it, and idle prompts do not eat system memory.
-    let mut extra: Vec<String> = vec!["--parallel".into(), "1".into()];
+    // `--parallel` is added at the end, once it is known whether a drafter or a projector shares the card.
+    let mut extra: Vec<String> = Vec::new();
     if caps.cache_ram {
         extra.extend(["--cache-ram".into(), "1024".into()]);
     }
@@ -234,7 +280,22 @@ pub fn plan(model: &Path, advice: &HardwareAdvice, caps: ServerCaps, extra: &[Si
     if sidecars.is_empty() && !own_mtp {
         notes.push("У модели нет отдельных файлов зрения или ускорения (mmproj, MTP, DFlash).".into());
     }
+
+    // One slot keeps the whole context for a single conversation and idle prompts out of system memory.
+    // Two let a second chat get its first token while the first is still answering.
+    let speculative = extra.iter().any(|a| a == "--spec-type");
+    let projector_on_gpu = extra.iter().any(|a| a == "--mmproj") && !extra.iter().any(|a| a == "--no-mmproj-offload");
+    let slots = slots(params, is_moe, speculative, if projector_on_gpu { 1200 } else { 0 }, advice);
+    extra.splice(0..0, ["--parallel".to_string(), slots.count.to_string()]);
+    if slots.count > 1 {
+        notes.push(format!(
+            "Два слота: второй запрос не ждёт, пока закончится первый. Контекст каждого слота — {} токенов.",
+            slots.context
+        ));
+    }
     LaunchPlan {
+        slots: slots.count,
+        slot_context: slots.context,
         is_moe,
         expert_count: traits.expert_count,
         expert_used_count: traits.expert_used_count,
@@ -316,6 +377,84 @@ mod tests {
         let kinds: Vec<_> = found.iter().map(|s| s.kind.as_str()).collect();
         assert_eq!(kinds, ["dflash", "mmproj", "mtp"]);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A 7B Q4_K_M model on an 8 GB card: 57 KB of cache per token, 16k tokens recommended.
+    fn card(vram_budget_mb: u64) -> HardwareAdvice {
+        HardwareAdvice {
+            compatibility: crate::advisor::CompatibilityLevel::FitsInVram,
+            badge_label: String::new(),
+            summary: String::new(),
+            recommended_engine: "llama_cpp".into(),
+            recommended_accelerator: "cuda".into(),
+            recommended_quantization: "Q4_K_M".into(),
+            recommended_gpu_layers: -1,
+            recommended_context: 16384,
+            recommended_threads: 6,
+            weights_mb: 4466,
+            kv_cache_mb: 913,
+            runtime_overhead_mb: 884,
+            total_required_mb: 6263,
+            available_vram_budget_mb: vram_budget_mb,
+            available_ram_budget_mb: 16000,
+            estimated_tps_range: String::new(),
+            confidence: String::new(),
+            disk_space_ok: true,
+            cloud_recommended: false,
+            cloud_tiers: Vec::new(),
+            moe_expert_offload: false,
+        }
+    }
+
+    #[test]
+    fn a_seven_billion_model_gets_two_slots_that_share_the_card() {
+        let two = slots(Some(7.6), false, false, 0, &card(7000));
+        assert_eq!(two, Slots { count: 2, context: 11264 }, "what is left after the weights, split in two");
+        // Plenty of room: each slot keeps the context the advisor chose.
+        assert_eq!(slots(Some(7.6), false, false, 0, &card(12000)), Slots { count: 2, context: 16384 });
+        // The vision projector on the card takes its share.
+        assert_eq!(slots(Some(7.6), false, false, 1200, &card(7000)).count, 1);
+    }
+
+    #[test]
+    fn everything_that_was_not_measured_keeps_one_slot() {
+        let one = |s: Slots| assert_eq!(s, Slots { count: 1, context: 16384 });
+        one(slots(Some(2.0), false, false, 0, &card(7000)));
+        one(slots(Some(6.9), false, false, 0, &card(7000)));
+        one(slots(Some(35.0), true, false, 0, &card(7000)));
+        one(slots(Some(7.6), false, true, 0, &card(7000)));
+        one(slots(Some(7.6), false, false, 0, &card(5000)));
+        let mut partial = card(7000);
+        partial.recommended_gpu_layers = 20;
+        one(slots(Some(7.6), false, false, 0, &partial));
+        let mut offload = card(7000);
+        offload.moe_expert_offload = true;
+        one(slots(Some(7.6), false, false, 0, &offload));
+        let mut cpu = card(0);
+        cpu.recommended_gpu_layers = 0;
+        one(slots(Some(7.6), false, false, 0, &cpu));
+    }
+
+    #[test]
+    fn size_by_file_decides_when_the_name_gives_no_count() {
+        assert_eq!(slots(None, false, false, 0, &card(7000)).count, 2);
+        let mut small = card(7000);
+        small.weights_mb = 1300;
+        assert_eq!(slots(None, false, false, 0, &small).count, 1);
+    }
+
+    #[test]
+    fn the_command_line_carries_the_slot_count() {
+        let value = |plan: &LaunchPlan| {
+            let at = plan.extra_args.iter().position(|a| a == "--parallel").unwrap();
+            plan.extra_args[at + 1].clone()
+        };
+        let big = plan(Path::new("no-such-dir/Qwen2.5-7B-Instruct-Q4_K_M.gguf"), &card(7000), ServerCaps::default(), &[]);
+        assert_eq!((value(&big), big.slots, big.slot_context), ("2".to_string(), 2, 11264));
+        assert!(big.notes.iter().any(|n| n.contains("Два слота")));
+        let small = plan(Path::new("no-such-dir/Qwen3.5-2B-Q4_K_M.gguf"), &card(7000), ServerCaps::default(), &[]);
+        assert_eq!((value(&small), small.slots, small.slot_context), ("1".to_string(), 1, 16384));
+        assert!(small.notes.iter().all(|n| !n.contains("Два слота")));
     }
 
     #[test]

@@ -3,6 +3,12 @@ package ai.vetro.ui.screens
 import ai.vetro.PageBack
 import ai.vetro.model.AgentRunBrief
 import ai.vetro.model.ChatSession
+import ai.vetro.model.HistoryBranch
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import ai.vetro.model.ChatProject
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.ui.draw.rotate
@@ -33,8 +39,61 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-internal fun filteredChats(chats: List<ChatSession>, query: String, pinned: Boolean): List<ChatSession> =
-    chats.filter { (!pinned || it.pinned) && it.title.contains(query.trim(), ignoreCase = true) }
+internal data class HistoryRow(
+    val chat: ChatSession,
+    val branch: HistoryBranch? = null,
+    // At each level, continue the vertical line if another sibling follows.
+    val rails: List<Boolean> = emptyList(),
+)
+
+// Only the root chats participate in sorting. Traverse children in creation order.
+internal fun historyRows(chats: List<ChatSession>): List<HistoryRow> = buildList {
+    for (chat in chats) {
+        add(HistoryRow(chat))
+        if (chat.branches.isEmpty()) continue
+        val children = chat.branches.groupBy { it.parent }
+        val stack = ArrayDeque<HistoryRow>()
+        fun push(parent: String?, rails: List<Boolean>) {
+            val group = children[parent].orEmpty()
+            for (i in group.indices.reversed()) {
+                stack.addLast(HistoryRow(chat, group[i], rails.takeLast(3) + (i < group.lastIndex)))
+            }
+        }
+        push(null, emptyList())
+        while (stack.isNotEmpty()) {
+            val row = stack.removeLast()
+            add(row)
+            push(row.branch!!.id, row.rails)
+        }
+    }
+}
+
+private fun Modifier.branchLines(rails: List<Boolean>, ink: Color): Modifier {
+    if (rails.isEmpty()) return this
+    val step = 22.dp
+    return drawBehind {
+        val width = 1.5.dp.toPx()
+        val y = size.height / 2f
+        val radius = 7.dp.toPx()
+        rails.forEachIndexed { level, continues ->
+            val x = level * step.toPx() + 11.dp.toPx()
+            if (continues) drawLine(ink, Offset(x, 0f), Offset(x, size.height), width)
+            if (level == rails.lastIndex) {
+                val elbow = Path().apply {
+                    moveTo(x, 0f)
+                    lineTo(x, y - radius)
+                    quadraticTo(x, y, x + radius, y)
+                    lineTo(x + 12.dp.toPx(), y)
+                }
+                drawPath(elbow, ink, style = Stroke(width, cap = StrokeCap.Round))
+            }
+        }
+    }.padding(start = step * rails.size)
+}
+
+internal fun filteredChats(chats: List<ChatSession>, query: String, pinned: Boolean, projectMatches: Set<String> = emptySet()): List<ChatSession> =
+    chats.filter { (!pinned || it.pinned) && (it.projectId in projectMatches || it.title.contains(query.trim(), ignoreCase = true) ||
+        it.branches.any { branch -> branch.title.contains(query.trim(), true) }) }
         .sortedByDescending { it.pinned }
 
 @Composable
@@ -44,6 +103,8 @@ internal fun ChatHistoryPage(
     pin: (ChatSession) -> Unit, delete: (String) -> Unit, visible: Boolean = true,
     projects: List<ChatProject> = emptyList(), newInProject: (String) -> Unit = {},
     desktop: Boolean = false, activeProject: String? = null,
+    openMcp: (() -> Unit)? = null,
+    selectedBranch: String? = null, selectBranch: (ChatSession, String?) -> Unit = { chat, _ -> select(chat.id) },
 ) {
     val c = LocalVetroColors.current
     val strings = vetroStrings()
@@ -56,8 +117,7 @@ internal fun ChatHistoryPage(
     val collapsed = remember(query, pinned) { mutableStateMapOf<String, Boolean>() }
     val rows = remember(chats, projects, query, pinned) {
         val matches = projects.filter { it.name.contains(query.trim(), ignoreCase = true) }.map { it.id }.toSet()
-        chats.filter { (!pinned || it.pinned) && (it.title.contains(query.trim(), true) || it.projectId in matches) }
-            .sortedByDescending { it.pinned }
+        filteredChats(chats, query, pinned, matches)
     }
     val groups = remember(rows) { rows.groupBy { it.projectId } }
     val folders = projects.filter { p -> groups.containsKey(p.id) || (!pinned && p.name.contains(query.trim(), true)) }
@@ -80,6 +140,7 @@ internal fun ChatHistoryPage(
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(if (en) "Chat history" else "История чатов", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 6.dp))
+                if (openMcp != null) VetroSecondaryButton("MCP", openMcp, height = 42.dp)
                 VetroIconAction(MindIcons.Search, search, { if (searching) resetSearch() else searching = true },
                     Modifier.background(if (searching) c.accentSoft else c.card, CircleShape), size = 44.dp, shape = CircleShape)
                 VetroIconAction(MindIcons.Close, closeText, close, Modifier.background(c.card, CircleShape), size = 44.dp, shape = CircleShape)
@@ -106,26 +167,36 @@ internal fun ChatHistoryPage(
                         Modifier.padding(12.dp), color = c.textMuted)
                 }
                 fun LazyListScope.chatRows(list: List<ChatSession>, nested: Boolean) {
-                    items(list, key = { it.id }) { chat ->
+                    items(historyRows(list), key = { row -> row.branch?.let { "branch:" + it.id } ?: row.chat.id }) { row ->
+                        val chat = row.chat
+                        val branch = row.branch
+                        val current = chat.id == selected && selectedBranch == branch?.id
                         val active = runs.firstOrNull { it.chatId == chat.id }
                         val shape = RoundedCornerShape(23.dp)
-                        Row(Modifier.animateItem().fillMaxWidth().padding(start = if (nested) 28.dp else 0.dp).heightIn(min = 48.dp)
-                            .background(if (chat.id == selected) c.fillSelected else Color.Transparent, shape)
-                            .vetroClickable(shape = shape, onClick = { select(chat.id) })
+                        Row(Modifier.animateItem().fillMaxWidth().padding(start = if (nested) 28.dp else 0.dp)
+                            .branchLines(row.rails, c.textSecondary.copy(alpha = .5f))
+                            .heightIn(min = if (branch == null) 48.dp else 44.dp)
+                            .background(if (current) c.fillSelected else Color.Transparent, shape)
+                            .vetroClickable(shape = shape, enabled = active == null || branch == null || current, onClick = {
+                                if (chat.branches.isEmpty() || current || active != null) select(chat.id)
+                                else selectBranch(chat, branch?.id)
+                            })
                             .padding(start = 10.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(chat.title.ifBlank { strings.newChat }, color = c.textPrimary, fontSize = 15.sp,
+                                Text((branch?.title ?: chat.title).ifBlank { strings.newChat },
+                                    color = if (current || branch == null) c.textPrimary else c.textSecondary,
+                                    fontSize = if (branch == null) 15.sp else 14.sp,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    fontWeight = if (chat.id == selected) FontWeight.SemiBold else FontWeight.Normal)
-                                if (active != null) Text(if (active.waiting) {
+                                    fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal)
+                                if (active != null && (current || chat.id != selected && branch == null)) Text(if (active.waiting) {
                                     if (en) "Needs you" else "Ждёт ответа"
                                 } else if (en) "Working" else "Работает", color = c.accentText, fontSize = 12.sp)
                             }
-                            if (managing || chat.pinned) VetroIconAction(Icons.Outlined.PushPin, if (chat.pinned) {
+                            if (branch == null && (managing || chat.pinned)) VetroIconAction(Icons.Outlined.PushPin, if (chat.pinned) {
                                 if (en) "Unpin" else "Открепить"
                             } else if (en) "Pin" else "Закрепить", { pin(chat) },
                                 tint = if (chat.pinned) c.accentText else c.textMuted.copy(alpha = .45f), size = 42.dp, iconSize = 17.dp)
-                            if (managing) VetroIconAction(MindIcons.Trash, strings.deleteChat, { deleting = chat },
+                            if (branch == null && managing) VetroIconAction(MindIcons.Trash, strings.deleteChat, { deleting = chat },
                                 tint = c.textMuted, size = 42.dp, iconSize = 17.dp)
                         }
                     }
