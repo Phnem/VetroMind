@@ -185,6 +185,12 @@ object AppUpdateManager {
         _dismissedTag.value = tag
     }
 
+    /** Shows the dismissed update plate again, or hides the one on screen. */
+    fun toggleOffer() {
+        val tag = _state.value.activeRelease()?.tag ?: return
+        _dismissedTag.value = if (_dismissedTag.value == tag) null else tag
+    }
+
     fun install() {
         val (release, file) = when (val s = _state.value) {
             is AppUpdateState.Ready -> s.release to s.file
@@ -266,7 +272,8 @@ object AppUpdateManager {
         }
     }
 
-    private const val CHECK_INTERVAL_MS = 60 * 60 * 1000L
+    // Six requests an hour per device; GitHub allows 60 an hour from one address without a token.
+    private const val CHECK_INTERVAL_MS = 10 * 60 * 1000L
     private const val RETRY_INTERVAL_MS = 5 * 60 * 1000L
     private const val SPEED_WINDOW_MS = 500L
 }

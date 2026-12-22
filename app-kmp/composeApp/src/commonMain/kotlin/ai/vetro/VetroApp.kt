@@ -1360,11 +1360,18 @@ private fun HostSession(
                     } else statusToast = "Сначала остановите генерацию"
                 }
                 if (isWideDesktop) {
+                    // Room above and below the rail for the update button: a short window scrolls the rail instead.
                     DesktopBubbles(
-                        modifier = Modifier.align(Alignment.CenterStart).padding(14.dp).zIndex(VetroStack.Dock),
+                        modifier = Modifier.align(Alignment.CenterStart).padding(horizontal = 14.dp, vertical = 72.dp)
+                            .zIndex(VetroStack.Dock),
                         active = activeSection, select = { activeSection = it }, newChat = newChat,
                         search = { showSearch = true },
                         pair = if (profile.local) ({ openPairingQr() }) else null,
+                    )
+                    val update by AppUpdateManager.state.collectAsState()
+                    AppUpdateRailButton(
+                        update,
+                        Modifier.align(Alignment.BottomStart).padding(14.dp).zIndex(VetroStack.Dock),
                     )
                 } else {
                     AnimatedVisibility(

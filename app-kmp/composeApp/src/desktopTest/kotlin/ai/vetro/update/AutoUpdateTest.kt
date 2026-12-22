@@ -54,8 +54,8 @@ class AutoUpdateTest {
         val minute = 60_000L
         val last = 1_000_000_000L
         assertTrue(AppUpdateManager.checkDue(last, 0L, ok = false))
-        assertFalse(AppUpdateManager.checkDue(last + 59 * minute, last, ok = true))
-        assertTrue(AppUpdateManager.checkDue(last + 60 * minute, last, ok = true))
+        assertFalse(AppUpdateManager.checkDue(last + 9 * minute, last, ok = true))
+        assertTrue(AppUpdateManager.checkDue(last + 10 * minute, last, ok = true))
         assertFalse(AppUpdateManager.checkDue(last + 4 * minute, last, ok = false))
         assertTrue(AppUpdateManager.checkDue(last + 5 * minute, last, ok = false))
         assertTrue(AppUpdateManager.checkDue(last - minute, last, ok = true))

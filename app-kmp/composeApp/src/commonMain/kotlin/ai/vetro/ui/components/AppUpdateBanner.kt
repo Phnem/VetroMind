@@ -8,6 +8,7 @@ import ai.vetro.ui.glass.vetroBackdropSource
 import ai.vetro.ui.glass.vetroFrostedGlass
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.motion.MotionTokens
+import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.theme.LocalVetroColors
 import ai.vetro.ui.theme.VetroRadii
 import ai.vetro.update.AppUpdateManager
@@ -34,6 +35,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -199,6 +202,36 @@ fun AppUpdateFloatingBanner(
                 }
             }
         }
+    }
+}
+
+/**
+ * A found update, as a round button under the desktop rail. It stays after the plate is dismissed and brings
+ * it back.
+ */
+@Composable
+fun AppUpdateRailButton(state: AppUpdateState, modifier: Modifier = Modifier) {
+    val release = state.activeRelease() ?: return
+    val colors = LocalVetroColors.current
+    val label = if (vetroStrings().langCode == "en") "Update ${release.tag}" else "Обновление ${release.tag}"
+    Box(
+        modifier = modifier
+            .size(48.dp)
+            .background(colors.accent, CircleShape)
+            .vetroClickable(shape = CircleShape, onClick = { AppUpdateManager.toggleOffer() })
+            .semantics { contentDescription = label },
+        contentAlignment = Alignment.Center,
+    ) {
+        if (state is AppUpdateState.Downloading) {
+            CircularProgressIndicator(
+                progress = { state.fraction },
+                modifier = Modifier.size(40.dp),
+                strokeWidth = 2.dp,
+                color = colors.textOnAccent,
+                trackColor = colors.textOnAccent.copy(alpha = 0.25f),
+            )
+        }
+        Icon(Icons.Rounded.SystemUpdateAlt, null, tint = colors.textOnAccent, modifier = Modifier.size(22.dp))
     }
 }
 
