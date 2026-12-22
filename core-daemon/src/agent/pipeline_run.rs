@@ -31,7 +31,8 @@ fn plain(text: &str) -> String {
         rest = &rest[end..];
     }
     out.push_str(rest);
-    out.trim().to_string()
+    // The client keeps brackets inside an attached text inert with a word joiner; the pipeline reads the text as it was.
+    out.replace("⟦\u{2060}", "⟦").trim().to_string()
 }
 
 impl Worker {
@@ -86,6 +87,58 @@ impl Worker {
 #[cfg(test)]
 mod tests {
     use super::plain;
+    use serde_json::{json, Value};
+    use std::net::SocketAddr;
+
+    /// The whole way of a message in a pipeline chat: the request, the run and the stored answer.
+    #[tokio::test]
+    async fn a_message_in_a_pipeline_chat_is_answered_by_the_pipeline() {
+        let (_dir, state) = crate::remote::tests::test_state();
+        let port = |id: &str, name: &str| json!({"id": id, "name": name, "data_type": "text", "required": false});
+        let block = |id: &str, kind: &str, prompt: &str, inputs: Value, outputs: Value| json!({"id": id,
+            "kind": kind, "title": id, "model_id": null, "model_name": null, "task_prompt": prompt, "x": 0.0, "y": 0.0,
+            "inputs": inputs, "outputs": outputs, "params": {}});
+        let link = |from: &str, to: &str| json!({"id": format!("{from}-{to}"), "from_node": from,
+            "from_port": format!("{from}_o"), "to_node": to, "to_port": format!("{to}_i")});
+        let graph = json!({"schema_version": 1, "id": "p", "name": "Скобки", "description": "",
+            "nodes": [
+                block("in", "input", "", json!([]), json!([port("in_o", "output")])),
+                block("wrap", "transform", "[{{input}}]", json!([port("wrap_i", "input")]), json!([port("wrap_o", "output")])),
+                block("out", "output", "", json!([port("out_i", "input")]), json!([])),
+            ],
+            "edges": [link("in", "wrap"), link("wrap", "out")]});
+        state.db.upsert_pipeline(&crate::db::PipelineRecord {
+            id: "p".into(), name: "Скобки".into(), description: String::new(),
+            graph_json: graph.to_string(), updated_at_ms: 1,
+        }).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let app = crate::api::build_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let reply = reqwest::Client::new().post(format!("http://{address}/api/v1/agent/runs"))
+            .header("content-type", "application/json")
+            .body(json!({"text": "привет", "model": "pipeline:p"}).to_string()).send().await.unwrap();
+        let status = reply.status();
+        let body = reply.text().await.unwrap();
+        assert!(status.is_success(), "{status} {body}");
+        let started: Value = serde_json::from_str(&body).unwrap();
+        assert_eq!(started["chat"]["title"], "Скобки");
+        assert_eq!(started["chat"]["model_id"], "pipeline:p");
+
+        let chat = started["chat"]["id"].as_str().unwrap();
+        let mut answer = None;
+        for _ in 0..200 {
+            answer = state.db.list_messages(chat).unwrap().into_iter().find(|m| m.role == "assistant");
+            if answer.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        server.abort();
+        let answer = answer.expect("the pipeline gave no answer").content;
+        assert!(answer.ends_with("[привет]"), "{answer}");
+    }
 
     #[test]
     fn markers_go_and_the_pasted_text_stays() {

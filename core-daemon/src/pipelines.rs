@@ -247,10 +247,24 @@ pub fn compile_pipeline(graph: &PipelineGraph) -> CompiledExecutionPlan {
 
 /// Подстановка именованных переменных `{{port_name}}` в шаблон промпта ноды (док. 05, раздел 5.1)
 pub fn render_prompt_template(template: &str, vars: &HashMap<String, String>) -> String {
-    let mut rendered = template.to_string();
-    for (k, v) in vars {
-        rendered = rendered.replace(&format!("{{{{{k}}}}}"), v);
+    // One pass over the template only: braces inside a value, typed by the user or written by a model, stay text.
+    let mut rendered = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        rendered.push_str(&rest[..start]);
+        let found = rest[start + 2..].find("}}").and_then(|end| Some((end, vars.get(&rest[start + 2..start + 2 + end])?)));
+        match found {
+            Some((end, value)) => {
+                rendered.push_str(value);
+                rest = &rest[start + end + 4..];
+            }
+            None => {
+                rendered.push('{');
+                rest = &rest[start + 1..];
+            }
+        }
     }
+    rendered.push_str(rest);
     rendered
 }
 
@@ -262,13 +276,15 @@ pub fn for_chat(graph: &PipelineGraph, text: &str) -> (PipelineGraph, HashMap<St
     let mut inputs = HashMap::new();
     for node in graph.nodes.iter_mut().filter(|n| !fed.contains(&n.id)) {
         inputs.insert(node.id.clone(), text.to_string());
-        // A starting block whose template names no variable would silently drop what the user wrote.
-        if node.kind != "input" && !node.task_prompt.contains("{{") {
-            if node.task_prompt.trim().is_empty() && node.inputs.is_empty() {
-                node.task_prompt = text.to_string();
-            } else if !node.task_prompt.trim().is_empty() {
-                node.task_prompt = format!("{}\n\n{text}", node.task_prompt);
-            }
+        // A starting block whose template names none of its ports would silently drop what the user wrote. It gets a
+        // port for the message: the text itself never becomes part of a template.
+        let named = node.inputs.iter()
+            .any(|p| [&p.name, &p.id].iter().any(|key| node.task_prompt.contains(&format!("{{{{{key}}}}}"))));
+        let joined = node.task_prompt.trim().is_empty() && !node.inputs.is_empty();
+        if node.kind != "input" && !named && !joined {
+            let port = "chat_message".to_string();
+            node.task_prompt = format!("{}\n\n{{{{{port}}}}}", node.task_prompt).trim().to_string();
+            node.inputs.push(PortSpec { id: port.clone(), name: port, data_type: PortDataType::Text, required: false });
         }
     }
     (graph, inputs)
@@ -551,6 +567,25 @@ mod tests {
             outputs: if kind == "output" { vec![] } else { vec![port("output")] },
             params: HashMap::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn braces_in_the_message_stay_text() {
+        let graph = PipelineGraph {
+            schema_version: 1,
+            id: "p".into(),
+            name: "p".into(),
+            description: String::new(),
+            nodes: vec![block("only", "transform", "Переведи:")],
+            edges: vec![],
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let backends = BackendManager::new(reqwest::Client::new(), dir.path().to_path_buf());
+        let typed = "{{input}} {{chat_message}} {{";
+        let (graph, inputs) = for_chat(&graph, typed);
+        assert!(!graph.nodes[0].task_prompt.contains("{{input}}"));
+        let report = execute_pipeline(&graph, &inputs, &backends).await;
+        assert_eq!(chat_answer(&graph, &report), format!("Переведи:\n\n{typed}"));
     }
 
     #[tokio::test]

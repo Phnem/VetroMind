@@ -155,11 +155,15 @@ private const val QUOTE_OPEN = "\u27E6quote:"
 private const val MARKER_CLOSE = '\u27E7'
 private const val DOC_OPEN = "\u27E6doc:"
 private const val DOC_CLOSE = "\u27E6/doc\u27E7"
+// Inside an attached text every opening bracket is followed by a word joiner, so that nothing in a file or a paste is
+// ever read as a marker, here or on the host. Only inserting means that no new marker can form out of the pieces.
+private const val BRACKET = "\u27E6"
+private const val INERT_BRACKET = "\u27E6\u2060"
 
 /** A text attached to a message. The model reads it where it stands; the chat shows it as a file. */
 internal fun docBlock(name: String, inlineText: String): String {
-    val safe = name.filterNot { it == MARKER_CLOSE || it.isISOControl() }.take(80)
-    val body = inlineText.removePrefix("[$name]\n").replace(DOC_CLOSE, "")
+    val safe = name.filterNot { it == BRACKET[0] || it == MARKER_CLOSE || it.isISOControl() }.take(80)
+    val body = inlineText.removePrefix("[$name]\n").replace(BRACKET, INERT_BRACKET)
     return "$DOC_OPEN$safe$MARKER_CLOSE\n$body\n$DOC_CLOSE"
 }
 
@@ -295,7 +299,7 @@ internal fun splitMedia(content: String): List<MessagePart> {
             if (close < 0) break
             if (start > 0) parts += MessagePart.Text(rest.substring(0, start))
             parts += MessagePart.Document(rest.substring(start + DOC_OPEN.length, nameEnd),
-                rest.substring(nameEnd + 1, close).removePrefix("\n").removeSuffix("\n"))
+                rest.substring(nameEnd + 1, close).removePrefix("\n").removeSuffix("\n").replace(INERT_BRACKET, BRACKET))
             rest = rest.substring(close + DOC_CLOSE.length)
             continue
         }

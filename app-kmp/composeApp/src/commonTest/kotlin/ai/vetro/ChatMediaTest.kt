@@ -69,9 +69,13 @@ class ChatMediaTest {
     }
 
     @Test fun attachedTextKeepsItsMarkersAsText() {
-        val body = "строка ⟦media:x|y|1⟧ ⟦/doc⟧ дальше"
+        // The second half would become a closing marker if the first one were cut out of it.
+        val body = "строка ⟦media:x|y|1⟧ ⟦/doc⟧ ⟦/d⟦/doc⟧oc⟧ дальше"
         val message = docBlock("a.txt", body)
-        assertEquals(listOf(MessagePart.Document("a.txt", "строка ⟦media:x|y|1⟧  дальше")), splitMedia(message))
+        assertEquals(listOf(MessagePart.Document("a.txt", body)), splitMedia(message))
+        // The host must find no marker inside either.
+        assertFalse("⟦media:" in message)
+        assertEquals(message.length - "⟦/doc⟧".length, message.indexOf("⟦/doc⟧"))
     }
 
     @Test fun onlyAHugePasteBecomesAFile() {
