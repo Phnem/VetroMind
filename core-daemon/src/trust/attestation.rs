@@ -20,7 +20,7 @@
 //!      Android package ID (`ai.vetro.mind` / `ai.vetro.mind.debug`) and, if configured, a pinned
 //!      APK signing certificate SHA-256 digest.
 
-use anyhow::{anyhow, bail, ensure, Result};
+use anyhow::{anyhow, bail, ensure, Context, Result};
 use chrono::{NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use ring::signature::{
     UnparsedPublicKey, ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, RSA_PKCS1_2048_8192_SHA256,
@@ -264,6 +264,39 @@ pub fn parse_google_revocation_status_json(raw: &str) -> Result<HashSet<String>>
     Ok(out)
 }
 
+const OID_BASIC_CONSTRAINTS: &[u8] = &[0x55, 0x1D, 0x13];
+const OID_KEY_USAGE: &[u8] = &[0x55, 0x1D, 0x0F];
+
+fn extension<'a>(cert: &ParsedCert<'a>, oid: &[u8]) -> Option<&'a [u8]> {
+    cert.extensions.iter().find(|(o, _)| *o == oid).map(|(_, v)| *v)
+}
+
+/// An issuer must say it is a certificate authority. Without this any genuine hardware key could
+/// sign a made-up "leaf" carrying whatever attestation its holder likes.
+fn ensure_issuer(cert: &ParsedCert<'_>, cas_below: usize) -> Result<()> {
+    let constraints = extension(cert, OID_BASIC_CONSTRAINTS).context("у сертификата-издателя нет basicConstraints")?;
+    let mut pos = 0;
+    let sequence = read_tlv(constraints, &mut pos)?;
+    let fields = read_all_children(sequence.value)?;
+    ensure!(
+        fields.first().is_some_and(|f| f.raw_first_byte == 0x01 && f.value != [0]),
+        "сертификат в цепочке не является удостоверяющим (CA=false)"
+    );
+    if let Some(limit) = fields.get(1) {
+        ensure!(der_int(limit)? >= cas_below as i64, "превышена pathLenConstraint в цепочке аттестации");
+    }
+    // Without keyUsage a CA is unrestricted (RFC 5280); when present it must allow signing certificates.
+    let Some(usage) = extension(cert, OID_KEY_USAGE) else { return Ok(()) };
+    let mut pos = 0;
+    let bits = read_tlv(usage, &mut pos)?;
+    // BIT STRING: the unused-bit count, then keyCertSign as the sixth bit of the first byte.
+    ensure!(
+        bits.raw_first_byte == 0x03 && bits.value.len() >= 2 && bits.value[1] & 0x04 != 0,
+        "сертификату в цепочке не разрешено подписывать сертификаты"
+    );
+    Ok(())
+}
+
 struct ParsedCert<'a> {
     serial_raw: &'a [u8],
     not_before_ms: i64,
@@ -274,6 +307,8 @@ struct ParsedCert<'a> {
     spki_der: &'a [u8],
     spki_pubkey_bits: &'a [u8],
     extensions: Vec<(&'a [u8], &'a [u8])>,
+    issuer_der: &'a [u8],
+    subject_der: &'a [u8],
 }
 
 fn parse_x509<'a>(der: &'a [u8]) -> Result<ParsedCert<'a>> {
@@ -356,6 +391,8 @@ fn parse_x509<'a>(der: &'a [u8]) -> Result<ParsedCert<'a>> {
         spki_der: spki.full,
         spki_pubkey_bits,
         extensions,
+        issuer_der: tbs_fields[idx + 2].full,
+        subject_der: tbs_fields[idx + 4].full,
     })
 }
 
@@ -524,8 +561,17 @@ pub fn verify_android_attestation_chain_with_policy(
 
     // 3. Verify every signature up the chain (leaf signed by parent ... up to root).
     for i in 0..parsed.len() - 1 {
+        ensure!(
+            parsed[i].issuer_der == parsed[i + 1].subject_der,
+            "издатель сертификата #{i} не совпадает с субъектом следующего"
+        );
+        ensure_issuer(&parsed[i + 1], i)?;
         verify_cert_signature(&parsed[i], &parsed[i + 1])?;
     }
+    ensure!(
+        parsed[1..].iter().all(|c| extension(c, OID_ANDROID_KEY_ATTESTATION).is_none()),
+        "расширение аттестации найдено не в конечном сертификате"
+    );
     let root = parsed.last().unwrap();
     verify_cert_signature(root, root)?;
 
@@ -770,6 +816,18 @@ pub(crate) mod test_certs {
         der_wrap(0x30, &cert)
     }
 
+    /// basicConstraints (CA=true) and keyUsage (keyCertSign) for an issuing certificate.
+    pub fn ca_extensions() -> Vec<u8> {
+        let extension = |oid: &[u8], value: Vec<u8>| {
+            let mut body = der_oid(oid);
+            body.extend_from_slice(&der_wrap(0x04, &value));
+            der_wrap(0x30, &body)
+        };
+        let mut out = extension(OID_BASIC_CONSTRAINTS, der_wrap(0x30, &der_bool_val(true)));
+        out.extend_from_slice(&extension(OID_KEY_USAGE, der_wrap(0x03, &[0x02, 0x04])));
+        out
+    }
+
     pub fn make_attested_chain_custom(
         leaf_kp: &EcdsaKeyPair,
         root_kp: &EcdsaKeyPair,
@@ -791,7 +849,7 @@ pub(crate) mod test_certs {
             "Test Root",
             &root_spki,
             root_kp,
-            None,
+            Some(ca_extensions()),
         );
         let leaf_cert = build_cert_full(
             leaf_serial,
@@ -989,5 +1047,52 @@ mod tests {
             ..policy
         };
         assert!(verify_android_attestation_chain_with_policy(&chain_sb, challenge, &leaf_spki, &pinned_policy).is_err());
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn a_hardware_leaf_cannot_vouch_for_a_forged_leaf() {
+        use super::test_certs::*;
+        use ring::signature::{EcdsaKeyPair, KeyPair, ECDSA_P256_SHA256_ASN1_SIGNING};
+        let key = || {
+            let rng = ring::rand::SystemRandom::new();
+            let pkcs8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng).unwrap();
+            EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref(), &rng).unwrap()
+        };
+        let spki = |k: &EcdsaKeyPair| super::super::protocol::spki_from_uncompressed_p256(k.public_key().as_ref()).unwrap();
+        let (root, genuine, forged) = (key(), key(), key());
+        let cert = |subject: &str, issuer: &str, public: &[u8], signer: &EcdsaKeyPair, ext: Option<Vec<u8>>| {
+            build_cert_full(&[0x05], b"250101000000Z", b"350101000000Z", subject, issuer, public, signer, ext)
+        };
+        let attestation = build_android_attestation_ext_full(&AttestationExtOpts {
+            sec_level: 2,
+            challenge: b"c",
+            package_name: "ai.vetro.mind",
+            apk_sig_sha256: &[0xAB; 32],
+            device_locked: true,
+            verified_boot_state: 0,
+        });
+        let chain = vec![
+            cert("Forged", "Genuine Leaf", &spki(&forged), &genuine, Some(attestation)),
+            cert("Genuine Leaf", "Root", &spki(&genuine), &root, None),
+            cert("Root", "Root", &spki(&root), &root, Some(ca_extensions())),
+        ];
+        let root_hash = hex::encode(Sha256::digest(spki(&root)));
+        let revoked = HashSet::new();
+        let policy = AttestationPolicy {
+            allowed_root_spki_hashes: &[&root_hash],
+            allowed_packages: DEFAULT_ALLOWED_ANDROID_PACKAGES,
+            allowed_apk_sig_sha256: &[],
+            revoked_serials: &revoked,
+            now_ms: 1_780_000_000_000,
+        };
+        let error = verify_android_attestation_chain_with_policy(&chain, b"c", &spki(&forged), &policy)
+            .err()
+            .expect("forged chain accepted");
+        assert!(format!("{error:#}").contains("basicConstraints"), "{error:#}");
     }
 }

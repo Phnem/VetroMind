@@ -179,7 +179,7 @@ fn resolve_safe_path(canon_root: &Path, raw: &str) -> Result<PathBuf> {
             Component::CurDir => {}
             Component::Normal(p) => {
                 let s = p.to_str().ok_or_else(|| anyhow!("Некорректный UTF-8 в пути"))?;
-                ensure!(s != ".git", "Доступ к .git запрещён");
+                ensure!(!crate::workspaces::store::is_unsafe_component(s), "Доступ к .git запрещён");
                 rel.push(p);
             }
             _ => bail!("Путь выходит за пределы проекта: «{raw}»"),

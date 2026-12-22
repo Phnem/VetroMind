@@ -167,12 +167,14 @@ pub struct ActualUsage {
     pub exact_cost_micros: Option<i64>,
 }
 
-/// RAII handle for an active reservation. Automatically releases the reserved amount
-/// if dropped before `settle()` is called (e.g. on cancellation or transport error).
+/// RAII handle for an active reservation. If dropped before `settle()`, it is released when the
+/// request never reached the provider, and charged in full once it has.
 pub struct BudgetHold {
     db: Database,
     info: ReservationInfo,
     finished: bool,
+    /// Estimated prompt and completion tokens of a request that was sent.
+    sent: Option<(u64, u64)>,
 }
 
 impl BudgetHold {
@@ -181,7 +183,18 @@ impl BudgetHold {
             db,
             info,
             finished: false,
+            sent: None,
         }
+    }
+
+    /// The request is leaving, so the provider may bill for it even if we stop listening.
+    pub fn mark_sent(&mut self, prompt_tokens: u64, completion_tokens: u64) {
+        self.sent = Some((prompt_tokens, completion_tokens));
+    }
+
+    /// The provider never got the request, or refused it.
+    pub fn mark_unsent(&mut self) {
+        self.sent = None;
     }
 
     pub fn info(&self) -> &ReservationInfo {
@@ -196,9 +209,16 @@ impl BudgetHold {
 
 impl Drop for BudgetHold {
     fn drop(&mut self) {
-        if !self.finished {
-            let _ = release_at(&self.db, &self.info.attempt_id, now_ms());
+        if self.finished {
+            return;
         }
+        let _ = match self.sent {
+            Some((prompt_tokens, completion_tokens)) => {
+                let usage = ActualUsage { prompt_tokens, completion_tokens, exact_cost_micros: None };
+                settle_at(&self.db, &self.info.attempt_id, usage, now_ms()).map(|_| ())
+            }
+            None => release_at(&self.db, &self.info.attempt_id, now_ms()),
+        };
     }
 }
 
@@ -1343,5 +1363,43 @@ mod tests {
             t + 2000,
         );
         assert!(matches!(err, Err(BudgetError::KeyRevoked)));
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn dropping_a_sent_request_keeps_the_money_spent() {
+        let db = Database::in_memory().unwrap();
+        db.with_conn(|c| Ok(init_schema(c)?)).unwrap();
+        let status = |id: &str| -> String {
+            db.with_conn(|c| {
+                Ok(c.query_row("SELECT status FROM budget_ledger WHERE attempt_id=?1", [id], |r| r.get(0))?)
+            })
+            .unwrap()
+        };
+        let hold = |id: &str| {
+            reserve(
+                &db,
+                &ReserveRequest {
+                    attempt_id: id.into(),
+                    key_id: "key".into(),
+                    model_id: "m".into(),
+                    kind: "chat".into(),
+                    estimated_prompt_tokens: 10,
+                    max_completion_tokens: 10,
+                    owner_approved_unknown_price: false,
+                },
+            )
+            .unwrap()
+        };
+        drop(hold("never-sent"));
+        assert_eq!(status("never-sent"), "released");
+        let mut sent = hold("sent");
+        sent.mark_sent(10, 10);
+        drop(sent);
+        assert_eq!(status("sent"), "settled");
     }
 }

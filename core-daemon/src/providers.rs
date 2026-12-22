@@ -607,7 +607,7 @@ pub async fn forward_budgeted(
         .ok_or_else(|| anyhow!("Ключ не найден в хранилище"))?;
     let prepared = prepare(&p, &m.id, body)?;
     let (est_prompt, max_completion) = crate::budgets::estimate_request_tokens(&prepared);
-    let hold = crate::budgets::reserve(
+    let mut hold = crate::budgets::reserve(
         &st.db,
         &crate::budgets::ReserveRequest {
             attempt_id: meta.attempt_id,
@@ -638,11 +638,23 @@ pub async fn forward_budgeted(
         .bearer_auth(key)
         .timeout(Duration::from_secs(900))
         .json(&prepared);
+    // Marked before sending: dropping this future at any later point must not free the money.
+    hold.mark_sent(est_prompt, max_completion);
     let response = tokio::select! {
         err=ticket.cancelled()=>return Err(err.into()),
-        result=request.send()=>result.map_err(|_|anyhow!("Ошибка соединения с API провайдера"))?,
+        result=request.send()=>match result {
+            Ok(response) => response,
+            Err(e) => {
+                if e.is_connect() || e.is_builder() {
+                    hold.mark_unsent();
+                }
+                return Err(anyhow!("Ошибка соединения с API провайдера"));
+            }
+        },
     };
     if !response.status().is_success() {
+        // Refused by the provider, so nothing is billed.
+        hold.mark_unsent();
         let status = response.status();
         // Do not echo upstream errors or headers, which may contain credentials.
         if status == StatusCode::BAD_REQUEST {

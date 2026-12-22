@@ -317,7 +317,8 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
             continue;
         }
         // Check if inside {{SECRET:...}} placeholder
-        if start >= 9 && &input[start - 9..start] == "{{SECRET:" {
+        // `ends_with` and not a slice: nine bytes back can be the middle of a Cyrillic letter.
+        if input[..start].ends_with("{{SECRET:") {
             continue;
         }
 
@@ -328,10 +329,10 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
         }
         let ctx_before = &input[safe_ctx..start];
 
-        if let Some((kind, default_var)) = match_known_prefix(tok) {
+        if let Some((from, to, (kind, default_var))) = find_prefixed(tok) {
             findings.push(SecretFinding {
-                start,
-                end,
+                start: start + from,
+                end: start + to,
                 suggested_var: infer_var_from_context(ctx_before, default_var),
                 kind: kind.into(),
                 confidence: "high".into(),
@@ -340,10 +341,11 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
         }
 
         // JWT: header.payload.signature starting with eyJ
-        if is_jwt(tok) {
+        let trimmed = tok.trim_end_matches(['.', '/', '+', '=']);
+        if is_jwt(trimmed) {
             findings.push(SecretFinding {
                 start,
-                end,
+                end: start + trimmed.len(),
                 suggested_var: "JWT_TOKEN".into(),
                 kind: "jwt".into(),
                 confidence: "high".into(),
@@ -370,6 +372,21 @@ fn scan_slice(input: &str) -> Vec<SecretFinding> {
     }
 
     findings
+}
+
+/// A known key starting on a boundary inside `tok` (`…/sk-…`, `host.ghp_…`); the key ends at the
+/// first character it cannot contain, so a sentence's full stop does not hide it.
+fn find_prefixed(tok: &str) -> Option<(usize, usize, (&'static str, &'static str))> {
+    let bytes = tok.as_bytes();
+    (0..bytes.len())
+        .filter(|&i| i == 0 || matches!(bytes[i - 1], b'/' | b'.' | b'+' | b'='))
+        .find_map(|i| {
+            let len = bytes[i..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+                .count();
+            match_known_prefix(&tok[i..i + len]).map(|hit| (i, i + len, hit))
+        })
 }
 
 fn match_known_prefix(tok: &str) -> Option<(&'static str, &'static str)> {
@@ -594,5 +611,29 @@ mod tests {
         }
         let per_call_us = t0.elapsed().as_micros() / 100;
         assert!(per_call_us < 5_000, "scan took {per_call_us} us (> 5 ms target)");
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn keys_are_found_next_to_cyrillic_punctuation_and_paths() {
+        // Two spaces put "nine bytes before the key" in the middle of a Cyrillic letter.
+        for text in [
+            "ааааа  sk-1234567890abcdefghijklmnop",
+            "Вот ключ: sk-1234567890abcdefghijklmnop.",
+            "см. AKIAIOSFODNN7EXAMPLE.",
+            "path/ghp_1234567890abcdefghijklmnopqrstuvwxyz",
+        ] {
+            let (clean, findings) = SanitizedText::from_untrusted(text);
+            assert!(!findings.is_empty(), "{text}");
+            for leaked in ["1234567890abcdef", "IOSFODNN7"] {
+                assert!(!clean.as_str().contains(leaked), "{text} -> {}", clean.as_str());
+            }
+        }
+        let (clean, _) = SanitizedText::from_untrusted("Ключ sk-1234567890abcdefghijklmnop.");
+        assert!(clean.as_str().ends_with('.'));
     }
 }

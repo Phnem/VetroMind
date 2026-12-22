@@ -186,10 +186,60 @@ fn run_git(root: &Path, args: &[&str]) -> Option<std::process::Output> {
     std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x08000000);
     cmd.current_dir(root)
         // Never execute git hooks or external diff/smudge filters!
-        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false"])
+        .args(["-c", "core.hooksPath=/dev/null", "-c", "core.autocrlf=false", "-c", "core.fsmonitor=false"])
         .args(args)
         .output()
         .ok()
+}
+
+/// Uncommitted work larger than this is not a plausible transfer.
+const MAX_TRANSFER_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// `transfer_id` names the staging folder, so only the form the exporter produces is accepted.
+fn ensure_transfer_id(id: &str) -> Result<()> {
+    ensure!(
+        id.strip_prefix("tr-").is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit())),
+        "Недопустимый идентификатор переноса"
+    );
+    Ok(())
+}
+
+/// Never inflates more than one chunk, whatever the sender claims.
+fn inflate_chunk(compressed: &[u8]) -> Result<Vec<u8>> {
+    let mut raw = Vec::new();
+    ZlibDecoder::new(compressed).take(CHUNK_SIZE_BYTES as u64 + 1).read_to_end(&mut raw)?;
+    ensure!(raw.len() <= CHUNK_SIZE_BYTES, "Блок переноса больше допустимого");
+    Ok(raw)
+}
+
+/// Reads a staged file and checks it is still the one the manifest (and the approval) described.
+fn staged_bytes(dir: &Path, rel: &str, expected_sha: &str) -> Result<Vec<u8>> {
+    let bytes = std::fs::read(dir.join(rel))?;
+    ensure!(
+        hex::encode(Sha256::digest(&bytes)) == expected_sha,
+        "Распакованный файл «{rel}» изменился после проверки"
+    );
+    Ok(bytes)
+}
+
+/// What a phone approves when it allows a publish: the manifest itself and what it will do.
+pub fn publish_binding(db: &Database, transfer_id: &str) -> Result<(String, String)> {
+    db.with_conn(|conn| {
+        let (hash, json): (String, String) = conn.query_row(
+            "SELECT manifest_hash_hex, manifest_json FROM workspace_transfers WHERE transfer_id=?1",
+            [transfer_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        let manifest: TransferManifest = serde_json::from_str(&json)?;
+        let entries = manifest
+            .index_entries
+            .iter()
+            .chain(&manifest.worktree_entries)
+            .chain(&manifest.untracked_entries);
+        let total = entries.clone().count();
+        let deletes = entries.filter(|e| e.kind == "delete").count();
+        Ok((hash, format!("transfer_id={transfer_id};writes={};deletes={deletes}", total - deletes)))
+    })
 }
 
 fn normalize_safe_transfer_path(raw: &str) -> Result<String> {
@@ -204,7 +254,7 @@ fn normalize_safe_transfer_path(raw: &str) -> Result<String> {
             Component::CurDir => {}
             Component::Normal(p) => {
                 let name = p.to_str().ok_or_else(|| anyhow!("Некорректный UTF-8 в пути"))?;
-                ensure!(name != ".git", "Файлы .git не переносятся");
+                ensure!(!crate::workspaces::store::is_unsafe_component(name), "Файлы .git не переносятся");
                 parts.push(name.to_owned());
             }
             _ => bail!("Выход за корень проекта запрещён: «{raw}»"),
@@ -267,7 +317,7 @@ fn chunk_blob(bytes: &[u8], chunk_store: &mut BTreeMap<String, Vec<u8>>) -> Resu
 }
 
 fn reassemble_blob(chunks: &[ChunkRef], store: &HashMap<String, Vec<u8>>, expected_sha: &str, expected_size: usize) -> Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(expected_size);
+    let mut out = Vec::new();
     for c in chunks {
         let compressed = store
             .get(&c.sha256)
@@ -277,9 +327,7 @@ fn reassemble_blob(chunks: &[ChunkRef], store: &HashMap<String, Vec<u8>>, expect
             "Повреждён размер сжатого блока {}",
             c.sha256
         );
-        let mut dec = ZlibDecoder::new(compressed.as_slice());
-        let mut raw = Vec::with_capacity(c.raw_size);
-        dec.read_to_end(&mut raw)?;
+        let raw = inflate_chunk(compressed)?;
         ensure!(raw.len() == c.raw_size, "Повреждён размер блока {}", c.sha256);
         let actual_sha = hex::encode(Sha256::digest(&raw));
         ensure!(
@@ -766,6 +814,7 @@ pub fn begin_resumable_import(db: &Database, manifest: &TransferManifest, now: i
         manifest.version == TRANSFER_FORMAT_VERSION,
         "Неподдерживаемая версия манифеста переноса"
     );
+    ensure_transfer_id(&manifest.transfer_id)?;
     check_case_collisions(
         manifest
             .index_entries
@@ -774,12 +823,24 @@ pub fn begin_resumable_import(db: &Database, manifest: &TransferManifest, now: i
             .chain(manifest.untracked_entries.iter())
             .map(|e| e.path.as_str()),
     )?;
+    let mut total = 0usize;
     for entry in manifest
         .index_entries
         .iter()
         .chain(manifest.worktree_entries.iter())
         .chain(manifest.untracked_entries.iter())
     {
+        ensure!(
+            entry.chunks.iter().all(|c| c.raw_size <= CHUNK_SIZE_BYTES),
+            "Недопустимый размер блока в манифесте"
+        );
+        let declared = entry.chunks.iter().fold(0usize, |sum, c| sum.saturating_add(c.raw_size));
+        ensure!(
+            entry.chunks.is_empty() || declared == entry.size_bytes,
+            "Размер файла в манифесте не совпадает с суммой блоков"
+        );
+        total = total.saturating_add(declared);
+        ensure!(total <= MAX_TRANSFER_BYTES, "Пакет переноса слишком велик");
         normalize_safe_transfer_path(&entry.path)?;
         if let Some(ref old) = entry.old_path {
             normalize_safe_transfer_path(old)?;
@@ -838,10 +899,8 @@ pub fn store_import_chunk(
     expected_sha: &str,
     compressed_bytes: &[u8],
 ) -> Result<()> {
-    let mut dec = ZlibDecoder::new(compressed_bytes);
-    let mut raw = Vec::new();
-    dec.read_to_end(&mut raw)
-        .map_err(|_| anyhow!("Повреждённый сжатый блок {expected_sha}"))?;
+    let raw = inflate_chunk(compressed_bytes)
+        .map_err(|_| anyhow!("Повреждённый или слишком большой сжатый блок {expected_sha}"))?;
     let actual = hex::encode(Sha256::digest(&raw));
     ensure!(
         actual == expected_sha,
@@ -893,6 +952,7 @@ pub fn stage_verified_import(
         ensure!(chunk_map.contains_key(needed), "Не хватает блока {needed} — докачайте недостающие блоки");
     }
 
+    ensure_transfer_id(&manifest.transfer_id)?;
     let staging_dir = data_dir
         .join("workspace-transfers")
         .join(format!("stage-{}", manifest.transfer_id));
@@ -1020,6 +1080,18 @@ pub fn publish_staged_import(
         }
     }
 
+    // Verify everything before the first write, so a changed file never leaves a half-applied tree.
+    for (dir, entries) in [
+        ("index", &manifest.index_entries),
+        ("worktree", &manifest.worktree_entries),
+        ("untracked", &manifest.untracked_entries),
+    ] {
+        for e in entries.iter().filter(|e| e.kind != "delete" && e.kind != "submodule") {
+            let rel = normalize_safe_transfer_path(&e.path)?;
+            staged_bytes(&staging_dir.join(dir), &rel, &e.sha256)?;
+        }
+    }
+
     // 1. Apply staged index entries & stage them in Git index.
     let idx_dir = staging_dir.join("index");
     for e in &manifest.index_entries {
@@ -1047,7 +1119,7 @@ pub fn publish_staged_import(
                 let _ = run_git(&canon_target, &["rm", "--cached", "--ignore-unmatch", &rel]);
             }
         } else if e.kind != "submodule" {
-            let bytes = std::fs::read(idx_dir.join(&rel))?;
+            let bytes = staged_bytes(&idx_dir, &rel, &e.sha256)?;
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -1069,7 +1141,7 @@ pub fn publish_staged_import(
                 std::fs::remove_file(&dst)?;
             }
         } else if e.kind != "submodule" {
-            let bytes = std::fs::read(wt_dir.join(&rel))?;
+            let bytes = staged_bytes(&wt_dir, &rel, &e.sha256)?;
             if let Some(parent) = dst.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -1083,7 +1155,7 @@ pub fn publish_staged_import(
         let rel = normalize_safe_transfer_path(&e.path)?;
         ensure_no_symlink_escape(&canon_target, &rel)?;
         let dst = canon_target.join(&rel);
-        let bytes = std::fs::read(unt_dir.join(&rel))?;
+        let bytes = staged_bytes(&unt_dir, &rel, &e.sha256)?;
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1286,5 +1358,25 @@ mod tests {
         assert_eq!(std::fs::read(dst_clean.join("hello.txt")).unwrap(), "Привет без Git\r\n".as_bytes());
         assert_eq!(std::fs::read(dst_clean.join("sub/data.json")).unwrap(), b"{\"ok\":true}\n");
         assert!(!dst_clean.join(".env").exists());
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn transfer_id_cannot_leave_the_staging_folder() {
+        assert!(ensure_transfer_id(&format!("tr-{}", uuid::Uuid::new_v4().simple())).is_ok());
+        for bad in ["..", "tr-../../x", "../../Documents", "C:\\Users", "tr-", ""] {
+            assert!(ensure_transfer_id(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_chunk_that_inflates_past_its_size_is_refused() {
+        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        std::io::Write::write_all(&mut encoder, &vec![0u8; CHUNK_SIZE_BYTES * 64]).unwrap();
+        assert!(inflate_chunk(&encoder.finish().unwrap()).is_err());
     }
 }

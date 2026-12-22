@@ -285,7 +285,7 @@ pub fn definitions(st: &AppState, agent: bool, external: bool) -> Vec<Value> {
             "due_at": { "type": "string", "description": "Точное время в RFC 3339, например 2026-12-21T18:00:00+03:00" },
             "timezone": { "type": "string", "description": "Часовой пояс, например UTC, +03:00, Europe/Moscow" },
             "agent": { "type": "boolean", "description": "Разрешить инструменты агента при запуске" },
-            "allow_network": { "type": "boolean", "description": "Разрешить сетевые запросы при запуске" }
+            "allow_network": { "type": "boolean", "description": "Разрешить при запуске веб, MCP и команды. Без этого доступны только файлы проекта" }
         }), &["task"]),
         tool("timer_list", "Показать запланированные и просроченные таймеры.", json!({
             "chat_only": { "type": "boolean", "description": "Только таймеры текущего чата (по умолчанию true)" },
@@ -466,6 +466,7 @@ pub async fn execute(w: &Worker, step: u32, name: &str, raw_args: &str) -> ToolO
         _ => return ToolOut::fail("Аргументы инструмента не являются корректным JSON-объектом. Повтори вызов."),
     };
     let text = |key: &str| args[key].as_str().unwrap_or_default().to_string();
+    if !w.permits(name) { return ToolOut::fail("Этот инструмент не разрешён для отложенной задачи"); }
     if !w.space.available() { return ToolOut::fail("Папка проекта недоступна"); }
     if let Err(e) = std::fs::create_dir_all(&w.space.root) {
         return ToolOut::fail(format!("Не удалось создать рабочую папку: {e}"));
@@ -1905,7 +1906,7 @@ mod tests {
             temperature: None,
             top_p: None,
             max_tokens: None,
-            reasoning_effort: None,
+            reasoning_effort: None, limits: None
         };
         let space = Workspace::open(&st.paths.data_dir, &chat.id);
         std::fs::create_dir_all(&space.root).unwrap();

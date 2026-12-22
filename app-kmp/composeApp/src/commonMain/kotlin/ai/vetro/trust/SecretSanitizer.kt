@@ -112,6 +112,18 @@ object SecretSanitizer {
         }
     }
 
+    /** A known key starting on a boundary inside [tok] (`…/sk-…`, `host.ghp_…`): from, to and kind. */
+    private fun findPrefixed(tok: String): Triple<Int, Int, Pair<String, String>>? {
+        for (from in tok.indices) {
+            if (from > 0 && tok[from - 1] !in "/.+=") continue
+            var to = from
+            while (to < tok.length && (tok[to].isLetterOrDigit() || tok[to] == '_' || tok[to] == '-')) to++
+            val hit = matchPrefix(tok.substring(from, to)) ?: continue
+            return Triple(from, to, hit)
+        }
+        return null
+    }
+
     private fun matchPrefix(tok: String): Pair<String, String>? = when {
         tok.startsWith("sk-ant-") && tok.length >= 20 -> "anthropic_key" to "ANTHROPIC_API_KEY"
         tok.startsWith("sk-or-") && tok.length >= 20 -> "openrouter_key" to "OPENROUTER_API_KEY"
@@ -252,13 +264,15 @@ object SecretSanitizer {
             if (tok.length < 16) continue
             if (start >= 9 && input.substring(start - 9, start) == "{{SECRET:") continue
             val ctxBefore = input.substring((start - 64).coerceAtLeast(0), start)
-            val matched = matchPrefix(tok)
-            if (matched != null) {
-                found += SecretSpan(start, end, inferVar(ctxBefore, matched.second), matched.first, "high", end - start)
+            val prefixed = findPrefixed(tok)
+            if (prefixed != null) {
+                val (from, to, matched) = prefixed
+                found += SecretSpan(start + from, start + to, inferVar(ctxBefore, matched.second), matched.first, "high", to - from)
                 continue
             }
-            if (isJwt(tok)) {
-                found += SecretSpan(start, end, "JWT_TOKEN", "jwt", "high", end - start)
+            val trimmed = tok.trimEnd('.', '/', '+', '=')
+            if (isJwt(trimmed)) {
+                found += SecretSpan(start, start + trimmed.length, "JWT_TOKEN", "jwt", "high", trimmed.length)
                 continue
             }
             if (tok.length >= 20 && !isUuid(tok) && hasSecretKeyword(ctxBefore)) {

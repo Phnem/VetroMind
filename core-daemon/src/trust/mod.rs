@@ -400,19 +400,20 @@ pub fn allowed_apk_sig_digests() -> Vec<String> {
         .unwrap_or_default()
 }
 
-async fn load_revoked_serials(http: &reqwest::Client) -> HashSet<String> {
+/// Google's list of revoked attestation keys. Without a recent copy a phone cannot be trusted.
+async fn load_revoked_serials(http: &reqwest::Client) -> anyhow::Result<HashSet<String>> {
     let now = now_ms();
     let cache = GOOGLE_REVOCATION_CACHE.get_or_init(|| Mutex::new(None));
     if let Ok(guard) = cache.lock() {
         if let Some((ts, ref set)) = *guard {
             if now.saturating_sub(ts) < REVOCATION_CACHE_TTL_MS {
-                return set.clone();
+                return Ok(set.clone());
             }
         }
     }
-    // Skip network fetch in offline/in-memory unit test mode.
-    if std::env::var("VETRO_SECRET_BACKEND").is_ok_and(|v| v == "memory") {
-        return HashSet::new();
+    // Unit tests run offline.
+    if cfg!(test) {
+        return Ok(HashSet::new());
     }
     if let Ok(resp) = http
         .get(GOOGLE_ATTESTATION_STATUS_URL)
@@ -425,16 +426,18 @@ async fn load_revoked_serials(http: &reqwest::Client) -> HashSet<String> {
                 if let Ok(mut guard) = cache.lock() {
                     *guard = Some((now, parsed.clone()));
                 }
-                return parsed;
+                return Ok(parsed);
             }
         }
     }
     if let Ok(guard) = cache.lock() {
-        if let Some((_, ref set)) = *guard {
-            return set.clone();
+        if let Some((ts, ref set)) = *guard {
+            if now.saturating_sub(ts) < 7 * 24 * 60 * 60 * 1000 {
+                return Ok(set.clone());
+            }
         }
     }
-    HashSet::new()
+    anyhow::bail!("Не удалось получить список отозванных ключей Google. Проверьте интернет и повторите")
 }
 
 pub fn active_device_count(db: &Database) -> usize {
@@ -448,23 +451,22 @@ pub fn active_device_count(db: &Database) -> usize {
     .unwrap_or(0)
 }
 
-fn is_protected_flag_set(conn: &Connection) -> bool {
-    conn.query_row(
-        "SELECT protected_mode_enabled FROM trust_state WHERE singleton=1",
-        [],
-        |r| r.get::<_, i64>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some_and(|v| v != 0)
+fn is_protected_flag_set(conn: &Connection) -> rusqlite::Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT protected_mode_enabled FROM trust_state WHERE singleton=1",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .is_some_and(|v| v != 0))
 }
 
 /// Fail-closed protected mode check: returns true if protected mode was enabled (even if all
 /// devices were revoked and host is in recovery state) OR an active hardware device exists.
 pub fn is_protected_mode_active(db: &Database) -> bool {
     db.with_conn(|conn| {
-        if is_protected_flag_set(conn) {
+        if is_protected_flag_set(conn)? {
             return Ok(true);
         }
         Ok(conn.query_row(
@@ -473,7 +475,34 @@ pub fn is_protected_mode_active(db: &Database) -> bool {
             |r| r.get::<_, bool>(0),
         )?)
     })
-    .unwrap_or(false)
+    // A database that cannot answer must not open the gate.
+    .unwrap_or(true)
+}
+
+/// The registered, still trusted device that signed an incoming transfer. The key comes from this
+/// host's own records, never from the request.
+pub fn transfer_signer(db: &Database, signed_envelope_b64: Option<&str>, host_id: &str, now: i64) -> anyhow::Result<Vec<u8>> {
+    use anyhow::{ensure, Context};
+    let signed = signed_envelope_b64
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .context("Отсутствует подпись манифеста переноса")?;
+    let raw = base64::engine::general_purpose::STANDARD.decode(signed)?;
+    let env = protocol::TrustEnvelope::decode_signed_strict(&raw)?;
+    ensure!(env.host_id == host_id, "Подпись выдана для другого хоста");
+    ensure!(now <= env.expires_at && now + 5_000 >= env.issued_at, "Срок подписи переноса истёк или ещё не наступил");
+    let key: Option<String> = db.with_conn(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT p256_public_key_b64 FROM trust_devices
+                 WHERE device_id=?1 AND key_id=?2 AND host_id=?3 AND revoked_at_ms IS NULL AND hardware_backed=1",
+                rusqlite::params![env.device_id, env.key_id, host_id],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })?;
+    let key = key.context("Подпись сделана незарегистрированным или отозванным устройством")?;
+    Ok(base64::engine::general_purpose::STANDARD.decode(key)?)
 }
 
 pub fn is_recovery_required(db: &Database) -> bool {
@@ -1510,7 +1539,10 @@ async fn register_device_handler(
     let root_refs: Vec<&str> = owned_roots.iter().map(String::as_str).collect();
     let apk_sigs_owned = allowed_apk_sig_digests();
     let apk_sigs: Vec<&str> = apk_sigs_owned.iter().map(String::as_str).collect();
-    let revoked = load_revoked_serials(&st.http).await;
+    let revoked = match load_revoked_serials(&st.http).await {
+        Ok(list) => list,
+        Err(e) => return err(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+    };
     let policy = AttestationPolicy {
         allowed_root_spki_hashes: &root_refs,
         allowed_packages: DEFAULT_ALLOWED_ANDROID_PACKAGES,
@@ -1597,7 +1629,10 @@ async fn rotate_device_handler(
     let root_refs: Vec<&str> = owned_roots.iter().map(String::as_str).collect();
     let apk_sigs_owned = allowed_apk_sig_digests();
     let apk_sigs: Vec<&str> = apk_sigs_owned.iter().map(String::as_str).collect();
-    let revoked = load_revoked_serials(&st.http).await;
+    let revoked = match load_revoked_serials(&st.http).await {
+        Ok(list) => list,
+        Err(e) => return err(StatusCode::SERVICE_UNAVAILABLE, e.to_string()),
+    };
     let policy = AttestationPolicy {
         allowed_root_spki_hashes: &root_refs,
         allowed_packages: DEFAULT_ALLOWED_ANDROID_PACKAGES,
@@ -1845,6 +1880,13 @@ struct ApprovedProxyBody {
     request: proxy::SecretProxyRequest,
 }
 
+/// Everything that shapes the outgoing request, in a stable order, so none of it can be swapped
+/// after the phone has signed.
+fn proxy_canonical(request: &proxy::SecretProxyRequest) -> String {
+    let headers: std::collections::BTreeMap<_, _> = request.headers.iter().collect();
+    json!([request.url, request.inject_header, request.inject_prefix, headers]).to_string()
+}
+
 async fn secret_proxy_handler(
     State(st): State<Arc<AppState>>,
     Json(body): Json<ApprovedProxyBody>,
@@ -1860,7 +1902,7 @@ async fn secret_proxy_handler(
         cwd: "".into(),
         target_path: "".into(),
         destination: body.request.approved_host.clone(),
-        params_canonical: body.request.url.clone(),
+        params_canonical: proxy_canonical(&body.request),
         content_sha256: hex::encode(Sha256::digest(
             body.request.body.as_deref().unwrap_or("").as_bytes(),
         )),

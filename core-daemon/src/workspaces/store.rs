@@ -76,6 +76,15 @@ pub struct BranchDiffReport {
     pub items: Vec<BranchDiffItem>,
 }
 
+/// A path component that Windows or macOS would resolve to git metadata or to a parent folder:
+/// `.GIT`, `.git.`, `.git `, `git~1`, or a name made only of dots and spaces.
+pub fn is_unsafe_component(name: &str) -> bool {
+    let trimmed = name.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    trimmed.is_empty()
+        || trimmed == ".git"
+        || trimmed.strip_prefix("git~").is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 pub fn normalize_rel_path(raw: &str) -> Result<String> {
     let cleaned = raw.trim().replace('\\', "/");
     ensure!(
@@ -88,7 +97,7 @@ pub fn normalize_rel_path(raw: &str) -> Result<String> {
             Component::CurDir => {}
             Component::Normal(p) => {
                 let s = p.to_str().ok_or_else(|| anyhow!("Некорректный UTF-8 в пути"))?;
-                ensure!(s != ".git", "Запись в .git запрещена");
+                ensure!(!is_unsafe_component(s), "Запись в .git запрещена");
                 parts.push(s.to_owned());
             }
             _ => bail!("Путь выходит за пределы рабочей копии: «{raw}»"),
@@ -825,5 +834,21 @@ mod tests {
         let applied = ws.apply_to_project(&proj).unwrap();
         assert_eq!(applied, vec!["hello.txt"]);
         assert_eq!(std::fs::read(proj.join("hello.txt")).unwrap(), b"hello variant A\n");
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn git_aliases_and_dot_names_are_unsafe() {
+        for name in [".git", ".GIT", ".git.", ".git ", "git~1", "GIT~12", "..", ". ."] {
+            assert!(is_unsafe_component(name), "{name:?}");
+        }
+        for name in [".gitignore", ".github", "git", "git~", "a.git", "src"] {
+            assert!(!is_unsafe_component(name), "{name:?}");
+        }
+        assert!(normalize_rel_path("sub/.Git./config").is_err());
     }
 }

@@ -593,7 +593,7 @@ fn resolve_safe(canon_root: &Path, raw: &str) -> Result<(PathBuf, String)> {
             Component::CurDir => {}
             Component::Normal(p) => {
                 let s = p.to_str().ok_or_else(|| anyhow!("Некорректный UTF-8"))?;
-                ensure!(s != ".git", "Доступ к .git запрещён");
+                ensure!(!crate::workspaces::store::is_unsafe_component(s), "Доступ к .git запрещён");
                 parts.push(s.to_owned());
             }
             _ => bail!("Путь выходит за пределы проекта: «{raw}»"),
@@ -1019,7 +1019,11 @@ fn parse_pdf_summary(bytes: &[u8]) -> (Vec<PdfPageSummary>, usize) {
     // Split streams (`stream` ... `endstream`) and extract PDF literal text operators `(...) Tj` / `[...] TJ`.
     let mut pos = 0usize;
     let mut page_texts: Vec<String> = Vec::new();
-    while let Some(s_rel) = raw[pos..].find("stream") {
+    // Offsets come from the bytes: a lossy copy of binary data has different ones.
+    let find = |from: usize, needle: &[u8]| -> Option<usize> {
+        bytes.get(from..)?.windows(needle.len()).position(|w| w == needle)
+    };
+    while let Some(s_rel) = find(pos, b"stream") {
         let s_idx = pos + s_rel + 6;
         let data_start = if bytes.get(s_idx..s_idx + 2) == Some(b"\r\n") {
             s_idx + 2
@@ -1029,7 +1033,7 @@ fn parse_pdf_summary(bytes: &[u8]) -> (Vec<PdfPageSummary>, usize) {
             pos = s_idx;
             continue;
         };
-        let Some(e_rel) = raw[data_start..].find("endstream") else {
+        let Some(e_rel) = find(data_start, b"endstream") else {
             break;
         };
         let stream_bytes = &bytes[data_start..data_start + e_rel];
@@ -1170,8 +1174,8 @@ fn extract_pdf_tj_text(stream: &str) -> String {
                 }
             }
             // Only collect strings followed closely by Tj or TJ
-            let lookahead = &stream[i..stream.len().min(i + 24)];
-            if lookahead.contains("Tj") || lookahead.contains("TJ") || lookahead.contains(']') {
+            let lookahead = &bytes[i..bytes.len().min(i + 24)];
+            if lookahead.windows(2).any(|w| w == b"Tj" || w == b"TJ") || lookahead.contains(&b']') {
                 if !out.is_empty() {
                     out.push('\n');
                 }
@@ -1337,5 +1341,20 @@ mod tests {
         }
         assert!(!combined.contains('\u{FFFD}'));
         assert!(combined.ends_with("после маскирования секрета!\n"));
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn binary_pdf_bytes_and_cyrillic_do_not_panic() {
+        let mut pdf = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\xff\xfe\xfd\n1 0 obj\nstream\n".to_vec();
+        pdf.extend_from_slice(b"(Hello) Tj\nendstream\n");
+        parse_pdf_summary(&pdf);
+        for padding in 0..30 {
+            extract_pdf_tj_text(&format!("(a){}{}", " ".repeat(padding), "я".repeat(30)));
+        }
     }
 }

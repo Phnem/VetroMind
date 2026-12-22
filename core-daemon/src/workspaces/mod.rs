@@ -563,6 +563,15 @@ async fn apply_fork_handler(
         return err(StatusCode::NOT_FOUND, "Проект не найден");
     };
     if crate::trust::is_protected_mode_active(&st.db) {
+        // The approval covers the changes themselves, not just the question that produced them.
+        let diff = rec
+            .branch_id
+            .as_deref()
+            .and_then(|bid| store::BranchWorkspace::open(&st.paths.data_dir, bid).ok())
+            .and_then(|ws| ws.diff_against_project(&root).ok());
+        let Some(diff) = diff else {
+            return err(StatusCode::BAD_REQUEST, "Не удалось вычислить diff форка");
+        };
         let op = crate::trust::protocol::HitlOperationPayload {
             policy_version: 1,
             tool_id: "optimistic_fork_apply".into(),
@@ -571,8 +580,8 @@ async fn apply_fork_handler(
             cwd: root.to_string_lossy().into_owned(),
             target_path: rec.branch_id.clone().unwrap_or_default(),
             destination: rec.project_id.clone(),
-            params_canonical: format!("question_id={question_id}"),
-            content_sha256: store::sha256_hex(question_id.as_bytes()),
+            params_canonical: format!("question_id={question_id};files={}", diff.items.len()),
+            content_sha256: store::sha256_hex(serde_json::to_string(&diff).unwrap_or_default().as_bytes()),
             file_snapshot_sha256: "".into(),
             amount_display: "".into(),
             secret_names: vec![],
@@ -705,8 +714,6 @@ async fn begin_import_handler(
 #[derive(Deserialize)]
 struct ImportSealedBody {
     envelope: transfer::EncryptedTransferEnvelope,
-    #[serde(default)]
-    signer_p256_public_b64: Option<String>,
 }
 
 async fn import_sealed_handler(
@@ -716,14 +723,16 @@ async fn import_sealed_handler(
     let Ok((host_sk, _)) = crate::trust::host_x25519_keypair(&st.secrets) else {
         return err(StatusCode::INTERNAL_SERVER_ERROR, "Не удалось получить ключ X25519 хоста");
     };
-    let signer_bytes = match body.signer_p256_public_b64.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        Some(b64_pk) => match base64::engine::general_purpose::STANDARD.decode(b64_pk) {
-            Ok(pk) => Some(pk),
-            Err(_) => return err(StatusCode::BAD_REQUEST, "Некорректный base64 ключа подписи P-256"),
-        },
-        None => None,
-    };
     let host_id = st.pairing.host_id();
+    let signer_bytes = if crate::trust::is_protected_mode_active(&st.db) {
+        let signed = body.envelope.signed_envelope_b64.as_deref();
+        match crate::trust::transfer_signer(&st.db, signed, &host_id, now_ms()) {
+            Ok(pk) => Some(pk),
+            Err(e) => return err(StatusCode::FORBIDDEN, e.to_string()),
+        }
+    } else {
+        None
+    };
     let chunks = match transfer::open_sealed_bundle(
         &body.envelope,
         &host_id,
@@ -793,6 +802,9 @@ async fn publish_import_handler(
         return err(StatusCode::NOT_FOUND, "Целевой проект не найден");
     };
     if crate::trust::is_protected_mode_active(&st.db) {
+        let Ok((manifest_hash, summary)) = transfer::publish_binding(&st.db, &transfer_id) else {
+            return err(StatusCode::NOT_FOUND, "Перенос не найден");
+        };
         let op = crate::trust::protocol::HitlOperationPayload {
             policy_version: 1,
             tool_id: "workspace_transfer_publish".into(),
@@ -801,8 +813,8 @@ async fn publish_import_handler(
             cwd: root.to_string_lossy().into_owned(),
             target_path: transfer_id.clone(),
             destination: body.target_project_id.clone(),
-            params_canonical: format!("transfer_id={transfer_id}"),
-            content_sha256: store::sha256_hex(transfer_id.as_bytes()),
+            params_canonical: summary,
+            content_sha256: manifest_hash,
             file_snapshot_sha256: "".into(),
             amount_display: "".into(),
             secret_names: vec![],

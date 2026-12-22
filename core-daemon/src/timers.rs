@@ -492,6 +492,10 @@ pub fn fire_timer_at(
         &timer.model_id,
         &timer.task,
         timer.permissions.agent,
+        crate::agent::RunLimits {
+            allow_network: timer.permissions.allow_network,
+            allow_tools: timer.permissions.allow_tools.clone(),
+        },
         &request_id,
     ) {
         let msg = e.to_string();

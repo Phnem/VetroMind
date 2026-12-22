@@ -1410,7 +1410,7 @@ async fn append_chat_message(
     Path(chat_id): Path<String>,
     Json(body): Json<AppendMessageBody>,
 ) -> Response {
-    let _starting = st.agent.starting.lock().unwrap();
+    let _starting = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if st.agent.active_in(&chat_id) || crate::agent::queue::pending(&st.db, &chat_id).unwrap_or(true) {
         return err_resp(StatusCode::CONFLICT, "Чат занят");
     }
@@ -1437,7 +1437,7 @@ struct HistorySelection {
 async fn open_history_branch(
     State(st): State<Arc<AppState>>, Path(chat): Path<String>, Json(body): Json<HistorySelection>,
 ) -> Response {
-    let _starting = st.agent.starting.lock().unwrap();
+    let _starting = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if st.agent.active_in(&chat) || crate::agent::queue::pending(&st.db, &chat).unwrap_or(true) {
         return err_resp(StatusCode::CONFLICT, "Чат занят");
     }
@@ -1460,7 +1460,7 @@ struct BranchBody {
 async fn switch_chat_branch(
     State(st): State<Arc<AppState>>, Path(chat): Path<String>, Json(body): Json<BranchBody>,
 ) -> Response {
-    let _starting = st.agent.starting.lock().unwrap();
+    let _starting = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if st.agent.active_in(&chat) || crate::agent::queue::pending(&st.db, &chat).unwrap_or(true) {
         return err_resp(StatusCode::CONFLICT, "Чат занят");
     }
@@ -1485,7 +1485,7 @@ struct RevisionBody {
 async fn commit_chat_revision(
     State(st): State<Arc<AppState>>, Path(chat_id): Path<String>, Json(body): Json<RevisionBody>,
 ) -> Response {
-    let _starting = st.agent.starting.lock().unwrap();
+    let _starting = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if st.agent.active_in(&chat_id) || crate::agent::queue::pending(&st.db, &chat_id).unwrap_or(true) {
         return err_resp(StatusCode::CONFLICT, "Чат занят");
     }

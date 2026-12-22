@@ -308,10 +308,50 @@ pub struct StartRun {
     pub max_tokens: Option<u32>,
     #[serde(default)]
     pub reasoning_effort: Option<String>,
+    /// Narrows the tools of a run started without the user watching (a timer). It can only take away.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<RunLimits>,
 }
 
-async fn start_run(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -> Response {
-    let _starting = st.agent.starting.lock().unwrap();
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct RunLimits {
+    pub allow_network: bool,
+    pub allow_tools: Vec<String>,
+}
+
+impl RunLimits {
+    /// Tools that stay on this computer and cannot widen their own permissions.
+    const LOCAL: [&'static str; 15] = [
+        "list_files", "read_file", "search_files", "write_file", "edit_file", "splice_edit", "delete_file",
+        "file_map", "context_map", "peek", "ask_user", "forget", "load_skill", "timer_list", "timer_cancel",
+    ];
+
+    pub fn permits(&self, tool: &str) -> bool {
+        // A deferred run must never schedule another one with wider permissions.
+        if tool == "timer_set" {
+            return false;
+        }
+        if matches!(tool, "ask_user" | "forget") {
+            return true;
+        }
+        (self.allow_network || Self::LOCAL.contains(&tool))
+            && (self.allow_tools.is_empty() || self.allow_tools.iter().any(|t| t == tool))
+    }
+}
+
+/// Secrets leave the message before it is titled, fingerprinted, queued or stored.
+fn scrub(req: &mut StartRun) {
+    let (clean, findings) = crate::trust::sanitize::SanitizedText::from_untrusted(&req.text);
+    if !findings.is_empty() {
+        tracing::warn!(count = findings.len(), "Redacted secret(s) from an incoming message");
+        req.text = clean.into_string();
+    }
+}
+
+async fn start_run(State(st): State<Arc<AppState>>, Json(mut req): Json<StartRun>) -> Response {
+    scrub(&mut req);
+    let _starting = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if req.after_run.is_some() {
         return fail(StatusCode::BAD_REQUEST, "Используйте очередь чата");
     }
@@ -735,6 +775,10 @@ impl Worker {
         }
     }
 
+    pub(crate) fn permits(&self, tool: &str) -> bool {
+        self.req.limits.as_ref().is_none_or(|limits| limits.permits(tool))
+    }
+
     async fn ensure_model(&mut self) -> Result<()> {
         if self.req.model.is_empty() || self.req.model == "auto" {
             let running = self.st.backends.list_running().await;
@@ -773,6 +817,7 @@ impl Worker {
             self.migrate_context(boundary).await?;
         }
         let mut tool_defs = tools::definitions(&self.st, self.req.agent, self.req.model.starts_with("api:"));
+        tool_defs.retain(|d| self.permits(d["function"]["name"].as_str().unwrap_or_default()));
         self.memory.enabled = self.req.agent && self.req.forget.unwrap_or_else(|| {
             let settings = self.st.db.load_settings().unwrap_or_default();
             settings.agent_forget_enabled && !settings.agent_forget_excluded_models.contains(&self.req.model)
@@ -1451,7 +1496,7 @@ impl Worker {
             created_at_ms: chrono::Utc::now().timestamp_millis(),
         };
         // The chat may have been deleted while the run was going: nothing to save then.
-        let _starting = self.st.agent.starting.lock().unwrap();
+        let _starting = self.st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let commit = match &self.revision {
             Some(draft) if status == "done" && !body.trim().is_empty() => Some(self.st.db.commit_revision(draft, &record)),
             Some(_) => None,
@@ -1582,5 +1627,22 @@ mod tests {
         assert_eq!(snap["text"], "при");
         assert_eq!(rx.try_recv().unwrap()["d"], "вет");
         assert!(rx.try_recv().is_err());
+    }
+}
+
+#[cfg(test)]
+mod security_tests {
+    use super::*;
+
+    #[test]
+    fn a_deferred_run_cannot_widen_its_own_permissions() {
+        let offline = RunLimits::default();
+        assert!(offline.permits("read_file") && offline.permits("ask_user"));
+        for tool in ["timer_set", "run_command", "web_search", "open_app", "mcp__server__tool"] {
+            assert!(!offline.permits(tool), "{tool}");
+        }
+        let narrowed = RunLimits { allow_network: true, allow_tools: vec!["web_search".into()] };
+        assert!(narrowed.permits("web_search") && !narrowed.permits("write_file"));
+        assert!(!RunLimits { allow_network: true, allow_tools: vec!["timer_set".into()] }.permits("timer_set"));
     }
 }

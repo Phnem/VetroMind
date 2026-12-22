@@ -73,7 +73,7 @@ pub(super) fn receipt(st: &AppState, req: &StartRun) -> Result<Option<Response>>
 // Read-only acknowledgement recovery. An older host will return 404 instead of
 // accepting a second billable generation after a lost POST response.
 pub(super) async fn lookup(State(st): State<Arc<AppState>>, Json(req): Json<StartRun>) -> Response {
-    let _gate = st.agent.starting.lock().unwrap();
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match receipt(&st, &req) {
         Ok(Some(response)) => response,
         Ok(None) => StatusCode::NOT_FOUND.into_response(),
@@ -143,7 +143,7 @@ pub(super) async fn list(
     State(st): State<Arc<AppState>>,
     UrlPath(chat): UrlPath<String>,
 ) -> Response {
-    let _gate = st.agent.starting.lock().unwrap();
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let items = st.db.with_conn(|c| {
         let mut stmt = c.prepare(
             "SELECT id, json_extract(payload,'$.text'), json_extract(payload,'$.model')
@@ -241,9 +241,10 @@ fn push(st: &Arc<AppState>, chat: &str, req: StartRun) -> Result<Response> {
 pub(super) async fn enqueue(
     State(st): State<Arc<AppState>>,
     UrlPath(chat): UrlPath<String>,
-    Json(req): Json<StartRun>,
+    Json(mut req): Json<StartRun>,
 ) -> Response {
-    let _gate = st.agent.starting.lock().unwrap();
+    super::scrub(&mut req);
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     push(&st, &chat, req).unwrap_or_else(|e| fail(StatusCode::CONFLICT, e.to_string()))
 }
 
@@ -251,7 +252,7 @@ pub(super) async fn resume(
     State(st): State<Arc<AppState>>,
     UrlPath(chat): UrlPath<String>,
 ) -> Response {
-    let _gate = st.agent.starting.lock().unwrap();
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if st.agent.active_in(&chat) {
         return fail(StatusCode::CONFLICT, "Чат занят");
     }
@@ -262,7 +263,7 @@ pub(super) async fn remove(
     State(st): State<Arc<AppState>>,
     UrlPath((chat, id)): UrlPath<(String, String)>,
 ) -> Response {
-    let _gate = st.agent.starting.lock().unwrap();
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     match st.db.with_conn(|c|Ok(c.execute("UPDATE chat_requests SET payload=NULL WHERE chat_id=?1 AND id=?2 AND payload IS NOT NULL",params![chat,id])?)){
         Ok(1)=>StatusCode::NO_CONTENT.into_response(),
         Ok(_)=>fail(StatusCode::CONFLICT,"Запрос уже не в очереди"),
@@ -278,10 +279,10 @@ pub(crate) fn enqueue_deferred(
     model_id: &str,
     task: &str,
     agent: bool,
+    limits: super::RunLimits,
     request_id: &str,
 ) -> Result<()> {
-    let _gate = st.agent.starting.lock().unwrap();
-    let req = StartRun {
+    let mut req = StartRun {
         request_id: Some(request_id.to_owned()),
         after_run: None,
         project_id,
@@ -297,7 +298,10 @@ pub(crate) fn enqueue_deferred(
         top_p: None,
         max_tokens: None,
         reasoning_effort: None,
+        limits: Some(limits),
     };
+    super::scrub(&mut req);
+    let _gate = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if receipt(st, &req)?.is_some() {
         return Ok(());
     }
@@ -438,7 +442,7 @@ mod tests {
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
                     {
-                        let _lock = st.agent.starting.lock().unwrap();
+                        let _lock = st.agent.starting.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                         if !st.agent.active_in(chat) {
                             return;
                         }
