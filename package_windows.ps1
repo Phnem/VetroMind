@@ -1,4 +1,6 @@
-# Run after :composeApp:packageMsi and :composeApp:assembleRelease. Needs a JDK (java, jar) on PATH.
+# Run after :composeApp:createDistributable, :composeApp:packageMsi and :composeApp:assembleRelease.
+# packageMsi alone leaves an older program folder behind, and that folder is what gets signed here.
+# Needs a JDK (java, jar) on PATH.
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'app-kmp\composeApp\build'
 $out = Join-Path $PSScriptRoot 'app-kmp\build\release-084'

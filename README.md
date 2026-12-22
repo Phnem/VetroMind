@@ -82,10 +82,10 @@
 Соберите Rust командой cargo build --release --locked в core-daemon. В PowerShell из корня проекта выполните следующие команды при настроенной подписи Android и установленном WiX 3.
 
     $env:VETRO_HOSTD = (Resolve-Path core-daemon/target/release/vetro-hostd.exe).Path
-    .\app-kmp\gradlew.bat -p app-kmp :composeApp:assembleRelease :composeApp:desktopTest :composeApp:packageMsi
+    .\app-kmp\gradlew.bat -p app-kmp :composeApp:assembleRelease :composeApp:desktopTest :composeApp:createDistributable :composeApp:packageMsi
     .\package_windows.ps1
 
-Результаты и контрольные суммы находятся в app-kmp/build/release-07. Скрипт добавляет действие Finish к MSI и собирает EXE с помощью C#-компилятора .NET Framework.
+Для пакета тихого обновления скрипту нужен закрытый ключ подписи (app-kmp/update-signing.key или путь в VETRO_UPDATE_KEY), а также java и jar в PATH. Результаты и контрольные суммы находятся в app-kmp/build/release-084. Скрипт добавляет действие Finish к MSI и собирает EXE с помощью C#-компилятора .NET Framework.
 
 ## История 0.2-Alpha
 - **Первый запуск с выбором языка (`EN` / `RU`)** на всех устройствах (Desktop и Android) и полная локализация интерфейса.
