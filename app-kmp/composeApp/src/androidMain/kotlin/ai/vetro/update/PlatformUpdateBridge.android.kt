@@ -10,7 +10,6 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.content.FileProvider
 import androidx.core.content.pm.PackageInfoCompat
 import java.io.File
 import java.security.MessageDigest
@@ -20,8 +19,6 @@ actual fun updateCacheDir(): File {
     return File(ctx?.cacheDir ?: File(System.getProperty("java.io.tmpdir")), "updates")
 }
 
-actual fun updateFileExtension(): String = "apk"
-
 actual fun isUnmeteredNetwork(): Boolean {
     val ctx = AndroidPlatformHolder.appContext?.get() ?: return false
     val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
@@ -30,7 +27,23 @@ actual fun isUnmeteredNetwork(): Boolean {
     return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
 }
 
-actual fun verifyDownloadedPackage(file: File): PackageVerdict {
+// Android keeps the program itself: a new version goes in through PackageInstaller, not beside this one.
+actual fun stagesSilently(): Boolean = false
+
+actual fun stageUpdate(file: File, release: UpdateRelease): File = file
+
+actual fun stagedUpdate(release: UpdateRelease): File? = null
+
+actual fun updateFailedToStart(release: UpdateRelease): Boolean = false
+
+actual fun restartIntoUpdate(hidden: Boolean, onBeforeExit: () -> Unit): Boolean = false
+
+actual fun installsInBackground(): Boolean =
+    AndroidPlatformHolder.appContext?.get()?.let(::installsWithoutAsking) == true
+
+actual fun verifyDownloadedPackage(file: File, release: UpdateRelease): PackageVerdict = verifyApk(file)
+
+internal fun verifyApk(file: File): PackageVerdict {
     val ctx = AndroidPlatformHolder.appContext?.get()
         ?: return PackageVerdict.Rejected("missing android context")
     val pm = ctx.packageManager
@@ -72,21 +85,7 @@ actual fun openInstallPermissionSettings(): Boolean {
 
 actual fun launchSystemInstaller(file: File, onBeforeExit: () -> Unit): Boolean {
     val ctx = AndroidPlatformHolder.appContext?.get() ?: return false
-    // HyperOS / MIUI safeguard from Vetro Collection: abandon any stalled PackageInstaller sessions first.
-    runCatching {
-        val pi = ctx.packageManager.packageInstaller
-        pi.mySessions.forEach { info ->
-            runCatching { pi.abandonSession(info.sessionId) }
-        }
-    }
-    return runCatching {
-        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, "application/vnd.android.package-archive")
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-        ctx.startActivity(intent)
-        true
-    }.getOrDefault(false)
+    return commitApk(ctx, file, quiet = false)
 }
 
 @Suppress("DEPRECATION")

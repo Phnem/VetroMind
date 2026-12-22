@@ -14,6 +14,7 @@ import ai.vetro.ui.theme.VetroRadii
 import ai.vetro.update.AppUpdateManager
 import ai.vetro.update.AppUpdateState
 import ai.vetro.update.UpdateFailureKind
+import ai.vetro.update.installsInBackground
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -60,7 +61,11 @@ fun AppUpdateFloatingBanner(
     val isEn = vetroStrings().langCode == "en"
 
     val release = state.activeRelease()
-    val visible = release != null && (
+    // A silent update says nothing until it is in place.
+    val quiet = release?.silent == true && (
+        state is AppUpdateState.Available || state is AppUpdateState.Downloading || state is AppUpdateState.Verifying
+        )
+    val visible = release != null && !quiet && (
         release.tag != dismissedTag ||
             state is AppUpdateState.Downloading ||
             state is AppUpdateState.Verifying ||
@@ -173,8 +178,11 @@ fun AppUpdateFloatingBanner(
 
                     is AppUpdateState.Ready -> {
                         VetroPrimaryButton(
-                            text = if (isEn) "Install now" else "Установить",
-                            icon = Icons.Rounded.InstallDesktop,
+                            text = when {
+                                currentState.release.silent -> if (isEn) "Restart now" else "Перезапустить"
+                                else -> if (isEn) "Install now" else "Установить"
+                            },
+                            icon = if (currentState.release.silent) Icons.Rounded.Refresh else Icons.Rounded.InstallDesktop,
                             height = 34.dp,
                             onClick = { AppUpdateManager.install() },
                         )
@@ -364,7 +372,10 @@ fun AppUpdateSettingsCard() {
 
                     is AppUpdateState.Ready -> {
                         VetroPrimaryButton(
-                            text = if (isEn) "Install ${s.release.tag}" else "Установить ${s.release.tag}",
+                            text = when {
+                                s.release.silent -> if (isEn) "Restart into ${s.release.tag}" else "Перезапустить на ${s.release.tag}"
+                                else -> if (isEn) "Install ${s.release.tag}" else "Установить ${s.release.tag}"
+                            },
                             icon = Icons.Rounded.SystemUpdateAlt,
                             onClick = { AppUpdateManager.install() },
                         )
@@ -426,7 +437,13 @@ private fun subtitleForState(state: AppUpdateState, isEn: Boolean): String = whe
 
     is AppUpdateState.Verifying -> if (isEn) "Verifying SHA-256 & package signature…" else "Проверка SHA-256 и подписи пакета…"
 
-    is AppUpdateState.Ready -> if (isEn) {
+    is AppUpdateState.Ready -> if (state.release.silent) {
+        if (isEn) "Already in place. It takes effect at the next start."
+        else "Уже на месте. Заработает при следующем запуске."
+    } else if (installsInBackground()) {
+        if (isEn) "Downloaded. It goes in by itself once the app is closed for a few minutes."
+        else "Скачано. Встанет само, когда приложение будет свёрнуто несколько минут."
+    } else if (isEn) {
         "Verified and ready to install (${state.release.assetName})."
     } else {
         "Проверено и готово к установке (${state.release.assetName})."
@@ -438,7 +455,9 @@ private fun subtitleForState(state: AppUpdateState, isEn: Boolean): String = whe
         "Разрешите установку обновлений из Vetro Mind в системных настройках."
     }
 
-    is AppUpdateState.Installing -> if (isEn) "Launching system installer…" else "Запуск системного установщика…"
+    is AppUpdateState.Installing -> if (state.release.silent) {
+        if (isEn) "Restarting…" else "Перезапуск…"
+    } else if (isEn) "Launching system installer…" else "Запуск системного установщика…"
 
     is AppUpdateState.Failed -> {
         val base = when (state.kind) {

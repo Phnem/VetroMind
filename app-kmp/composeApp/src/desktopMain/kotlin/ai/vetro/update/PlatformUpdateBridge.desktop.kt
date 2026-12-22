@@ -2,6 +2,7 @@ package ai.vetro.update
 
 import ai.vetro.PlatformKind
 import ai.vetro.currentPlatform
+import okhttp3.Request
 import java.awt.Desktop
 import java.io.File
 import java.io.FileInputStream
@@ -13,18 +14,49 @@ actual fun updateCacheDir(): File {
     return File(base, "updates")
 }
 
-actual fun updateFileExtension(): String = when (currentPlatform()) {
-    PlatformKind.Windows -> "msi"
-    PlatformKind.Linux -> "deb"
-    PlatformKind.MacOs -> "dmg"
-    PlatformKind.Android -> "apk"
-}
-
 actual fun isUnmeteredNetwork(): Boolean = true
 
-actual fun verifyDownloadedPackage(file: File): PackageVerdict {
+actual fun stagesSilently(): Boolean = SilentInstall.current.supported
+
+actual fun installsInBackground(): Boolean = false
+
+actual fun stageUpdate(file: File, release: UpdateRelease): File = SilentInstall.current.stage(file, release.tag)
+
+actual fun stagedUpdate(release: UpdateRelease): File? = SilentInstall.current.staged(release.tag)
+
+actual fun updateFailedToStart(release: UpdateRelease): Boolean = SilentInstall.current.failedToStart(release.tag)
+
+actual fun restartIntoUpdate(hidden: Boolean, onBeforeExit: () -> Unit): Boolean {
+    // The host first: it runs from the folder that is about to be left.
+    runCatching { onBeforeExit() }
+    val code = runCatching { SilentInstall.current.restart(hidden) }.getOrNull() ?: return false
+    Thread {
+        Thread.sleep(350)
+        exitProcess(code)
+    }.start()
+    return true
+}
+
+private fun signatureText(url: String): String? = runCatching {
+    ChunkedDownloader.defaultHttp11Client().newCall(Request.Builder().url(url).build()).execute().use { response ->
+        response.body?.takeIf { response.isSuccessful }?.source()?.let { source ->
+            source.request(MAX_SIGNATURE_BYTES)
+            source.buffer.readUtf8(minOf(source.buffer.size, MAX_SIGNATURE_BYTES))
+        }
+    }
+}.getOrNull()
+
+private const val MAX_SIGNATURE_BYTES = 4096L
+
+actual fun verifyDownloadedPackage(file: File, release: UpdateRelease): PackageVerdict {
     if (!file.isFile || file.length() < 64 * 1024) {
         return PackageVerdict.Rejected("installer file is missing or truncated")
+    }
+    if (release.silent) {
+        val signature = release.signatureUrl?.let(::signatureText)
+            ?: return PackageVerdict.Rejected("the signature could not be read")
+        return if (UpdateSignature.matches(file, release.tag, signature)) PackageVerdict.Ok
+        else PackageVerdict.Rejected("the signature does not match")
     }
     if (currentPlatform() == PlatformKind.Windows) {
         // Verify MSI OLE Compound File magic header: D0 CF 11 E0 A1 B1 1A E1

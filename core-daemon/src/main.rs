@@ -230,6 +230,7 @@ async fn main() -> Result<()> {
             tokio::select! {
                 _ = tokio::signal::ctrl_c() => {},
                 _ = desktop_shutdown(), if desktop_control => {},
+                _ = api::STOP.notified() => {},
             }
             tracing::info!(
                 "Shutting down Vetro Mind Host daemon, stopping active inference backends..."
@@ -241,6 +242,11 @@ async fn main() -> Result<()> {
             state.mcp.shutdown_all().await;
             state.sites.stop_all().await;
             state.backends.stop_all().await;
+            // A phone's live connection would otherwise keep the finished process, and its files, around.
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                std::process::exit(0);
+            });
         })
         .await?;
 

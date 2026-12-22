@@ -1,6 +1,8 @@
 package ai.vetro
 
 import ai.vetro.model.HostHealth
+import ai.vetro.update.ReleaseVersion
+import ai.vetro.update.SilentInstall
 import java.io.File
 import java.net.ConnectException
 import java.net.HttpURLConnection
@@ -27,6 +29,8 @@ internal class DesktopHost(
     private val executable: () -> File = ::hostExecutable,
     private val port: Int = 11435,
     private val dataDir: File? = null,
+    /** After a silent update the host of the version before may still be running; it gives way. */
+    private val replaceOlder: () -> Boolean = { SilentInstall.current.underLauncher },
 ) : LocalHost {
     private val lock = Mutex()
     private val json = Json { ignoreUnknownKeys = true }
@@ -56,8 +60,29 @@ internal class DesktopHost(
         }
     }
 
+    private suspend fun retire() {
+        val connection = URI("http://127.0.0.1:$port/api/v1/host/stop").toURL()
+            .openConnection(Proxy.NO_PROXY) as HttpURLConnection
+        val accepted = runCatching {
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 700
+            connection.readTimeout = 3000
+            connection.responseCode == 204
+        }.getOrDefault(false)
+        connection.disconnect()
+        if (!accepted) return
+        repeat(60) {
+            delay(250)
+            if (runCatching { probe() == null }.getOrDefault(false)) return
+        }
+    }
+
     override suspend fun start() = withContext(Dispatchers.IO) {
         lock.withLock {
+            val running = probe()
+            if (running != null && !ownsHost && replaceOlder() && ReleaseVersion.isNewer(AppMeta.VERSION, running.version)) {
+                retire()
+            }
             if (probe() != null) {
                 if (crashed) child = null
                 return@withLock

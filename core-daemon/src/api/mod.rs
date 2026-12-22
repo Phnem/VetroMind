@@ -281,6 +281,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/remote/selftest", post(remote_selftest))
         .route("/api/v1/cloudflare/oauth/start", post(cloudflare_oauth_start))
         .route("/api/v1/cloudflare/oauth/callback", get(cloudflare_oauth_callback))
+        .route("/api/v1/host/stop", post(stop_host))
         // Unified Update System (Vetro Collection principles)
         .route("/api/v1/updates/status", get(updates_status))
         // Live WebSocket stream
@@ -2572,6 +2573,18 @@ async fn network_diagnostics(State(st): State<Arc<AppState>>) -> impl IntoRespon
 }
 
 // ---- Unified Update System ----
+
+/// The host is deliberately left running when the window goes. After a silent update the newer app asks
+/// the older host to give way.
+pub static STOP: tokio::sync::Notify = tokio::sync::Notify::const_new();
+
+async fn stop_host(ConnectInfo(addr): ConnectInfo<SocketAddr>, headers: axum::http::HeaderMap) -> Response {
+    if !is_local_request(&addr, &headers) {
+        return err_resp(StatusCode::FORBIDDEN, "Остановить хост можно только на нём самом");
+    }
+    STOP.notify_one();
+    StatusCode::NO_CONTENT.into_response()
+}
 
 async fn updates_status(State(st): State<Arc<AppState>>) -> impl IntoResponse {
     let settings = st.db.load_settings().unwrap_or_default();

@@ -42,3 +42,5 @@ Thumbs.db
 tunnel/target/
 app-kmp/composeApp/src/androidMain/jniLibs/
 relay/cloudflare/.wrangler/
+# Private key that signs silent update packages
+update-signing.key

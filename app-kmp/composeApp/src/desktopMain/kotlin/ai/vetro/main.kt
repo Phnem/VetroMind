@@ -2,6 +2,8 @@ package ai.vetro
 
 import ai.vetro.net.VetroHostClient
 import ai.vetro.update.AppUpdateManager
+import ai.vetro.update.AppUpdateState
+import ai.vetro.update.SilentInstall
 import androidx.compose.runtime.*
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
@@ -11,6 +13,7 @@ import java.awt.*
 import java.awt.image.BufferedImage
 import javax.swing.JOptionPane
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -42,7 +45,23 @@ private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit, ownsH
     }
 }
 
-fun main() = application {
+/** Restarting a hidden app is only silent if it interrupts nothing the host is doing. */
+private suspend fun hostIsIdle(client: VetroHostClient, ownsHost: Boolean): Boolean {
+    if (!readDeviceConnection().local) return true
+    val snapshot = ClientTrayHostGateway(client).readTraySnapshot(ownsHost)
+    if (!snapshot.hostReachable || snapshot.busy) return false
+    return runCatching {
+        client.listDownloads().none { it.status in setOf("queued", "pending", "downloading", "verifying") }
+    }.getOrDefault(false)
+}
+
+fun main(args: Array<String>) {
+    // A newer version already in place: this program only passes the start on to it.
+    if (SilentInstall.current.handOff(args.toList())) return
+    runApp(startHidden = "--hidden" in args)
+}
+
+private fun runApp(startHidden: Boolean) = application {
     val host = remember { DesktopHost() }
     LaunchedEffect(host) {
         AppUpdateManager.onBeforeDesktopExit = {
@@ -50,8 +69,27 @@ fun main() = application {
         }
     }
     val scope = rememberCoroutineScope()
-    var visible by remember { mutableStateOf(true) }
+    var visible by remember { mutableStateOf(!startHidden) }
     var trayAvailable by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(5_000)
+        SilentInstall.current.markHealthy()
+    }
+    LaunchedEffect(visible, trayAvailable) {
+        if (visible || !trayAvailable) return@LaunchedEffect
+        val client = VetroHostClient(LOCAL_HOST)
+        try {
+            while (isActive) {
+                delay(60_000)
+                val state = AppUpdateManager.state.value
+                if (state is AppUpdateState.Ready && state.release.silent && hostIsIdle(client, host.ownsHost)) {
+                    AppUpdateManager.installWhileHidden()
+                }
+            }
+        } finally {
+            client.close()
+        }
+    }
     var stopping by remember { mutableStateOf(false) }
     val state = rememberWindowState(width = 1360.dp, height = 860.dp)
 
@@ -102,6 +140,7 @@ fun main() = application {
                 runCatching { trayIcon(::open, ::stop, ::exitApplication, host.ownsHost).also(it::add) }.getOrNull()
             }
             trayAvailable = icon != null
+            if (icon == null) visible = true
             val refresh = Channel<Unit>(Channel.CONFLATED)
             val monitor = icon?.let { current ->
                 scope.launch {

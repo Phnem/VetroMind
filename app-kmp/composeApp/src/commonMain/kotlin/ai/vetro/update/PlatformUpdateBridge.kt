@@ -9,11 +9,27 @@ sealed interface PackageVerdict {
 
 expect fun updateCacheDir(): File
 
-expect fun updateFileExtension(): String
-
 expect fun isUnmeteredNetwork(): Boolean
 
-expect fun verifyDownloadedPackage(file: File): PackageVerdict
+/** Whether this install can put a new version in place by itself, with no installer window. */
+expect fun stagesSilently(): Boolean
+
+/** Whether a downloaded version will go in by itself while the app is off the screen. */
+expect fun installsInBackground(): Boolean
+
+expect fun verifyDownloadedPackage(file: File, release: UpdateRelease): PackageVerdict
+
+/** For a silent release: unpacks it beside the running version and returns the new program. */
+expect fun stageUpdate(file: File, release: UpdateRelease): File
+
+/** The new program, when [release] is already in place and waits for a restart. */
+expect fun stagedUpdate(release: UpdateRelease): File?
+
+/** It was tried and did not come up, so it is not tried again on its own. */
+expect fun updateFailedToStart(release: UpdateRelease): Boolean
+
+/** Leaves and comes back on the staged version; [hidden] keeps the window in the tray. */
+expect fun restartIntoUpdate(hidden: Boolean, onBeforeExit: () -> Unit): Boolean
 
 expect fun canInstallUpdate(): Boolean
 

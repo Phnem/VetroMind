@@ -1,6 +1,8 @@
 package ai.vetro
 
 import ai.vetro.update.AppUpdateManager
+import ai.vetro.update.cancelQuietInstall
+import ai.vetro.update.scheduleQuietInstall
 import android.graphics.Color
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -40,5 +42,15 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         AndroidPlatformHolder.currentActivity = WeakReference(this)
         AppUpdateManager.onAppResumed()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        cancelQuietInstall(applicationContext)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!isChangingConfigurations) scheduleQuietInstall(applicationContext)
     }
 }

@@ -60,13 +60,11 @@ sealed interface AppUpdateState {
 object AppUpdateManager {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val fetcher = GithubReleaseFetcher()
-    private val downloader: ChunkedDownloader by lazy {
-        ChunkedDownloader(
-            dir = updateCacheDir(),
-            filePrefix = "vetro-mind",
-            fileExtension = updateFileExtension(),
-        )
-    }
+    private fun downloader(release: UpdateRelease) = ChunkedDownloader(
+        dir = updateCacheDir(),
+        filePrefix = "vetro-mind",
+        fileExtension = release.assetName.substringAfterLast('.', "bin"),
+    )
     private val downloadMutex = Mutex()
     private var downloadJob: Job? = null
     private val checkMutex = Mutex()
@@ -149,15 +147,23 @@ object AppUpdateManager {
             return
         }
 
+        // Already unpacked and waiting for a restart.
+        val staged = if (release.silent) stagedUpdate(release) else null
+        if (staged != null) {
+            _state.value = AppUpdateState.Ready(release, staged)
+            return
+        }
+
         // Check if this exact release was already downloaded & verified on disk
-        val cached = downloader.downloaded(release.tag)
-        if (cached != null && verifyDownloadedPackage(cached) is PackageVerdict.Ok) {
+        val cached = if (release.silent) null else downloader(release).downloaded(release.tag)
+        if (cached != null && verifyDownloadedPackage(cached, release) is PackageVerdict.Ok) {
             _state.value = AppUpdateState.Ready(release, cached)
             return
         }
 
         _state.value = AppUpdateState.Available(release)
-        if (autoDownload && release.tag != stoppedTag && isUnmeteredNetwork()) {
+        val failedBefore = release.silent && updateFailedToStart(release)
+        if (autoDownload && !failedBefore && release.tag != stoppedTag && isUnmeteredNetwork()) {
             downloadJob = scope.launch { runDownload(release) }
         }
     }
@@ -202,12 +208,19 @@ object AppUpdateManager {
             return
         }
         _state.value = AppUpdateState.Installing(release)
-        val launched = launchSystemInstaller(file, onBeforeDesktopExit)
+        val launched = if (release.silent) restartIntoUpdate(hidden = false, onBeforeDesktopExit)
+        else launchSystemInstaller(file, onBeforeDesktopExit)
         _state.value = if (launched) {
             AppUpdateState.Ready(release, file)
         } else {
             AppUpdateState.Failed(release, UpdateFailureKind.INSTALL, "system installer unavailable")
         }
+    }
+
+    /** For a window that sits in the tray: switches to the staged version and stays there. */
+    fun installWhileHidden() {
+        val ready = _state.value as? AppUpdateState.Ready ?: return
+        if (ready.release.silent) restartIntoUpdate(hidden = true, onBeforeDesktopExit)
     }
 
     fun requestInstallPermission() {
@@ -231,6 +244,7 @@ object AppUpdateManager {
             var emaSpeed = 0L
             _state.value = AppUpdateState.Downloading(release, 0L, release.sizeBytes, 0L)
             try {
+                val downloader = downloader(release)
                 val file = downloader.download(
                     DownloadTarget(
                         id = release.tag,
@@ -251,8 +265,16 @@ object AppUpdateManager {
                 }
 
                 _state.value = AppUpdateState.Verifying(release)
-                when (val verdict = verifyDownloadedPackage(file)) {
-                    PackageVerdict.Ok -> {
+                when (val verdict = verifyDownloadedPackage(file, release)) {
+                    PackageVerdict.Ok -> if (release.silent) {
+                        _state.value = runCatching { stageUpdate(file, release) }.fold(
+                            onSuccess = { program ->
+                                downloader.cleanExcept(null)
+                                AppUpdateState.Ready(release, program)
+                            },
+                            onFailure = { AppUpdateState.Failed(release, UpdateFailureKind.INSTALL, it.message) },
+                        )
+                    } else {
                         downloader.cleanExcept(release.tag)
                         _state.value = AppUpdateState.Ready(release, file)
                     }

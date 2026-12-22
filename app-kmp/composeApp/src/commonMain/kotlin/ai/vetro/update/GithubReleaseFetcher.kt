@@ -23,7 +23,11 @@ data class UpdateRelease(
     val downloadUrl: String,
     val sizeBytes: Long,
     val sha256: String?,
-)
+    /** Set for a package that installs without a window; it is taken only with this signature. */
+    val signatureUrl: String? = null,
+) {
+    val silent: Boolean get() = signatureUrl != null
+}
 
 @Serializable
 private data class GhReleaseDto(
@@ -59,7 +63,9 @@ class GithubReleaseFetcher(
         platform: PlatformKind = currentPlatform(),
         includePrereleases: Boolean = ReleaseVersion.includesPrereleasesByDefault(AppMeta.VERSION),
     ): UpdateRelease? = withContext(Dispatchers.IO) {
-        val url = "https://api.github.com/repos/$owner/$repo/releases?per_page=15"
+        // The property exists to try an update against a local list; a silent package still has to be signed.
+        val url = System.getProperty("vetro.update.feed")
+            ?: "https://api.github.com/repos/$owner/$repo/releases?per_page=15"
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/vnd.github+json")
@@ -71,13 +77,14 @@ class GithubReleaseFetcher(
             if (!resp.isSuccessful) throw IOException("GitHub API HTTP ${resp.code}")
             resp.body?.string().orEmpty()
         }
-        selectBestRelease(raw, platform, includePrereleases)
+        selectBestRelease(raw, platform, includePrereleases, silent = stagesSilently())
     }
 
     internal fun selectBestRelease(
         releasesJson: String,
         platform: PlatformKind,
         includePrereleases: Boolean,
+        silent: Boolean = false,
     ): UpdateRelease? {
         val dtos = json.decodeFromString<List<GhReleaseDto>>(releasesJson)
         val requiredExt = when (platform) {
@@ -93,9 +100,13 @@ class GithubReleaseFetcher(
             .filter { includePrereleases || !it.prerelease }
             .mapNotNull { dto ->
                 val ver = ReleaseVersion.parse(dto.tagName) ?: return@mapNotNull null
-                val asset = dto.assets.firstOrNull { a ->
-                    a.name.endsWith(requiredExt, ignoreCase = true) && a.browserDownloadUrl.isNotBlank()
-                } ?: return@mapNotNull null
+                fun named(suffix: String) = dto.assets.firstOrNull { a ->
+                    a.name.endsWith(suffix, ignoreCase = true) && a.browserDownloadUrl.isNotBlank()
+                }
+                // A release without a signed package is still offered, with the installer.
+                val portable = if (silent && platform == PlatformKind.Windows) named(SILENT_PACKAGE) else null
+                val signature = portable?.let { named(it.name + ".sig") }
+                val asset = portable?.takeIf { signature != null } ?: named(requiredExt) ?: return@mapNotNull null
                 val sha = asset.digest
                     ?.trim()
                     ?.takeIf { it.startsWith("sha256:", ignoreCase = true) }
@@ -111,6 +122,7 @@ class GithubReleaseFetcher(
                     downloadUrl = asset.browserDownloadUrl,
                     sizeBytes = asset.size,
                     sha256 = sha,
+                    signatureUrl = signature?.browserDownloadUrl,
                 )
             }
             .maxByOrNull { it.first }
@@ -120,5 +132,6 @@ class GithubReleaseFetcher(
     companion object {
         const val GITHUB_OWNER = "Phnem"
         const val GITHUB_REPO = "VetroMind"
+        const val SILENT_PACKAGE = "-windows-app.zip"
     }
 }

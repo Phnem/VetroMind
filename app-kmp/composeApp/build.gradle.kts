@@ -72,8 +72,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.8.3-Alpha"
+        versionCode = 14
+        versionName = "0.8.4-Alpha"
     }
 
     compileOptions {
@@ -133,7 +133,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.8.3"
+                msiPackageVersion = "0.8.4"
             }
             linux {
                 packageName = "vetro-mind"
@@ -172,6 +172,10 @@ val stageDesktopHost by tasks.registering(Sync::class) {
         from(debugHost)
     } else {
         from(file(supplied)) { rename { hostName } }
+    }
+    // The silent updater's launcher, built next to the host. Windows only: nothing else uses it yet.
+    if (System.getProperty("os.name").startsWith("Windows")) {
+        from(if (supplied.isNullOrBlank()) debugHost.resolveSibling("vetro-launcher.exe") else file(supplied).resolveSibling("vetro-launcher.exe"))
     }
     filePermissions { unix("755") }
     into(layout.buildDirectory.dir("desktopHost/common"))
