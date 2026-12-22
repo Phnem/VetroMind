@@ -719,7 +719,8 @@ internal fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject()).arrival(msg.id, arrived)
+                    // No fade-out: opening another chat left the old bubble drawn over a running answer for good.
+                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject(), fadeOutSpec = null).arrival(msg.id, arrived)
                         .widthIn(max = 780.dp).fillMaxWidth()) {
                         if (msg.role == "user") {
                             VetroUserBubble(
