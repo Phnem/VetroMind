@@ -1236,6 +1236,10 @@ impl Worker {
                 Err(e) => return Err(e),
             }
         };
+        if resp.extensions().get::<crate::providers::ImagesDropped>().is_some() {
+            let step = self.run.step("engine", "Картинка не отправлена: модель или провайдер её не принимают");
+            self.run.update(step, |s| s.status = "ok".into());
+        }
         let estimated = self.estimate(tool_defs).max(1) as f64 / self.ratio;
         self.consume(resp, ticket, hold, estimated).await
     }

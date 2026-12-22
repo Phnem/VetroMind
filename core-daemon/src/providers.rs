@@ -568,6 +568,45 @@ fn sync_catalog_prices(conn: &Connection, key_id: &str, models: &[Model]) -> Res
     Ok(())
 }
 
+/// Turns attachment markers into image parts, in user messages only: cloud APIs refuse pictures in any
+/// other role. True if at least one picture went in.
+fn attach_images(body: &mut Value) -> bool {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let mut attached = false;
+    for message in messages.iter_mut().filter(|m| m["role"] == "user") {
+        let mut one = json!({ "messages": [message.take()] });
+        crate::media::inline_images(&mut one);
+        *message = one["messages"][0].take();
+        attached |= message["content"].is_array();
+    }
+    attached
+}
+
+const DROPPED_PICTURE: &str = "[пользователь приложил картинку, но она не передана: эта модель или провайдер не принимают такое изображение. Скажи об этом пользователю]";
+
+/// The same messages as plain text, with a note where each picture was.
+fn drop_images(body: &mut Value) {
+    let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for message in messages {
+        let Some(parts) = message["content"].as_array() else {
+            continue;
+        };
+        let text: Vec<&str> = parts
+            .iter()
+            .map(|p| p["text"].as_str().unwrap_or(DROPPED_PICTURE))
+            .collect();
+        message["content"] = text.join("\n").into();
+    }
+}
+
+/// Set on a response whose request had to leave the pictures out.
+#[derive(Debug, Clone, Copy)]
+pub struct ImagesDropped;
+
 #[derive(Debug, Clone)]
 pub struct ForwardBudget {
     pub attempt_id: String,
@@ -605,8 +644,9 @@ pub async fn forward_budgeted(
         .secrets
         .provider_key(id)?
         .ok_or_else(|| anyhow!("Ключ не найден в хранилище"))?;
-    let prepared = prepare(&p, &m.id, body)?;
-    let (est_prompt, max_completion) = crate::budgets::estimate_request_tokens(&prepared);
+    let mut prepared = prepare(&p, &m.id, body)?;
+    let mut has_images = attach_images(&mut prepared);
+    let (mut est_prompt, max_completion) = crate::budgets::estimate_request_tokens(&prepared);
     let mut hold = crate::budgets::reserve(
         &st.db,
         &crate::budgets::ReserveRequest {
@@ -633,29 +673,43 @@ pub async fn forward_budgeted(
     } else {
         "chat/completions"
     };
-    let request = http()?
-        .post(format!("{}/{suffix}", endpoint(&p)?))
-        .bearer_auth(key)
-        .timeout(Duration::from_secs(900))
-        .json(&prepared);
-    // Marked before sending: dropping this future at any later point must not free the money.
-    hold.mark_sent(est_prompt, max_completion);
-    let response = tokio::select! {
-        err=ticket.cancelled()=>return Err(err.into()),
-        result=request.send()=>match result {
-            Ok(response) => response,
-            Err(e) => {
-                if e.is_connect() || e.is_builder() {
-                    hold.mark_unsent();
+    let url = format!("{}/{suffix}", endpoint(&p)?);
+    let client = http()?;
+    let mut dropped = false;
+    let mut response = loop {
+        let request = client
+            .post(&url)
+            .bearer_auth(&key)
+            .timeout(Duration::from_secs(900))
+            .json(&prepared);
+        // Marked before sending: dropping this future at any later point must not free the money.
+        hold.mark_sent(est_prompt, max_completion);
+        let response = tokio::select! {
+            err=ticket.cancelled()=>return Err(err.into()),
+            result=request.send()=>match result {
+                Ok(response) => response,
+                Err(e) => {
+                    if e.is_connect() || e.is_builder() {
+                        hold.mark_unsent();
+                    }
+                    return Err(anyhow!("Ошибка соединения с API провайдера"));
                 }
-                return Err(anyhow!("Ошибка соединения с API провайдера"));
-            }
-        },
-    };
-    if !response.status().is_success() {
+            },
+        };
+        if response.status().is_success() {
+            break response;
+        }
         // Refused by the provider, so nothing is billed.
         hold.mark_unsent();
         let status = response.status();
+        // A picture stays in the history, so refusing it would fail every later turn as well. Providers word
+        // that refusal too differently to recognise: any rejection of the request is retried once as text.
+        if has_images && matches!(status.as_u16(), 400 | 404 | 413 | 415 | 422) {
+            drop_images(&mut prepared);
+            est_prompt = crate::budgets::estimate_request_tokens(&prepared).0;
+            (has_images, dropped) = (false, true);
+            continue;
+        }
         // Do not echo upstream errors or headers, which may contain credentials.
         if status == StatusCode::BAD_REQUEST {
             let reason = response.text().await.unwrap_or_default().to_lowercase();
@@ -667,6 +721,9 @@ pub async fn forward_budgeted(
             }
         }
         return Err(status_error(status));
+    };
+    if dropped {
+        response.extensions_mut().insert(ImagesDropped);
     }
     Ok((response, ticket, Some(hold)))
 }
@@ -757,6 +814,106 @@ mod tests {
         let url = format!("http://{}", tcp.local_addr().unwrap());
         tokio::spawn(async move { axum::serve(tcp, router).await.unwrap() });
         url
+    }
+
+    /// A provider with one selected model, a stored picture and the chat marker that points at it.
+    async fn picture_fixture(upstream: &str, state: &AppState) -> (String, String, String) {
+        save(&state.db, &state.secrets, upstream, "fixture-valid", models()).unwrap();
+        let id = state.db.with_conn(accounts).unwrap()[0].id;
+        let selected = Some(vec![models()[0].id.clone()]);
+        modify(&state.db, id, Change { selected, activate: None }).unwrap();
+        crate::media::init(std::env::temp_dir().join("vetro-test-media"));
+        let picture = Uuid::new_v4().to_string();
+        let bytes = futures_util::stream::iter([Ok::<_, std::io::Error>(vec![7u8; 30_000])]);
+        crate::media::store_stream(&picture, "cat.png", Some("image/png"), "test", bytes)
+            .await
+            .unwrap();
+        let marker = format!("⟦media:{picture}|cat.png|30000⟧");
+        (format!("api:{id}:{}", models()[0].id), picture, marker)
+    }
+
+    #[tokio::test]
+    async fn pictures_reach_the_provider_as_image_parts() {
+        let (_dir, state) = crate::remote::tests::test_state();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = calls.clone();
+        let upstream = serve(Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| async move {
+                captured.lock().unwrap().push(body);
+                Json(json!({"choices":[{"message":{"content":"a cat"}}]}))
+            }),
+        ))
+        .await;
+        let (route, picture, marker) = picture_fixture(&upstream, &state).await;
+        let body = json!({"messages":[
+            {"role":"assistant","content":marker},
+            {"role":"user","content":format!("{marker}\nwhat is this?")},
+        ]});
+        let (response, _ticket, _hold) =
+            forward_budgeted(&state, &route, body, ForwardBudget::new("chat")).await.unwrap();
+        assert!(response.status().is_success());
+
+        let calls = calls.lock().unwrap();
+        let sent = &calls[0]["messages"];
+        assert_eq!(sent[1]["content"][0]["type"], "image_url", "{sent}");
+        assert!(sent[1]["content"][0]["image_url"]["url"].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert_eq!(sent[1]["content"][1]["text"], "\nwhat is this?");
+        // Cloud APIs refuse pictures outside user messages.
+        assert!(sent[0]["content"].is_string());
+        // 30 000 bytes of picture are 40 000 of base64: counted as text they would reserve 13 000 tokens.
+        let estimate = crate::budgets::estimate_request_tokens(&calls[0]).0;
+        assert!((1_000..8_000).contains(&estimate), "{estimate}");
+        std::fs::remove_file(crate::media::data_path(&picture).unwrap()).unwrap();
+    }
+
+    /// A model without vision: the chat keeps the picture in its history, and every turn must still be answered.
+    #[tokio::test]
+    async fn a_model_without_vision_answers_from_text_on_every_turn() {
+        let (_dir, state) = crate::remote::tests::test_state();
+        let calls = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+        let captured = calls.clone();
+        let upstream = serve(Router::new().route(
+            "/chat/completions",
+            post(move |Json(body): Json<Value>| async move {
+                let pictures = body["messages"].to_string().contains("image_url");
+                captured.lock().unwrap().push(body);
+                if pictures {
+                    // The wording of a real provider that does not say "image" in a helpful way.
+                    return (StatusCode::BAD_REQUEST, "messages[1].content must be a string").into_response();
+                }
+                "data: {\"choices\":[{\"delta\":{\"content\":\"text-answer\"}}]}\n\ndata: [DONE]\n\n".into_response()
+            }),
+        ))
+        .await;
+        let (route, picture, marker) = picture_fixture(&upstream, &state).await;
+        let host = serve(crate::agent::routes().with_state(state.clone())).await;
+        let client = Client::builder().no_proxy().build().unwrap();
+        let mut chat = None::<String>;
+        for (turn, text) in [format!("{marker}\nwhat is this?"), "and now?".into()].iter().enumerate() {
+            let result: Value = client.post(format!("{host}/api/v1/agent/runs"))
+                .json(&json!({"chat_id":chat,"model":route,"text":text}))
+                .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+            let chat_id = result["chat"]["id"].as_str().unwrap().to_string();
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while state.db.list_messages(&chat_id).unwrap().len() < (turn + 1) * 2 {
+                    tokio::time::sleep(Duration::from_millis(12)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let answer = state.db.list_messages(&chat_id).unwrap().pop().unwrap().content;
+            assert!(answer.contains("text-answer"), "{answer}");
+            assert!(answer.contains("Картинка не отправлена"), "the user is told: {answer}");
+            chat = Some(chat_id);
+        }
+        let calls = calls.lock().unwrap();
+        // Each turn: refused with the picture, then accepted as text with a note.
+        assert_eq!(calls.len(), 4);
+        for accepted in [&calls[1], &calls[3]] {
+            assert!(accepted["messages"].to_string().contains("картинку, но она не передана"), "{accepted}");
+        }
+        std::fs::remove_file(crate::media::data_path(&picture).unwrap()).unwrap();
     }
 
     #[tokio::test]

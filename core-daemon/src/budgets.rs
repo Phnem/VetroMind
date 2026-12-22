@@ -963,16 +963,27 @@ pub fn list_ledger(db: &Database, key_id: &str, limit: usize) -> Result<Vec<Budg
 
 /// Estimates prompt tokens conservatively from an OpenAI-compatible JSON request body.
 pub fn estimate_request_tokens(body: &serde_json::Value) -> (u64, u64) {
-    let prompt_bytes = body
-        .get("messages")
+    // A picture is billed by its pixels, not by the length of its base64. This is about the most that one
+    // costs at any of the supported providers.
+    const IMAGE_TOKENS: u64 = 4800;
+    let (mut prompt_bytes, mut images) = (0u64, 0u64);
+    for message in body.get("messages").and_then(|v| v.as_array()).into_iter().flatten() {
+        prompt_bytes += message.to_string().len() as u64;
+        for part in message["content"].as_array().into_iter().flatten() {
+            if part["type"] == "image_url" {
+                prompt_bytes = prompt_bytes.saturating_sub(part.to_string().len() as u64);
+                images += 1;
+            }
+        }
+    }
+    prompt_bytes += body
+        .get("tools")
         .map(|v| v.to_string().len() as u64)
-        .unwrap_or(0)
-        + body
-            .get("tools")
-            .map(|v| v.to_string().len() as u64)
-            .unwrap_or(0);
+        .unwrap_or(0);
     // Conservative upper bound (~3 bytes per token + system framing margin).
-    let prompt_tokens = (prompt_bytes / 3).saturating_add(64);
+    let prompt_tokens = (prompt_bytes / 3)
+        .saturating_add(images * IMAGE_TOKENS)
+        .saturating_add(64);
     let max_completion = body
         .get("max_completion_tokens")
         .or_else(|| body.get("max_tokens"))
