@@ -58,6 +58,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -372,6 +375,84 @@ private fun HostSession(
         if (hostConnected && runs.following == null && selectedChatId != null) optional { syncRuns() }
     }
 
+    // A phone that was away comes back to the chat it left, not to a different screen: the link is restored
+    // behind it, and what happened meanwhile slides in.
+    var hasScreen by remember(client) { mutableStateOf(false) }
+    var restoring by remember(client) { mutableStateOf(cache != null) }
+    var showSaved by remember(client) { mutableStateOf(false) }
+    var arrived by remember(client) { mutableStateOf(emptySet<String>()) }
+    var linkLost by remember(client) { mutableStateOf(false) }
+    var linkStale by remember(client) { mutableStateOf(false) }
+    var justSynced by remember(client) { mutableStateOf(false) }
+    LaunchedEffect(hostConnected) {
+        justSynced = false
+        linkStale = false
+        if (!hostConnected) {
+            linkLost = true
+            delay(8_000)
+            linkStale = true
+        } else {
+            showSaved = false
+            if (linkLost) {
+                linkLost = false
+                justSynced = true
+                delay(1_400)
+                justSynced = false
+            }
+        }
+    }
+    LaunchedEffect(arrived) {
+        if (arrived.isNotEmpty()) {
+            delay(2_500)
+            arrived = emptySet()
+        }
+    }
+    LaunchedEffect(cache, hostConnected) {
+        val store = cache ?: return@LaunchedEffect
+        if (!hostConnected) return@LaunchedEffect
+        snapshotFlow {
+            LastScreen(selectedChatId, selectedProjectId, pipelineDraft, selectedModelId, messages, chats, projects,
+                savedPipelines, runningModels, myModels, settings)
+        }.collectLatest { screen ->
+            delay(400)
+            withContext(Dispatchers.IO) { runCatching { store.saveScreen(screen.encode()) } }
+        }
+    }
+
+    suspend fun restoreScreen(store: HistoryCache) {
+        val last = withContext(Dispatchers.IO) { runCatching { store.screen()?.let(::decodeScreen) }.getOrNull() } ?: return
+        selectedChatId = last.chat
+        selectedProjectId = last.project
+        pipelineDraft = last.pipelineDraft
+        selectedModelId = last.model
+        messages = last.messages
+        chats = last.chats
+        projects = last.projects
+        savedPipelines = last.pipelines
+        runningModels = last.running
+        myModels = last.models
+        settings = last.settings.copy(deviceRole = profile.role, darkTheme = profile.darkTheme)
+        hasScreen = true
+    }
+
+    /** Brings the open chat up to date before the screen says that it is. */
+    suspend fun catchUp() = optional {
+        val fresh = client.listChats()
+        val open = selectedChatId
+        chats = fresh
+        if (open != null && fresh.none { it.id == open }) {
+            // Deleted on the PC while this device was away.
+            selectedChatId = null
+            messages = emptyList()
+        } else if (open != null && !isStreaming && runs.live == null) {
+            val rows = client.listMessages(open)
+            if (selectedChatId == open) {
+                arrived = arrivals(messages, rows)
+                messages = rows
+            }
+        }
+    }
+
     LaunchedEffect(hostConnected, cache) {
         if (!hostConnected || cache == null) return@LaunchedEffect
         while (true) {
@@ -413,6 +494,10 @@ private fun HostSession(
         settings = remoteSettings.copy(
             deviceRole = profile.role, autoStartHost = currentAutoStart, darkTheme = profile.darkTheme,
         )
+        if (cache != null && !hostConnected) {
+            catchUp()
+            hasScreen = true
+        }
         connecting = false
         hostConnected = true
         hostError = null
@@ -523,10 +608,12 @@ private fun HostSession(
     }
 
     LaunchedEffect(Unit) {
+        cache?.let { restoreScreen(it) }
+        restoring = false
         connect(startNow || currentAutoStart)
         var recoveries = 0
         while (true) {
-            delay(4_000)
+            delay(if (hostConnected) 4_000 else 1_500)
             if (connecting) continue
             if (!hostConnected) {
                 if (host?.crashed == true && currentAutoStart && recoveries < 3) {
@@ -647,7 +734,13 @@ private fun HostSession(
 
         // HostSession is reached only after onboarding. Never gate access to a paired
         // phone's private history on an HTTP request or on having cached rows already.
-        if (cache != null && !hostConnected) {
+        if (cache != null && !hostConnected && restoring) {
+            VetroAtmosphericCanvas { Box(Modifier.fillMaxSize()) }
+            return@VetroTheme
+        }
+        // The saved copy takes the whole screen only when there is no chat to keep on it, or when asked for.
+        if (cache != null && !hostConnected && (!hasScreen || showSaved)) {
+            PageBack(hasScreen) { showSaved = false }
             OfflineHistoryPage(cache, strings.langCode == "en", connecting,
                 initialChat = offlineChat ?: selectedChatId,
                 onSelect = { offlineChat = it },
@@ -786,6 +879,17 @@ private fun HostSession(
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        if (cache != null) SyncPill(
+                            when {
+                                !hostConnected -> if (linkStale && !connecting) LinkState.Offline else LinkState.Syncing
+                                justSynced -> LinkState.Done
+                                else -> null
+                            },
+                            strings.langCode == "en",
+                            retry = { if (!connecting) scope.launch { connect(false) } },
+                            openSaved = { showSaved = true },
+                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 66.dp).zIndex(2f),
+                        )
                         Column(modifier = Modifier.fillMaxSize()) {
                             // Subtle connection warning strip when offline
                             val warning = cloudSessions?.alerts?.firstOrNull { it.warning3mActive }
@@ -809,7 +913,7 @@ private fun HostSession(
                                     }
                                 }
                             }
-                            AnimatedVisibility(!hostConnected && hostError != null,
+                            AnimatedVisibility(cache == null && !hostConnected && hostError != null,
                                 enter = slideInVertically(MotionTokens.barReveal()) { -it },
                                 exit = slideOutVertically(MotionTokens.springExit()) { -it }) {
                                 Row(
@@ -924,6 +1028,8 @@ private fun HostSession(
                                             activePipeline = pipelineRoute()?.removePrefix(PIPELINE_ROUTE),
                                             onOpenPipeline = ::openPipeline,
                                             messages = messages,
+                                            syncing = cache != null && !hostConnected,
+                                            arrived = arrived,
                                             streamingReply = "",
                                             promptQueue = promptQueue,
                                             onQueueAction = { id ->

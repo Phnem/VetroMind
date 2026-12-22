@@ -9,6 +9,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.semantics.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.animateScrollBy
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ai.vetro.AppMeta
@@ -150,6 +154,10 @@ internal fun ChatScreen(
     promptQueue: ai.vetro.model.PromptQueue = ai.vetro.model.PromptQueue(),
     onQueueAction: (String?) -> Unit = {},
     onHistoryBranch: (ChatSession, String?) -> Unit = { _, _ -> },
+    /** The host is not reached yet: the chat shown is the one saved at the last sync, and nothing can be sent. */
+    syncing: Boolean = false,
+    /** Messages that came in while this device was away. They slide in. */
+    arrived: Set<String> = emptySet(),
     switchingBranch: Boolean = false,
     onAnswer: (kotlinx.serialization.json.JsonObject) -> Unit = {},
     onCheck: (String, Int, Boolean) -> Unit = { _, _, _ -> },
@@ -522,10 +530,21 @@ internal fun ChatScreen(
             if (!more) stick = true else if (moving && back) stick = false
         }
     }
-    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, run?.gens?.map { it.id to it.status }, selectedChatId) {
+    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, run?.gens?.map { it.id to it.status }, selectedChatId, composerHeight) {
         val target = messages.size + if (streamingReply.isNotEmpty() || working) 1 else 0
         if (run?.pending == null && hadCard) { stick = true; hadCard = false } else if (run?.pending != null) hadCard = true
-        if (target > 0 && stick) runCatching { listState.scrollToItem(target - 1, 1_000_000) }
+        if (target > 0 && stick) runCatching {
+            if (arrived.isEmpty()) listState.scrollToItem(target - 1, 1_000_000)
+            else {
+                // What came in while away is scrolled to, not jumped to.
+                listState.animateScrollToItem(target - 1)
+                val info = listState.layoutInfo
+                info.visibleItemsInfo.lastOrNull()?.let {
+                    listState.animateScrollBy((it.offset + it.size + info.afterContentPadding - info.viewportEndOffset)
+                        .coerceAtLeast(0).toFloat())
+                }
+            }
+        }
     }
 
     val activeModelLabel = remember(selectedModelId, runningModels, installedModels, cloudProvider, external) {
@@ -586,6 +605,7 @@ internal fun ChatScreen(
         val quote = pendingQuote
         val editing = editingMessage
         if ((typed.isEmpty() && ready.isEmpty() && quote == null) || busyVoice || recording) return
+        if (syncing) { notify(if (en) "Still syncing with the PC" else "Идёт синхронизация с ПК"); return }
         if (isStreaming || switchingBranch || editing != null && busyChat) return
         if (promptQueue.paused || run == null && promptQueue.items.isNotEmpty()) {
             notify(if (en) "Resume or clear the queue first" else "Сначала продолжите или очистите очередь")
@@ -679,8 +699,10 @@ internal fun ChatScreen(
                 )
             }
         } else {
-            val chatActions = remember(client, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working, draft) {
-                ChatActions(client, localHost, notify, send = { text -> if (!working) onSendMessage(text, temperature, topP, maxTokens) },
+            val chatActions = remember(client, syncing, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working, draft) {
+                // Without a client the pictures wait; they load by themselves when it is back.
+                ChatActions(client.takeUnless { syncing }, localHost, notify,
+                    send = { text -> if (!working && !syncing) onSendMessage(text, temperature, topP, maxTokens) },
                     retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages)
             }
             CompositionLocalProvider(LocalChatActions provides chatActions) {
@@ -697,7 +719,8 @@ internal fun ChatScreen(
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 items(messages, key = { it.id }) { msg ->
-                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject()).widthIn(max = 780.dp).fillMaxWidth()) {
+                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject()).arrival(msg.id, arrived)
+                        .widthIn(max = 780.dp).fillMaxWidth()) {
                         if (msg.role == "user") {
                             VetroUserBubble(
                                 text = msg.content,
@@ -1500,3 +1523,20 @@ private fun ChatMenu(open: Boolean, close: () -> Unit, content: @Composable Colu
         Column(Modifier.padding(horizontal = 8.dp), content = content)
     }
 }
+
+/** A message that came in while the device was away rises into place, one after another. */
+@Composable
+private fun Modifier.arrival(id: String, arrived: Set<String>): Modifier {
+    val enter = remember(id) { Animatable(if (id in arrived) 0f else 1f) }
+    LaunchedEffect(id) {
+        if (enter.value < 1f) {
+            delay(arrived.indexOf(id).coerceIn(0, 5) * 90L)
+            enter.animateTo(1f, tween(380, easing = FastOutSlowInEasing))
+        }
+    }
+    return graphicsLayer {
+        alpha = enter.value
+        translationY = (1f - enter.value) * 28.dp.toPx()
+    }
+}
+

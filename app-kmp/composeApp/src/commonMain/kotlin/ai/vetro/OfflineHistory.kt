@@ -1,8 +1,10 @@
 package ai.vetro
 
+import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
 import kotlinx.coroutines.*
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
 
 @Serializable internal data class SavedTurn(
     val id: String, val parent: String?, val role: String, val text: String, val chosen: Boolean,
@@ -45,7 +47,30 @@ internal fun SavedHistory.find(query: String): List<SavedMatch> = buildList {
         if (term.isNotEmpty()) chat.turns.filter { it.text.contains(term, true) }.forEach { add(SavedMatch(chat, it)) }
     }
 }
+/** What was on screen at the last sync. A phone that was away shows it at once, while the link comes back. */
+@Serializable internal data class LastScreen(
+    val chat: String?, val project: String?, val pipelineDraft: String?, val model: String?,
+    val messages: List<ChatMessageRecord>, val chats: List<ChatSession>, val projects: List<ChatProject>,
+    val pipelines: List<PipelineRecord>, val running: List<RunningModelInfo>, val models: List<ModelRecord>,
+    val settings: AppSettings,
+)
+
+private val screenJson = Json { ignoreUnknownKeys = true }
+internal fun LastScreen.encode(): String = screenJson.encodeToString(LastScreen.serializer(), this)
+/** Null for a snapshot that another version wrote in a shape this one cannot read. */
+internal fun decodeScreen(json: String): LastScreen? =
+    runCatching { screenJson.decodeFromString(LastScreen.serializer(), json) }.getOrNull()
+
+/** The messages that came in while this device was away, in their order. */
+internal fun arrivals(shown: List<ChatMessageRecord>, fresh: List<ChatMessageRecord>): Set<String> {
+    if (shown.isEmpty()) return emptySet()
+    val known = shown.mapTo(HashSet()) { it.id }
+    return fresh.filter { it.id !in known }.mapTo(LinkedHashSet()) { it.id }
+}
+
 internal interface HistoryCache {
+    fun saveScreen(json: String)
+    fun screen(): String?
     fun position(): Pair<String, Long>
     fun apply(page: HistoryDelta)
     fun read(): SavedHistory
