@@ -96,8 +96,20 @@ internal fun CloudflareRelaySheet(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(if (en) "2. API token" else "2. API-токен", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(
-                if (en) "My Profile → API Tokens → Create Token → template \"Edit Cloudflare Workers\" → pick your account. The token is only used to upload the Worker."
-                else "Профиль → API Tokens → Create Token → шаблон «Edit Cloudflare Workers» → выберите свой аккаунт. Токен нужен только чтобы загрузить Worker.",
+                if (en) "My Profile → API Tokens → Create Token. On that page:\n" +
+                    "• Policy: \"Edit Cloudflare Workers\", not \"Start from scratch\".\n" +
+                    "• Name: anything, for example vetro-relay.\n" +
+                    "• Resources: pick your own account.\n" +
+                    "• Expiry: 7 days is enough if the token is not kept; take 1 year to update or delete the Worker from the app.\n" +
+                    "• Client IP filtering: leave empty.\n" +
+                    "Then continue to the summary, create the token and copy it: Cloudflare shows it only once."
+                else "Профиль → API Tokens → Create Token. На этой странице:\n" +
+                    "• Политика: «Редактировать Cloudflare Workers» (Edit Cloudflare Workers), а не «Начать с нуля».\n" +
+                    "• Имя: любое, например vetro-relay.\n" +
+                    "• Ресурсы: выберите свой аккаунт.\n" +
+                    "• Срок действия: 7 дней хватит, если не хранить токен; возьмите 1 год, чтобы обновлять и удалять Worker из приложения.\n" +
+                    "• Фильтрация IP-адресов: оставьте пустой.\n" +
+                    "Затем «Перейти к сводке», создайте токен и скопируйте: Cloudflare показывает его один раз.",
                 color = colors.textMuted, fontSize = 12.sp, lineHeight = 17.sp,
             )
         }

@@ -1487,18 +1487,15 @@ internal fun SectionSurface(desktop: Boolean, chat: Boolean, content: @Composabl
         VetroAtmosphericCanvas(Modifier.fillMaxSize()) { content() }
         return
     }
-    val dark = LocalVetroColors.current.isDark
-    val base = if (dark) Color(0xFF13161B) else Color.White
-    val layer = if (dark) Color(0xFF202735) else Color(0xFFEDF2F8)
+    val base = if (LocalVetroColors.current.isDark) Color(0xFF13161B) else Color.White
+    // The chat draws its own message surface below the header, so the header stays on the workspace background.
     Box(Modifier.fillMaxSize().padding(top = 10.dp, end = 14.dp, bottom = 14.dp)
-        .clip(RoundedCornerShape(28.dp)).background(if (chat) layer else base)) { content() }
+        .clip(RoundedCornerShape(28.dp)).background(if (chat) Color.Transparent else base)) { content() }
 }
 
 @Composable
 internal fun WorkspaceBackground(desktop: Boolean, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
     if (!desktop) return VetroAtmosphericCanvas(modifier, content)
-    val tones = if (LocalVetroColors.current.isDark)
-        listOf(Color(0xFF162840), Color(0xFF121B27), Color(0xFF0F141C))
-    else listOf(Color(0xFFD7EAF8), Color(0xFFEAF0F7), Color(0xFFF4F6FA))
-    Box(modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.linearGradient(tones)), content = content)
+    val tones = ai.vetro.ui.theme.workspaceTones(LocalVetroColors.current.isDark)
+    Box(modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(tones)), content = content)
 }

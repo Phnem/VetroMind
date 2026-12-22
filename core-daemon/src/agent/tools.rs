@@ -180,6 +180,55 @@ pub fn mime_of(path: &str) -> &'static str {
     }
 }
 
+/// Attachments above this are read by the agent only, never copied into a message.
+const MAX_INLINE_ATTACHMENT: u64 = 8 * 1024 * 1024;
+
+/// A message too big for the model would stay in the history and break every later turn of the chat. With a
+/// workspace the whole text goes into a file and the model gets its ends; without one it gets only the ends.
+pub fn fit_message(space: Option<&Workspace>, text: String, ctx: u32) -> String {
+    let tokens = super::context::tokens_of(&Value::String(text.clone()));
+    let room = (ctx as usize * 2 / 5).max(1500);
+    if tokens <= room {
+        return text;
+    }
+    let chars = text.chars().count();
+    let parked = space.and_then(|space| {
+        let rel = format!("uploads/long-message-{}.txt", &trust_sha256(text.as_bytes())[..12]);
+        let (target, _) = space.resolve(&rel).ok()?;
+        let saved = target.is_file()
+            || std::fs::create_dir_all(target.parent()?).is_ok() && std::fs::write(&target, &text).is_ok();
+        saved.then_some(rel)
+    });
+    let note = match parked {
+        Some(rel) => format!("[Сообщение слишком большое ({chars} символов) и целиком сохранено в {rel}. Ниже только его начало и конец. Нужное ищи через search_files, читай через context_map и peek.]"),
+        None => format!("[Сообщение слишком большое ({chars} символов), ниже только его начало и конец. Середину ты не видишь: скажи об этом пользователю. В режиме агента такой файл читается целиком.]"),
+    };
+    format!("{note}\n{}", super::context::clip(&text, chars * room / tokens))
+}
+
+/// Without tools the model cannot open files, so the text of an attachment travels inside the message.
+pub fn inline_files(text: &str, ctx: u32) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("⟦media:") {
+        let Some(end) = rest[start..].find('⟧').map(|i| start + i + '⟧'.len_utf8()) else { break };
+        let marker = &rest[start..end];
+        out.push_str(&rest[..start]);
+        let id = marker.trim_start_matches("⟦media:").split('|').next().unwrap_or_default();
+        let body = crate::media::read_meta(id)
+            .filter(|meta| !meta.mime.starts_with("image/") && meta.size <= MAX_INLINE_ATTACHMENT)
+            .and_then(|meta| {
+                let bytes = std::fs::read(crate::media::data_path(id).ok()?).ok()?;
+                let body = String::from_utf8(bytes).ok().filter(|body| !body.contains('\0'))?;
+                Some(format!("\n[{}]\n{}\n", crate::media::sanitize_name(&meta.name), fit_message(None, hide_secrets(&body), ctx * 3 / 4)))
+            });
+        out.push_str(body.as_deref().unwrap_or(marker));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Attachments that are not pictures become files the agent can open; pictures stay markers and are inlined later.
 pub fn materialize(space: &Workspace, text: &str) -> String {
     let mut out = String::new();
@@ -197,7 +246,8 @@ pub fn materialize(space: &Workspace, text: &str) -> String {
                     target.is_file() || std::fs::create_dir_all(target.parent().unwrap()).is_ok()
                         && crate::media::data_path(id).is_ok_and(|from| std::fs::copy(from, &target).is_ok())
                 });
-                out.push_str(&if copied { format!("[приложен файл {rel}]") } else { format!("[вложение {name} недоступно]") });
+                let large = if meta.size > 64 * 1024 { ". Файл большой: ищи в нём через search_files и читай частями через context_map и peek" } else { "" };
+                out.push_str(&if copied { format!("[приложен файл {rel}, {} КБ{large}]", meta.size.div_ceil(1024)) } else { format!("[вложение {name} недоступно]") });
             }
             _ => out.push_str(marker),
         }
@@ -859,12 +909,57 @@ fn search_files(w: &Worker, query: &str) -> ToolOut {
     let mut hits = Vec::new();
     for f in w.space.listing().into_iter().filter(|f| f.size < MAX_FILE as u64) {
         let Ok(body) = std::fs::read_to_string(w.space.root.join(&f.path)) else { continue };
-        for (i, line) in body.lines().enumerate().filter(|(_, l)| l.to_lowercase().contains(&needle)) {
-            hits.push(format!("{}:{}: {}", f.path, i + 1, line.trim().chars().take(200).collect::<String>()));
-            if hits.len() >= 60 { break }
-        }
+        hits.extend(file_hits(&body, &needle).into_iter().map(|(line, part)| format!("{}:{line}: {part}", f.path)));
+        if hits.len() >= 60 { break }
     }
+    hits.truncate(60);
     ToolOut::ok(format!("Поиск «{query}»: совпадений {}", hits.len()), if hits.is_empty() { "Совпадений нет".into() } else { hits.join("\n") })
+}
+
+/// Secrets go before anything is cut out of a file: a piece that starts inside a key has lost the prefix the
+/// filter knows it by. Line numbers stay those of the file.
+fn hide_secrets(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut at = 0;
+    for found in crate::trust::sanitize::scan_text(body, 0, &[]) {
+        if found.start < at { continue }
+        out.push_str(&body[at..found.start]);
+        out.push_str(&format!("{{{{SECRET:{}}}}}", found.suggested_var));
+        out.extend(body[found.start..found.end].matches('\n'));
+        at = found.end;
+    }
+    out.push_str(&body[at..]);
+    out
+}
+
+/// Numbered matches of one file. They are looked for in the cleaned text, so a query cannot probe a hidden value.
+fn file_hits(body: &str, needle: &str) -> Vec<(usize, String)> {
+    // Cleaning costs more than looking, so only a file that can match is cleaned.
+    if !body.to_lowercase().contains(needle) {
+        return Vec::new();
+    }
+    hide_secrets(body).lines().enumerate()
+        .flat_map(|(i, line)| line_hits(line, needle).into_iter().map(move |part| (i + 1, part)))
+        .take(60)
+        .collect()
+}
+
+/// The pieces of a line around its matches. An export or a minified file is often one huge line, where the
+/// start of the line says nothing about the match. `needle` is lower case.
+fn line_hits(line: &str, needle: &str) -> Vec<String> {
+    let low = line.to_lowercase();
+    let mut out = Vec::new();
+    let (mut bytes, mut chars, mut shown) = (0, 0, 0);
+    for (at, _) in low.match_indices(needle) {
+        chars += low[bytes..at].chars().count();
+        bytes = at;
+        if chars < shown { continue }
+        let from = chars.saturating_sub(80);
+        out.push(line.chars().skip(from).take(240).collect::<String>().trim().to_string());
+        shown = from + 240;
+        if out.len() >= 8 { break }
+    }
+    out
 }
 
 /// npm puts `node_modules/.bin` before everything else, so a file there would run under the name of a known tool.
@@ -1820,6 +1915,47 @@ mod tests {
         let full = space.root.join("a.txt").to_string_lossy().into_owned();
         assert_eq!(space.resolve(&full).unwrap().1, "a.txt");
         assert!(Workspace::open(dir.path(), "../../x").root.ends_with("invalid"));
+    }
+
+    #[test]
+    fn a_huge_message_is_parked_in_a_file_and_stops_overflowing() {
+        let dir = tempfile::tempdir().unwrap();
+        let space = Workspace::open(dir.path(), "chat-1");
+        std::fs::create_dir_all(&space.root).unwrap();
+        assert_eq!(fit_message(Some(&space), "коротко".into(), 32_768), "коротко");
+
+        // What a chat looks like after a failed turn: the huge paste joined with the next request.
+        let text = format!("НАЧАЛО {}\n\nнайди этот файл сам", "{\"сообщение\":\"скрипт\"} ".repeat(60_000));
+        let seen = fit_message(Some(&space), text.clone(), 32_768);
+        assert!(super::super::context::tokens_of(&Value::String(seen.clone())) < 32_768 / 2, "{}", seen.len());
+        assert!(seen.contains("НАЧАЛО") && seen.ends_with("найди этот файл сам"));
+        let rel = seen.split("сохранено в ").nth(1).unwrap().split(".txt").next().unwrap().to_string() + ".txt";
+        assert_eq!(std::fs::read_to_string(space.root.join(rel)).unwrap(), text);
+        assert!(fit_message(None, text, 32_768).contains("Середину ты не видишь"));
+    }
+
+    #[test]
+    fn a_match_deep_inside_a_long_line_is_shown() {
+        let line = format!("{}def parse_chats():{}", "x".repeat(5000), "y".repeat(5000));
+        let hits = line_hits(&line, "parse_chats");
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].contains("def parse_chats():") && hits[0].chars().count() <= 240);
+        assert!(line_hits("ничего", "parse").is_empty());
+    }
+
+    #[test]
+    fn a_window_that_starts_inside_a_key_shows_none_of_it() {
+        // Split so the repository host does not take the fixtures for real keys.
+        let key = concat!("sk-", "1234567890abcdefghijklmnop");
+        // The window starts 80 characters before the match, which lands in the middle of the key.
+        let line = format!("{{\"openai\":\"{key}\",\"pad\":\"{}\",\"def\":\"parse_chats\"}}", "x".repeat(50));
+        let pem = concat!("-----BEGIN ", "PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcw\n-----END ", "PRIVATE KEY-----");
+        let body = format!("первая строка\n{pem}\n{line}");
+        let hits = file_hits(&body, "parse_chats");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].0, 5, "line numbers stay those of the file");
+        assert!(!hits[0].1.contains("klmnop") && !hits[0].1.contains("abcdef"), "{}", hits[0].1);
+        assert!(file_hits(&body, "abcdefghij").is_empty() && file_hits(&body, "miievqibadan").is_empty());
     }
 
     #[test]

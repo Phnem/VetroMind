@@ -227,11 +227,21 @@ val VetroLightColors = VetroColors(
 
 val LocalVetroColors = staticCompositionLocalOf { VetroDarkColors }
 
+/** Background of the desktop workspace from top to bottom. The system title bar continues the first tone. */
+internal fun workspaceTones(dark: Boolean): List<Color> =
+    if (dark) listOf(Color(0xFF162840), Color(0xFF121B27), Color(0xFF0F141C))
+    else listOf(Color(0xFFD7EAF8), Color(0xFFEAF0F7), Color(0xFFF4F6FA))
+
+/** Lets a platform that has its own window frame paint it in the colours of the theme. */
+internal val LocalWindowFrame = staticCompositionLocalOf<(dark: Boolean, top: Color) -> Unit> { { _, _ -> } }
+
 @Composable
 fun VetroTheme(
     darkTheme: Boolean = true,
     content: @Composable () -> Unit,
 ) {
+    val paintFrame = LocalWindowFrame.current
+    androidx.compose.runtime.LaunchedEffect(darkTheme, paintFrame) { paintFrame(darkTheme, workspaceTones(darkTheme).first()) }
     val target = if (darkTheme) VetroDarkColors else VetroLightColors
     @Composable fun shade(value: Color) = androidx.compose.animation.animateColorAsState(
         value, ai.vetro.ui.motion.MotionTokens.springSurface(), label = "theme").value

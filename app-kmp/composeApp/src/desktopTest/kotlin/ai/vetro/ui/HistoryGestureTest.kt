@@ -44,40 +44,48 @@ class HistoryGestureTest {
         }
         var time = 0L
         fun frames(count: Int) = repeat(count) { time += 16_666_667L; scene.render(time).close() }
-        fun swipe(from: Float, to: Float) {
-            fun event(type: PointerEventType, x: Float) {
-                scene.sendPointerEvent(type, Offset(x, 370f), timeMillis = time / 1_000_000, type = PointerType.Touch)
-                frames(1)
+        fun event(type: PointerEventType, x: Float) {
+            scene.sendPointerEvent(type, Offset(x, 370f), timeMillis = time / 1_000_000, type = PointerType.Touch)
+            frames(1)
+        }
+        fun shot(name: String) = scene.render(time + 1L).use { image ->
+            image.encodeToData()!!.use { data ->
+                File("build/reports/$name.png").apply { parentFile.mkdirs(); writeBytes(data.bytes) }
             }
+        }
+        fun swipe(from: Float, to: Float) {
             event(PointerEventType.Press, from)
             for (i in 1..16) event(PointerEventType.Move, from + (to - from) * i / 16)
             event(PointerEventType.Release, to)
             frames(68)
         }
+        // History is to the left of Chat: a left-to-right swipe opens it, the other way closes it.
+        fun swipeRight() = swipe(44f, 310f)
+        fun swipeLeft() = swipe(310f, 44f)
         try {
             frames(6)
-            swipe(310f, 44f)
-            scene.render(time + 1L).use { image ->
-                image.encodeToData()!!.use { data ->
-                    File("build/reports/chat-history.png").apply { parentFile.mkdirs(); writeBytes(data.bytes) }
-                }
-            }
+            // Half way: history is coming in from the left.
+            event(PointerEventType.Press, 44f)
+            for (i in 1..8) event(PointerEventType.Move, 44f + 150f * i / 8)
+            shot("chat-history-swipe")
+            for (i in 1..8) event(PointerEventType.Move, 194f + 116f * i / 8)
+            event(PointerEventType.Release, 310f)
+            frames(68)
+            shot("chat-history")
             assertEquals(NavSection.Chat, section)
             assertTrue(history)
-            swipe(44f, 310f)
+            swipeLeft()
             assertFalse(history)
             assertEquals(NavSection.Chat, section)
-            swipe(310f, 44f)
-            assertEquals(NavSection.Chat, section)
-            assertTrue(history)
-            swipe(310f, 44f)
+            swipeLeft()
             assertEquals(NavSection.System, section)
             assertFalse(history)
-            swipe(44f, 310f)
+            swipeRight()
+            assertEquals(NavSection.Chat, section)
+            assertFalse(history)
+            swipeRight()
             assertEquals(NavSection.Chat, section)
             assertTrue(history)
-            swipe(44f, 310f)
-            assertFalse(history)
         } finally { scene.close() }
     }
 }

@@ -364,6 +364,26 @@ pub fn tokens_of(message: &Value) -> usize {
     count(message) as usize + 4
 }
 
+/// Last line of defence: an engine refuses a request that does not fit, and the same history would be refused on
+/// every later turn. Whatever made it too big, the largest texts are cut down to `budget` tokens in this copy.
+pub fn squeeze(messages: &mut [Value], budget: usize) {
+    for _ in 0..messages.len() {
+        let total: usize = messages.iter().map(tokens_of).sum();
+        if total <= budget {
+            return;
+        }
+        let Some((at, size)) = messages.iter().enumerate().filter(|(_, m)| m["content"].is_string())
+            .map(|(i, m)| (i, tokens_of(m))).max_by_key(|x| x.1) else { return };
+        let keep = size.saturating_sub(total - budget).max(budget / 8);
+        if keep >= size {
+            return;
+        }
+        let text = messages[at]["content"].as_str().unwrap_or_default();
+        let cut = clip(text, text.chars().count() * keep / size);
+        messages[at]["content"] = cut.into();
+    }
+}
+
 fn is_result(m: &Value) -> bool {
     m["role"] == "tool" || m["content"].as_str().is_some_and(|c| c.starts_with("<tool_response"))
 }
@@ -545,6 +565,21 @@ fn parse_call(body: &str) -> Option<(String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_oversized_request_is_cut_down_wherever_the_bulk_is() {
+        let huge = "экспорт чата со скриптом ".repeat(60_000);
+        let mut messages = vec![
+            json!({ "role": "system", "content": "Ты агент." }),
+            json!({ "role": "assistant", "content": huge.clone() }),
+            json!({ "role": "user", "content": huge }),
+            json!({ "role": "user", "content": "найди этот файл сам" }),
+        ];
+        squeeze(&mut messages, 20_000);
+        assert!(messages.iter().map(tokens_of).sum::<usize>() <= 20_500);
+        assert_eq!(messages[0]["content"], "Ты агент.");
+        assert_eq!(messages[3]["content"], "найди этот файл сам");
+    }
 
     #[test]
     fn thinking_is_split_while_it_streams() {

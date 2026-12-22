@@ -268,6 +268,9 @@ pub fn inline_images(body: &mut serde_json::Value) {
                         }));
                     }
                 }
+                Some(meta) if !meta.mime.starts_with("image/") => {
+                    plain.push_str(&format!("[вложение: {label}. Его содержимое здесь недоступно: в режиме агента файл можно открыть]"))
+                }
                 _ => plain.push_str(&format!("[вложение: {label}]")),
             }
             rest = &after[end + MARKER_CLOSE.len_utf8()..];

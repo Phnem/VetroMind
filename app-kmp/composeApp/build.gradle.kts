@@ -45,6 +45,7 @@ kotlin {
         desktopMain.dependencies {
             implementation(compose.desktop.currentOs)
             implementation(libs.kotlinx.coroutines.swing)
+            implementation("net.java.dev.jna:jna:5.6.0") // title bar colour
         }
 
         androidMain.dependencies {
@@ -71,8 +72,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.8.1-Alpha"
+        versionCode = 12
+        versionName = "0.8.2-Alpha"
     }
 
     compileOptions {
@@ -132,7 +133,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.8.1"
+                msiPackageVersion = "0.8.2"
             }
             linux {
                 packageName = "vetro-mind"

@@ -72,9 +72,10 @@ internal fun SectionPager(
     history: @Composable () -> Unit,
     content: @Composable (NavSection) -> Unit,
 ) {
-    // One pager owns the entire swipe. History is a destination next to Chat, without a dock item.
+    // One pager owns the entire swipe. History is page 0, left of Chat, without a dock item:
+    // swipe right from Chat to open it, swipe left to go back.
     val target = when (active) {
-        NavSection.Chat -> if (historyVisible) 1 else 0
+        NavSection.Chat -> if (historyVisible) 0 else 1
         else -> PhoneSections.indexOf(active) + 1
     }
     val pager = androidx.compose.foundation.pager.rememberPagerState(target) { PhoneSections.size + 1 }
@@ -85,32 +86,40 @@ internal fun SectionPager(
     }
     LaunchedEffect(pager) {
         snapshotFlow { pager.settledPage }.collect { page ->
-            if (page == 1) focus.clearFocus()
-            onHistory(page == 1)
+            if (page == 0) focus.clearFocus()
+            onHistory(page == 0)
             onActive(PhoneSections[(page - 1).coerceAtLeast(0)])
         }
+    }
+    // Position on screen in page widths: 0 centred, +1 waiting on the right, -1 gone to the left.
+    fun offsetOf(index: Int) = (index - pager.currentPage) - pager.currentPageOffsetFraction
+    // How far a neighbour covers this page: history comes over Chat from the left, each later page from the right.
+    fun depthOf(index: Int): Float {
+        val offset = offsetOf(index)
+        val covered = index > 0 && (offset < 0f || index == 1 && offset > 0f)
+        return if (covered) kotlin.math.abs(offset).coerceAtMost(1f) else 0f
     }
     androidx.compose.foundation.pager.HorizontalPager(
         state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
     ) { index ->
         Box(Modifier.fillMaxSize()
+            // History lies on top of Chat although its index is lower.
+            .zIndex(if (index == 0) 1f else 0f)
             .graphicsLayer {
-                // Position on screen in page widths: 0 centred, +1 waiting on the right, -1 gone to the left.
-                val offset = (index - pager.currentPage) - pager.currentPageOffsetFraction
-                if (offset < 0f) {
-                    val depth = (-offset).coerceIn(0f, 1f)
+                val depth = depthOf(index)
+                if (depth > 0f) {
                     val scale = 1f - .06f * depth
                     scaleX = scale; scaleY = scale
                     // A fully covered page must no longer intercept touches in transparent areas.
-                    translationX = if (depth < 1f) size.width * depth * .75f else 0f
+                    translationX = if (depth < 1f) -offsetOf(index) * size.width * .75f else 0f
                 }
             }
             .drawWithContent {
                 drawContent()
-                val offset = (index - pager.currentPage) - pager.currentPageOffsetFraction
-                if (offset < 0f) drawRect(Color.Black, alpha = .28f * (-offset).coerceIn(0f, 1f))
+                val depth = depthOf(index)
+                if (depth > 0f) drawRect(Color.Black, alpha = .28f * depth)
             }) {
-            if (index == 1) history() else content(PhoneSections[(index - 1).coerceAtLeast(0)])
+            if (index == 0) history() else content(PhoneSections[index - 1])
         }
     }
 }

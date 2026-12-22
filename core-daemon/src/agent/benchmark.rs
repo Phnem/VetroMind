@@ -136,6 +136,91 @@ async fn compare_forget() -> Result<()> {
     Ok(())
 }
 
+/// A 1.4 MB export attached to a chat on a 32k model, plus earlier turns that already overflow it: every
+/// request has to fit, and the agent has to be able to find a line in the middle of the file.
+#[tokio::test]
+async fn a_large_attachment_never_overflows_the_model() -> Result<()> {
+    use axum::{http::StatusCode, routing::post, Json, Router};
+    const CONTEXT: usize = 32_768;
+    let bodies = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
+    let capture = bodies.clone();
+    let handler = move |Json(body): Json<Value>| {
+        let capture = capture.clone();
+        async move {
+            let mut requests = capture.lock().unwrap();
+            let size = (body["messages"].to_string().len() + body["tools"].to_string().len()) / 4;
+            let agent = body["tools"].is_array();
+            let searched = body["messages"].as_array().unwrap().iter().any(|m| m["role"] == "tool");
+            requests.push(body);
+            if size > CONTEXT {
+                return (StatusCode::BAD_REQUEST, json!({"error":{"message":"request exceeds the context window"}}).to_string());
+            }
+            let (delta, finish) = if agent && !searched {
+                (json!({"tool_calls":[{"index":0,"id":"find","type":"function",
+                    "function":{"name":"search_files","arguments":json!({"query":"def parse_chats"}).to_string()}}]}), "tool_calls")
+            } else {
+                (json!({"content":"done"}), "stop")
+            };
+            (StatusCode::OK, format!("data: {}\n\ndata: [DONE]\n\n", json!({"choices":[{"index":0,"delta":delta,"finish_reason":finish}]})))
+        }
+    };
+    let app = Router::new().route("/v1/chat/completions", post(handler));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let url = format!("http://{}/v1", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    crate::media::init(std::env::temp_dir().join("vetro-test-media"));
+    let record = "{\"role\":\"user\",\"content\":\"обычная реплика из экспорта\"},";
+    let export = format!("[{}{{\"content\":\"def parse_chats(path): return 42\"}},{}]", record.repeat(9_000), record.repeat(9_000));
+    let id = uuid::Uuid::new_v4().to_string();
+    let attached = format!("ключ {}\n{export}", concat!("sk-", "1234567890abcdefghijklmnop"));
+    let chunks = futures_util::stream::iter([Ok::<_, std::io::Error>(attached.into_bytes())]);
+    crate::media::store_stream(&id, "export.json", Some("application/json"), "test", chunks).await?;
+
+    for agent in [true, false] {
+        let (_dir, st) = crate::remote::tests::test_state();
+        let (source, chat) = register(&st, &url, "fixture", "local")?;
+        st.db.with_conn(|c| {
+            let catalog = json!([{"id":"fixture","name":"fixture","context":CONTEXT}]);
+            c.execute("UPDATE api_sources SET models=?1", [catalog.to_string()])?;
+            Ok(())
+        })?;
+        let marker = format!("⟦media:{id}|export.json|{}⟧", export.len());
+        let turns = [
+            ("user", format!("{marker}\nнайди скрипт")),
+            ("assistant", "Вижу только имя.".into()),
+            ("user", export.clone()),
+            ("assistant", String::new()),
+            ("user", "найди этот файл сам".into()),
+        ];
+        for (at, (role, content)) in turns.into_iter().enumerate() {
+            st.db.add_message(&ChatMessageRecord {
+                id: format!("m{at}"), chat_id: chat.id.clone(), role: role.into(), content,
+                model_id: None, created_at_ms: at as i64 + 2,
+            })?;
+        }
+        let req = serde_json::from_value(json!({"model":format!("api:{source}:fixture"),"agent":agent,"forget":false}))?;
+        let mut worker = Worker::new(st.clone(), Run::new(RunState::default()), req, chat.clone());
+        let answer = tokio::time::timeout(Duration::from_secs(60), worker.drive()).await??;
+        assert_eq!(answer, "done", "agent={agent}");
+        let requests = std::mem::take(&mut *bodies.lock().unwrap());
+        let messages = requests.last().unwrap()["messages"].to_string();
+        assert!(messages.contains("найди этот файл сам"), "agent={agent}");
+        assert!(!messages.contains("1234567890abcdef"), "a key inside an attachment never reaches the model, agent={agent}");
+        if agent {
+            assert_eq!(requests.len(), 2);
+            assert!(messages.contains("приложен файл uploads/export.json"));
+            assert!(messages.contains("def parse_chats(path): return 42"), "the agent must reach the middle of the file");
+        } else {
+            assert_eq!(requests.len(), 1);
+            assert!(messages.contains("обычная реплика из экспорта"), "without tools the ends of the file travel along");
+        }
+    }
+    std::fs::remove_file(crate::media::data_path(&id)?)?;
+    server.abort();
+    Ok(())
+}
+
 #[tokio::test]
 async fn tool_roundtrip_preserves_transcript_and_allows_rereading() -> Result<()> {
     use axum::{routing::post, Json, Router};

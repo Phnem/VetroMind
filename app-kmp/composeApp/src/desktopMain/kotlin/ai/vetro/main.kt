@@ -141,6 +141,9 @@ fun main() = application {
                 }
             }
         }
-        VetroApp(host)
+        val frame = remember(window) {
+            { dark: Boolean, top: androidx.compose.ui.graphics.Color -> paintTitleBar(window, dark, top) }
+        }
+        CompositionLocalProvider(ai.vetro.ui.theme.LocalWindowFrame provides frame) { VetroApp(host) }
     }
 }

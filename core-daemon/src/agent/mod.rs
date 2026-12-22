@@ -898,7 +898,12 @@ impl Worker {
                     if !out.detail.is_empty() { s.detail = out.detail.clone() }
                 });
                 let limit = (self.ctx as usize * 3 / 4).clamp(2500, 16_000);
-                let body = self.memory.label(self.tail.len(), if self.selection.direct.contains_key(&call.name) { "mcp_call" } else { &call.name }, key, if permitted { out.status } else { "skip" }, context::clip(&out.text, limit));
+                // Cleaned before it is cut: the cut may fall inside a key and leave a tail the filter cannot recognise.
+                let (clean, found) = crate::trust::sanitize::SanitizedText::from_untrusted(&out.text);
+                if !found.is_empty() {
+                    tracing::warn!(tool = %call.name, count = found.len(), "Redacted secret(s) in tool output");
+                }
+                let body = self.memory.label(self.tail.len(), if self.selection.direct.contains_key(&call.name) { "mcp_call" } else { &call.name }, key, if permitted { out.status } else { "skip" }, context::clip(clean.as_str(), limit));
                 self.record_result(&call, body);
             }
         }
@@ -940,10 +945,15 @@ impl Worker {
         let cut = saved.as_ref().map_or(0, |s| s.0);
         self.summary = saved.map(|s| s.1).unwrap_or_default();
         let space = &self.space;
-        let agent = self.req.agent;
+        let (agent, ctx) = (self.req.agent, self.ctx);
         self.history = context::history(&rows, cut, |expanded| {
-            if agent { tools::materialize(space, &expanded) } else { expanded }
+            if agent { tools::materialize(space, &expanded) } else { tools::inline_files(&expanded, ctx) }
         });
+        // Checked after joining: a failed turn leaves no answer, so its text arrives together with the next one.
+        for message in self.history.iter_mut().filter(|m| m["role"] == "user") {
+            let text = message["content"].as_str().unwrap_or_default().to_string();
+            message["content"] = tools::fit_message(agent.then_some(space), text, ctx).into();
+        }
         if self.history.is_empty() {
             bail!("Нет сообщения для ответа");
         }
@@ -1159,8 +1169,13 @@ impl Worker {
         let mut attempt = 0;
         let mut unknown_price_approved = false;
         let (resp, ticket, hold) = loop {
-            let messages = self.messages(tool_defs);
-            let used = self.cost(&messages, tool_defs);
+            let mut messages = self.messages(tool_defs);
+            let mut used = self.cost(&messages, tool_defs);
+            if used.saturating_add(256) > self.ctx {
+                let tools = used.saturating_sub(self.cost(&messages, &[]));
+                context::squeeze(&mut messages, (f64::from((self.ctx * 2 / 3).saturating_sub(tools)) / self.ratio) as usize);
+                used = self.cost(&messages, tool_defs);
+            }
             let room = self.ctx.saturating_sub(used).saturating_sub(64).max(256);
             let max_tokens = if self.req.model.starts_with("api:") {
                 self.req.max_tokens.unwrap_or(if self.req.agent { 4096 } else { 2048 }).min(room)
