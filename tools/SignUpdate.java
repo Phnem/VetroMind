@@ -1,12 +1,15 @@
+import java.io.IOException;
 import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.SeekableByteChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.AclEntry;
 import java.nio.file.attribute.AclEntryPermission;
 import java.nio.file.attribute.AclEntryType;
-import java.nio.file.attribute.AclFileAttributeView;
-import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.FileAttribute;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.security.KeyFactory;
 import java.security.KeyPair;
@@ -20,6 +23,7 @@ import java.util.Base64;
 import java.util.EnumSet;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Signs the package a silent update installs. Run with the JDK, no build needed:
@@ -33,16 +37,19 @@ import java.util.List;
  * as a newer version. The app checks the same message in UpdateSignature.
  */
 public class SignUpdate {
-    private static void ownerOnly(Path file) throws Exception {
-        PosixFileAttributeView posix = Files.getFileAttributeView(file, PosixFileAttributeView.class);
-        if (posix != null) {
-            posix.setPermissions(PosixFilePermissions.fromString("rw-------"));
-            return;
+    /** Access for the current user alone, set by the same call that creates the file. */
+    private static FileAttribute<?> ownerOnly(Path file) throws IOException {
+        if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+            return PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------"));
         }
-        AclFileAttributeView acl = Files.getFileAttributeView(file, AclFileAttributeView.class);
-        if (acl == null) throw new IllegalStateException("cannot restrict access to " + file);
-        acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
-                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build()));
+        List<AclEntry> acl = List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW)
+                .setPrincipal(file.getFileSystem().getUserPrincipalLookupService()
+                        .lookupPrincipalByName(System.getProperty("user.name")))
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build());
+        return new FileAttribute<List<AclEntry>>() {
+            public String name() { return "acl:acl"; }
+            public List<AclEntry> value() { return acl; }
+        };
     }
 
     public static void main(String[] args) throws Exception {
@@ -50,10 +57,12 @@ public class SignUpdate {
             KeyPairGenerator generator = KeyPairGenerator.getInstance("EC");
             generator.initialize(new ECGenParameterSpec("secp384r1"));
             KeyPair pair = generator.generateKeyPair();
-            // Closed to everyone else before the key goes in; an existing file is never overwritten.
-            Path file = Files.createFile(Path.of(args[1]));
-            ownerOnly(file);
-            Files.writeString(file, Base64.getEncoder().encodeToString(pair.getPrivate().getEncoded()));
+            // An existing file is never overwritten.
+            Path file = Path.of(args[1]);
+            try (SeekableByteChannel out = Files.newByteChannel(file,
+                    Set.of(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE), ownerOnly(file))) {
+                out.write(ByteBuffer.wrap(Base64.getEncoder().encode(pair.getPrivate().getEncoded())));
+            }
             System.out.println(Base64.getEncoder().encodeToString(pair.getPublic().getEncoded()));
         } else if (args.length == 4 && args[0].equals("sign")) {
             byte[] encoded = Base64.getDecoder().decode(Files.readString(Path.of(args[1])).trim());
