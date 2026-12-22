@@ -99,7 +99,7 @@ fun ModelsHubScreen(
             .padding(horizontal = 16.dp).padding(top = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        if (onBackToSources == null) ScreenTitle("Модели")
+        if (onBackToSources == null) ScreenTitle(if (ai.vetro.ui.i18n.vetroStrings().langCode == "en") "Library" else "Библиотека")
         else CatalogTitle("Hugging Face", onBackToSources)
         Box(Modifier.widthIn(max=420.dp)) {
             Segments(listOf("Обзор","Мои модели · ${myModels.size}"),activeTab){ activeTab=it }

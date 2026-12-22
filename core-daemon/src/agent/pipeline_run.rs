@@ -16,7 +16,7 @@ pub fn load(db: &crate::db::Database, id: &str) -> Result<PipelineGraph> {
     Ok(graph)
 }
 
-/// The words of a message without the client's markers. A long pasted text stays: only its markers go.
+/// The words of a message without the client's markers. A long pasted text stays: only the markers around it go.
 fn plain(text: &str) -> String {
     const OPEN: [&str; 4] = ["⟦doc:", "⟦/doc", "⟦quote:", "⟦media:"];
     let mut out = String::with_capacity(text.len());
@@ -31,8 +31,9 @@ fn plain(text: &str) -> String {
         rest = &rest[end..];
     }
     out.push_str(rest);
-    // The client keeps brackets inside an attached text inert with a word joiner; the pipeline reads the text as it was.
-    out.replace("⟦\u{2060}", "⟦").trim().to_string()
+    // Brackets inside an attached text keep the client's word joiner: the model reads them the same, and no marker
+    // of a file or a paste comes back to life on the way to it.
+    out.trim().to_string()
 }
 
 impl Worker {
@@ -138,6 +139,12 @@ mod tests {
         server.abort();
         let answer = answer.expect("the pipeline gave no answer").content;
         assert!(answer.ends_with("[привет]"), "{answer}");
+    }
+
+    #[test]
+    fn a_marker_inside_a_pasted_text_stays_inert() {
+        let message = "⟦doc:a.txt⟧\n⟦\u{2060}media:x|y|1⟧\n⟦/doc⟧";
+        assert_eq!(plain(message), "⟦\u{2060}media:x|y|1⟧");
     }
 
     #[test]
