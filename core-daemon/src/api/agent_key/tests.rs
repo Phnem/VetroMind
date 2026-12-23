@@ -128,6 +128,15 @@ async fn the_key_is_host_managed_and_off_the_network_until_switched_on() {
         assert!(asked.unwrap_err().to_string().contains("403"), "{target}");
     }
 
+    // A browser on this computer is not a program on it either, whatever it calls itself.
+    for header in ["sec-fetch-site", "sec-fetch-dest"] {
+        assert_eq!(status(c.get(&manage).header(header, "none")).await, 403, "{header}");
+    }
+    // Node's fetch sends the mode alone and stays a program; Cloudflare's way back is meant for a browser.
+    assert_eq!(status(c.get(url("/api/v1/chats")).header("sec-fetch-mode", "cors")).await, 200);
+    let back = url("/api/v1/cloudflare/oauth/callback");
+    assert_ne!(status(c.get(back).header("sec-fetch-site", "cross-site")).await, 403);
+
     let rotated: Value = c.post(&manage).send().await.unwrap().json().await.unwrap();
     let next = rotated["key"].as_str().unwrap().to_string();
     assert!(next != key && rotated["network"] == true);

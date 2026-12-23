@@ -118,6 +118,7 @@ pub async fn execute_secret_proxy(
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(60))
         .no_proxy()
+        .user_agent(crate::updater::SELF_AGENT)
         .build()?;
 
     let mut builder = client.request(method, parsed);
@@ -125,6 +126,7 @@ pub async fn execute_secret_proxy(
         if k.eq_ignore_ascii_case(&req.inject_header)
             || k.eq_ignore_ascii_case("host")
             || k.eq_ignore_ascii_case("authorization")
+            || k.eq_ignore_ascii_case("user-agent")
         {
             continue;
         }

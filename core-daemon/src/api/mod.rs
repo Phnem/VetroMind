@@ -369,6 +369,14 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
             .is_some_and(|v| v.starts_with(crate::updater::SELF_AGENT)) {
             return err_resp(StatusCode::FORBIDDEN, "Хост не открывает собственный API по чужой просьбе");
         }
+        // A browser on this computer, the agent's own included, names itself with these headers on every request,
+        // redirects too. Only the page Cloudflare sends the user back to is meant for one. Plain programs send
+        // neither (Node's fetch sends Sec-Fetch-Mode alone).
+        if path != "/api/v1/cloudflare/oauth/callback"
+            && (req.headers().contains_key("sec-fetch-site") || req.headers().contains_key("sec-fetch-dest"))
+        {
+            return err_resp(StatusCode::FORBIDDEN, "Запрос из браузера или с чужим адресом отклонён");
+        }
         // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
         // as 127.0.0.1/localhost. A web page that reaches this port through DNS rebinding or a local
         // proxy carries a foreign Host or an Origin header and is refused.
