@@ -428,6 +428,8 @@ fun <T> VetroFloatingCapsuleDock(
     onActionClick: (() -> Unit)? = null,
     description: (T) -> String = { it.toString() },
     onItemBounds: ((T, androidx.compose.ui.geometry.Rect) -> Unit)? = null,
+    /** Where the pages behind the dock are, as an item index; without it the pill springs to [selected]. */
+    position: (() -> Float)? = null,
 ) {
     val colors = LocalVetroColors.current
     val capsuleShape = RoundedCornerShape(VetroRadii.DockCapsule)
@@ -439,6 +441,9 @@ fun <T> VetroFloatingCapsuleDock(
         animationSpec = MotionTokens.springSurface(),
         label = "dockPillOffset",
     )
+    // [selected] changes only when the pages have settled, so the icon to light is read from their position.
+    val nearest by remember(position) { derivedStateOf { position?.invoke()?.roundToInt() } }
+    val litIndex = if (selectedIndex >= 0) nearest ?: selectedIndex else selectedIndex
 
     Row(
         modifier = modifier,
@@ -454,7 +459,11 @@ fun <T> VetroFloatingCapsuleDock(
             // Sliding concentric active pill
             if (selectedIndex >= 0) Box(
                 modifier = Modifier
-                    .offset(x = pillOffset + 4.dp)
+                    // Read at layout time, so the pill keeps up with a finger on the pages.
+                    .offset {
+                        val x = if (position != null) itemSlotWidth * position() else pillOffset
+                        androidx.compose.ui.unit.IntOffset((x + 4.dp).roundToPx(), 0)
+                    }
                     .size(44.dp)
                     .clip(pillShape)
                     .background(
@@ -463,8 +472,8 @@ fun <T> VetroFloatingCapsuleDock(
                     )
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
-                items.forEach { (id, icon) ->
-                    val isSelected = id == selected
+                items.forEachIndexed { i, (id, icon) ->
+                    val isSelected = i == litIndex
                     val tint by animateColorAsState(
                         targetValue = if (isSelected) colors.accentText else colors.textSecondary,
                         animationSpec = MotionTokens.tweenFast(),

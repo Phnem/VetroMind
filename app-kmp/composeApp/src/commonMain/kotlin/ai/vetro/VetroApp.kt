@@ -864,14 +864,18 @@ private fun HostSession(
         }
         // Main Application Shell (Vetro Fixik Desktop Sidebar Dock / Vetro Collection Mobile Frosted Capsule Dock)
         VetroAtmosphericCanvas {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .safeDrawingPadding()
-                    .imePadding(),
-            ) {
+            // The shell reaches under the system bars: every page draws to the screen edges and pads its own
+            // content, so that a page being moved takes the space under the status bar with it.
+            BoxWithConstraints(Modifier.fillMaxSize()) {
                 val isWideDesktop = isInferenceHostSupported()
                 val sectionPager = rememberSectionPagerState(activeSection, historyVisible)
+                val sectionPeel = remember { androidx.compose.animation.core.Animatable(0f) }
+                // What floats over the pages keeps clear of the system bars by itself.
+                val clearOfBars = if (isWideDesktop) Modifier else Modifier.safeDrawingPadding()
+                val warning = cloudSessions?.alerts?.firstOrNull { it.warning3mActive }
+                // A warning strip takes the status bar's space itself, so the page below must not take it again.
+                val strip = !isWideDesktop && ((warning != null && activeSection != NavSection.Cloud) ||
+                    (cache == null && !hostConnected && hostError != null) || saveError)
 
                 // The backdrop must include the opaque background, otherwise sharp text
                 // shows through the translucent parts of the recorded layer.
@@ -891,11 +895,11 @@ private fun HostSession(
                             strings.langCode == "en",
                             retry = { if (!connecting) scope.launch { connect(false) } },
                             openSaved = { showSaved = true },
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 66.dp).zIndex(2f),
+                            modifier = Modifier.align(Alignment.TopCenter).then(clearOfBars).padding(top = 66.dp).zIndex(2f),
                         )
                         Column(modifier = Modifier.fillMaxSize()) {
+                            Column(if (strip) Modifier.statusBarsPadding() else Modifier) {
                             // Subtle connection warning strip when offline
-                            val warning = cloudSessions?.alerts?.firstOrNull { it.warning3mActive }
                             if (warning != null && activeSection != NavSection.Cloud) {
                                 Row(
                                     modifier = Modifier
@@ -949,8 +953,10 @@ private fun HostSession(
                                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
                                 )
                             }
+                            }
 
-                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()
+                                .then(if (strip) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                                 val editSession: (String, String?, Boolean?) -> Unit = { id, title, pin ->
                                     scope.launch {
                                         runCatching {
@@ -975,7 +981,8 @@ private fun HostSession(
                                     }
                                 }
                                 val sectionContent: @Composable (NavSection) -> Unit = { section ->
-                                    SectionSurface(isWideDesktop, section == NavSection.Chat) {
+                                    // Settings has pages of its own that slide, so each of them pads itself.
+                                    SectionSurface(isWideDesktop, section == NavSection.Chat, padded = section != NavSection.Settings) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
                                             apiSources = library.sources,
@@ -1500,6 +1507,7 @@ private fun HostSession(
                                                 delete = deleteSession, visible = historyVisible)
                                         },
                                         pager = sectionPager,
+                                        peel = sectionPeel,
                                         content = sectionContent,
                                     )
                                 }
@@ -1537,7 +1545,11 @@ private fun HostSession(
                     MobileNavigation(
                         activeSection, { historyVisible = false; activeSection = it }, { showSearch = true }, backdrop,
                         Modifier.fillMaxSize().zIndex(VetroStack.Dock).underHistory {
-                            if (activeSection in PhoneOverlays) 0f else historyCover(sectionPager)
+                            if (activeSection in PhoneOverlays) 0f else historyCover(sectionPager) * (1f - sectionPeel.value)
+                        },
+                        position = {
+                            val page = sectionPager.currentPage + sectionPager.currentPageOffsetFraction - 1f
+                            page.coerceIn(0f, PhoneSections.lastIndex.toFloat()) * (1f - sectionPeel.value)
                         },
                     )
                 }
@@ -1561,6 +1573,7 @@ private fun HostSession(
                     backdrop = backdrop,
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .then(clearOfBars)
                         .padding(top = if (isWideDesktop) 16.dp else 64.dp, start = 20.dp, end = 20.dp)
                         .zIndex(VetroStack.Toast + 1f),
                 )
@@ -1571,6 +1584,7 @@ private fun HostSession(
                     exit = slideOutVertically(MotionTokens.springExit()) { -it } + fadeOut(MotionTokens.easeExit()),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
+                        .then(clearOfBars)
                         .padding(top = if (isWideDesktop) 16.dp else 64.dp, start = 20.dp, end = 20.dp)
                         .zIndex(VetroStack.Toast),
                 ) {
@@ -1645,9 +1659,11 @@ private fun HostSession(
 }
 
 @Composable
-internal fun SectionSurface(desktop: Boolean, chat: Boolean, content: @Composable () -> Unit) {
+internal fun SectionSurface(desktop: Boolean, chat: Boolean, padded: Boolean = true, content: @Composable () -> Unit) {
     if (!desktop) {
-        VetroAtmosphericCanvas(Modifier.fillMaxSize()) { content() }
+        VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
+            if (padded) Box(Modifier.fillMaxSize().safeDrawingPadding()) { content() } else content()
+        }
         return
     }
     val base = if (LocalVetroColors.current.isDark) Color(0xFF13161B) else Color.White

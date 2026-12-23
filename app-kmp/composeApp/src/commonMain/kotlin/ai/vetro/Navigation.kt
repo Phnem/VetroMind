@@ -6,9 +6,10 @@ import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.motion.*
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.*
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.pager.HorizontalPager
@@ -26,9 +27,9 @@ import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.*
+import kotlinx.coroutines.launch
 
 // Collection NavGraph: the departing surface recedes under the incoming page.
 internal fun collectionTransition(forward: Boolean): ContentTransform {
@@ -96,6 +97,8 @@ internal fun SectionPager(
     onHistory: (Boolean) -> Unit,
     history: @Composable () -> Unit,
     pager: PagerState = rememberSectionPagerState(active, historyVisible),
+    /** How far the page on screen has been taken away by Back, 0..1; the dock follows it. */
+    peel: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
     content: @Composable (NavSection) -> Unit,
 ) {
     val overlay = active.takeIf { it in PhoneOverlays }
@@ -107,10 +110,24 @@ internal fun SectionPager(
     val focus = LocalFocusManager.current
     val covered by rememberUpdatedState(overlay != null)
     fun under() = PhoneSections[(pager.currentPage - 1).coerceAtLeast(0)]
+    val scope = rememberCoroutineScope()
+    val peeling by remember { derivedStateOf { peel.value > 0f } }
+    // Back from a section or from the history menu: that page leaves under the finger and shows Chat beneath.
     // Screens register their own Back handlers later and so take it first.
-    PageBack(overlay != null) { onActive(under()) }
-    PageBack(overlay == null && active != NavSection.Chat) { onActive(NavSection.Chat) }
-    PageBack(overlay == null && active == NavSection.Chat && historyVisible) { onHistory(false) }
+    PageBackGesture(overlay == null && (active != NavSection.Chat || historyVisible),
+        drag = { peel.snapTo(it * BACK_FOLLOW) },
+        cancel = { scope.launch { peel.animateTo(0f, MotionTokens.springSurface()) } },
+        back = {
+            scope.launch {
+                try {
+                    peel.animateTo(1f, MotionTokens.tweenStandard())
+                    pager.scrollToPage(1)
+                    if (active == NavSection.Chat) onHistory(false) else onActive(NavSection.Chat)
+                } finally {
+                    peel.snapTo(0f)
+                }
+            }
+        })
     LaunchedEffect(target, overlay) {
         if (overlay == null && pager.targetPage != target) {
             pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
@@ -132,16 +149,38 @@ internal fun SectionPager(
         val hidden = index > 0 && (offset < 0f || index == 1 && offset > 0f)
         return if (hidden) kotlin.math.abs(offset).coerceAtMost(1f) else 0f
     }
-    Box(Modifier.fillMaxSize()) {
+    var shown by remember { mutableStateOf(overlay ?: PhoneOverlays.first()) }
+    if (overlay != null) shown = overlay
+    PageSlide(open = overlay != null, close = { onActive(under()) }, page = { content(shown) }, base = {
         HorizontalPager(
-            state = pager, modifier = Modifier.fillMaxSize(), beyondViewportPageCount = 1, overscrollEffect = null,
+            state = pager, modifier = Modifier.fillMaxSize(),
+            // While Back takes a page away, Chat has to be there under it, however far it is.
+            beyondViewportPageCount = if (peeling) PhoneSections.size else 1, overscrollEffect = null,
         ) { index ->
             Box(Modifier.fillMaxSize()
                 // History lies on top of Chat although its index is lower.
-                .zIndex(if (index == 0) 1f else 0f)
+                .zIndex(when {
+                    !peeling -> if (index == 0) 1f else 0f
+                    index == pager.currentPage -> 2f
+                    else -> if (index == 1) 0f else -1f
+                })
                 .graphicsLayer {
                     val depth = depthOf(index)
                     val offset = offsetOf(index)
+                    val away = peel.value
+                    if (away > 0f) {
+                        when (index) {
+                            // The page on screen leaves the way it came: history to the left, the rest to the right.
+                            pager.currentPage -> translationX = (if (index == 0) -away else away) * size.width
+                            1 -> {
+                                translationX = -offset * size.width
+                                scaleX = .94f + .06f * away; scaleY = scaleX
+                            }
+                            else -> alpha = 0f
+                        }
+                        movingCorners(index == pager.currentPage)
+                        return@graphicsLayer
+                    }
                     if (index == 1 && offset > 0f) {
                         // Under the history menu Chat stays put; fully covered, it leaves the screen and its touches.
                         translationX = if (depth < 1f) -offset * size.width else 0f
@@ -151,10 +190,13 @@ internal fun SectionPager(
                         // A fully covered page must no longer intercept touches in transparent areas.
                         translationX = if (depth < 1f) -offset * size.width * .75f else 0f
                     }
+                    movingCorners(kotlin.math.abs(offset) > .001f && !(index == 1 && offset > 0f))
                 }
                 .drawWithContent {
                     drawContent()
-                    val depth = depthOf(index)
+                    val away = peel.value
+                    val depth = if (away <= 0f) depthOf(index)
+                        else if (index == 1 && pager.currentPage != 1) 1f - away else 0f
                     if (depth > 0f) drawRect(Color.Black, alpha = .28f * depth)
                 }) {
                 // Only the page on screen may answer Back: its neighbours are composed too.
@@ -163,30 +205,21 @@ internal fun SectionPager(
                 }
             }
         }
-        var shown by remember { mutableStateOf(overlay ?: PhoneOverlays.first()) }
-        if (overlay != null) shown = overlay
-        AnimatedVisibility(
-            visible = overlay != null,
-            enter = slideInHorizontally(MotionTokens.sheetPresent()) { it },
-            exit = slideOutHorizontally(MotionTokens.tweenStandard()) { it },
-        ) {
-            // Touches must not fall through to the pages underneath.
-            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
-                CompositionLocalProvider(LocalPageActive provides (overlay != null)) { content(shown) }
-            }
-        }
-    }
+    })
 }
 
 @Composable
 internal fun MobileNavigation(
     selected: NavSection, select: (NavSection) -> Unit, search: () -> Unit,
     backdrop: VetroBackdropState, modifier: Modifier,
+    /** Where the pages are, as an index into [PhoneSections]; the dock's pill moves with them. */
+    position: (() -> Float)? = null,
 ) {
     val s = vetroStrings()
     val en = s.langCode == "en"
-    Box(modifier.fillMaxSize()) {
+    Box(modifier.fillMaxSize().safeDrawingPadding()) {
         VetroFloatingCapsuleDock(
+            position = position,
             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp),
             items = PhoneSections.map { it to it.icon },
             selected = selected,

@@ -315,7 +315,7 @@ private fun HistoryShortcut(icon: ImageVector, label: String, open: () -> Unit) 
 
 @Composable
 private fun HistorySurface(desktop: Boolean, content: @Composable () -> Unit) {
-    if (!desktop) VetroAtmosphericCanvas(Modifier.fillMaxSize()) { content() }
+    if (!desktop) VetroAtmosphericCanvas(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().safeDrawingPadding()) { content() } }
     else Box(Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp))
         .background(if (LocalVetroColors.current.isDark) Color(0xFF1B2028) else Color.White.copy(.80f))) { content() }
 }

@@ -16,7 +16,8 @@
         android:label="Vetro Mind"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="true"
+        android:enableOnBackInvokedCallback="true">
         <activity
             android:name="ai.vetro.MainActivity"
             android:exported="true"

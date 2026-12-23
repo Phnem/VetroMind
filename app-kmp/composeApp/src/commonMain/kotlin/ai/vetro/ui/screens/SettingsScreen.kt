@@ -90,13 +90,12 @@ fun SettingsScreen(
         if (en) "Access keys" else "Ключи доступа",
         if (en) "About & updates" else "О приложении и обновления")
     val icons = listOf(MindIcons.Tune, Icons.Outlined.Palette, MindIcons.System, MindIcons.Scan, MindIcons.Spark, Icons.Outlined.Key, MindIcons.Info)
-    ai.vetro.PageBack(group != 0) { setGroup(0) }
-    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
-        androidx.compose.animation.AnimatedContent(targetState = group, transitionSpec = {
-            ai.vetro.collectionTransition(targetState != 0)
-        }, label = "settingsPage") { index ->
+    // The subpage that is open, or was: it has to stay drawn while it slides away.
+    var sub by remember { mutableStateOf(group.takeIf { it != 0 } ?: 1) }
+    if (group != 0) sub = group
+    val pageContent: @Composable (Int) -> Unit = { index ->
             ai.vetro.ui.theme.VetroAtmosphericCanvas {
-            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+            Box(Modifier.fillMaxSize().safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
             LazyColumn(
                 modifier = Modifier.widthIn(max = 700.dp).fillMaxSize(),
                 contentPadding = PaddingValues(start = 18.dp, end = 18.dp, top = 22.dp, bottom = 112.dp),
@@ -567,7 +566,8 @@ fun SettingsScreen(
                 }
             }
         }
-    }
+    ai.vetro.PageSlide(open = group != 0, close = { setGroup(0) },
+        base = { pageContent(0) }, page = { key(sub) { pageContent(sub) } })
     }
 
 
