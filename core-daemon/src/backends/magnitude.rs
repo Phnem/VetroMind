@@ -174,25 +174,28 @@ fn same_folder(a: &str, b: &Path) -> bool {
     plain(a) == plain(&b.to_string_lossy())
 }
 
+/// What Magnitude may report for our model: the file alone, or with a projector that lies beside it.
+fn weights(folder: &Path, size: u64) -> Vec<u64> {
+    let projectors = std::fs::read_dir(folder).into_iter().flatten().flatten().filter_map(|entry| {
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        (name.contains("mmproj") && name.ends_with(".gguf")).then(|| entry.metadata().ok().map(|m| size + m.len())).flatten()
+    });
+    std::iter::once(size).chain(projectors).collect()
+}
+
 /// Magnitude names models itself and does not tell which file is which, so the model is the one found in its
-/// folder; among several, the one whose files weigh the same (it counts a projector too, hence the margin).
-fn select_model(list: &Value, folder: &Path, size: u64) -> Result<String> {
+/// folder that weighs exactly what ours does. A lone model of another size is somebody else's file.
+fn select_model(list: &Value, folder: &Path, weights: &[u64]) -> Result<String> {
     let found: Vec<&Value> = list["models"].as_array().map(|m| {
-        m.iter().filter(|m| m["origin"]["source"]["path"].as_str().is_some_and(|p| same_folder(p, folder))).collect()
+        m.iter()
+            .filter(|m| m["origin"]["source"]["path"].as_str().is_some_and(|p| same_folder(p, folder)))
+            .filter(|m| m["storageBytes"].as_u64().is_some_and(|b| weights.contains(&b)))
+            .collect()
     }).unwrap_or_default();
-    let id = |m: &Value| m["modelId"].as_str().map(str::to_string).context("Magnitude не назвала модель");
     match found.as_slice() {
         [] => bail!("Magnitude не увидела эту модель: такую архитектуру она не запускает."),
-        [only] => id(only),
-        many => {
-            let near: Vec<&&Value> = many.iter()
-                .filter(|m| m["storageBytes"].as_u64().is_some_and(|b| b >= size && b - size <= size / 8))
-                .collect();
-            match near.as_slice() {
-                [only] => id(only),
-                _ => bail!("В папке модели несколько GGUF, и Magnitude их не различить. Положите модель в отдельную папку."),
-            }
-        }
+        [only] => only["modelId"].as_str().map(str::to_string).context("Magnitude не назвала модель"),
+        _ => bail!("В папке модели несколько одинаковых GGUF, и Magnitude их не различить. Положите модель в отдельную папку."),
     }
 }
 
@@ -227,7 +230,7 @@ pub async fn load(
         alive(child)?;
         let list = home.ask(&["models", "list", "--all"]).await?;
         if list["initializing"] == false && list["preparation"]["discovery"]["complete"] == true {
-            break select_model(&list, folder, size)?;
+            break select_model(&list, folder, &weights(folder, size))?;
         }
         ensure!(Instant::now() < until, late);
         wait(2).await;
@@ -306,12 +309,22 @@ mod tests {
         let entry = |id: &str, path: &str, bytes: u64| json!({ "modelId": id, "storageBytes": bytes, "origin": { "source": { "path": path } } });
         let folder = Path::new(r"D:\LLM\a");
         let one = json!({ "models": [entry("local:a:1", "d:/llm/a/", 10), entry("local:other:2", r"D:\LLM\b", 10)] });
-        assert_eq!(select_model(&one, folder, 999).unwrap(), "local:a:1");
+        assert_eq!(select_model(&one, folder, &[10]).unwrap(), "local:a:1");
+        // Alone in the folder, but not our file.
+        assert!(select_model(&one, folder, &[999]).is_err());
 
-        let two = json!({ "models": [entry("local:small:1", r"D:\LLM\a", 4_000), entry("local:big:2", r"D:\LLM\a", 9_100)] });
-        assert_eq!(select_model(&two, folder, 9_000).unwrap(), "local:big:2");
-        assert!(select_model(&two, folder, 6_000).is_err());
-        assert!(select_model(&json!({ "models": [] }), folder, 1).is_err());
+        let two = json!({ "models": [entry("local:small:1", r"D:\LLM\a", 4_000), entry("local:big:2", r"D:\LLM\a", 9_900)] });
+        assert_eq!(select_model(&two, folder, &[9_000, 9_900]).unwrap(), "local:big:2");
+        assert!(select_model(&two, folder, &[6_000]).is_err());
+        assert!(select_model(&two, folder, &[4_000, 9_900]).is_err());
+        assert!(select_model(&json!({ "models": [] }), folder, &[1]).is_err());
+
+        let dir = std::env::temp_dir().join(format!("vetro-weights-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mmproj-x.gguf"), [0u8; 7]).unwrap();
+        std::fs::write(dir.join("mtp-x.gguf"), [0u8; 5]).unwrap();
+        assert_eq!(weights(&dir, 100), [100, 107]);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// `VETRO_MAGNITUDE_TEST="<folder with the two release archives>|<model.gguf>"`, run with `--ignored`.
