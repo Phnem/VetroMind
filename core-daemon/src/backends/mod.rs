@@ -285,13 +285,19 @@ impl BackendManager {
                 let log = self.engines.with_file_name("logs").join("magnitude.log");
                 let mut child = magnitude::spawn_server(&self.engines, &folder, &log)?;
                 guard::tie(&child);
+                // Measuring the disk leaves a 256 MB file in the folder the server was pointed at.
+                let probe = folder.join(".storage-probe");
+                let ours = !probe.exists();
+                let clean = || if ours { let _ = std::fs::remove_file(&probe); };
                 match magnitude::load(&self.client, &self.engines, &mut child, &folder, model.size_bytes as u64, context).await {
                     Ok(name) => served = Some(name),
                     Err(e) => {
                         end(&mut child).await;
+                        clean();
                         bail!("{e} Для этой модели можно выбрать llama.cpp в её карточке.");
                     }
                 }
+                clean();
                 (Some(child), format!("http://127.0.0.1:{}/inference", magnitude::PORT))
             }
             polystrata::ID => {
