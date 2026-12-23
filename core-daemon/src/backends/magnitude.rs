@@ -260,8 +260,14 @@ pub async fn load(
     }
 }
 
+/// What Effort "Auto" means for this file. Magnitude thinks at "high" unless told otherwise: a model made to answer
+/// without thinking is left so (a small one loops until its tokens run out), the others think briefly.
+pub fn auto_effort(path: &Path) -> &'static str {
+    if crate::gguf::read_traits(path).is_some_and(|t| t.thinking_opt_in) { "none" } else { "low" }
+}
+
 /// Makes a chat request one Magnitude accepts.
-pub fn adapt(body: &mut Value, model: &str) {
+pub fn adapt(body: &mut Value, model: &str, auto_effort: &str) {
     // An unknown name is silently answered by another model, so the name is always ours.
     body["model"] = model.into();
     let Some(fields) = body.as_object_mut() else { return };
@@ -276,11 +282,10 @@ pub fn adapt(body: &mut Value, model: &str) {
         "xhigh" | "max" => Some("xhigh"),
         _ => None,
     });
-    if let Some(effort) = effort {
-        fields.insert("reasoning_effort".into(), effort.into());
-        // It refuses a request that carries both ways of setting the thinking.
-        fields.remove("chat_template_kwargs");
-    }
+    // It refuses a request that carries both ways of setting the thinking, so only the effort is sent.
+    let asked_quiet = fields.remove("chat_template_kwargs").is_some_and(|k| k["enable_thinking"] == false);
+    let effort = effort.unwrap_or(if asked_quiet { "none" } else { auto_effort });
+    fields.insert("reasoning_effort".into(), effort.into());
     if fields.get("max_tokens").and_then(Value::as_u64).is_some_and(|n| n > MAX_TOKENS) {
         fields.insert("max_tokens".into(), MAX_TOKENS.into());
     }
@@ -296,12 +301,16 @@ mod tests {
             "model": "vetro-id", "messages": [], "chat_id": "c", "timings_per_token": true, "seed": null,
             "reasoning_effort": "medium", "chat_template_kwargs": { "enable_thinking": false }, "max_tokens": 30000,
         });
-        adapt(&mut body, "local:x:1");
+        adapt(&mut body, "local:x:1", "low");
         assert_eq!(body, json!({ "model": "local:x:1", "messages": [], "reasoning_effort": "high", "max_tokens": 8192 }));
 
+        let mut auto = json!({ "messages": [] });
+        adapt(&mut auto, "local:x:1", "none");
+        assert_eq!(auto["reasoning_effort"], "none");
+
         let mut quiet = json!({ "messages": [], "chat_template_kwargs": { "enable_thinking": false } });
-        adapt(&mut quiet, "local:x:1");
-        assert_eq!(quiet["chat_template_kwargs"]["enable_thinking"], false);
+        adapt(&mut quiet, "local:x:1", "low");
+        assert_eq!(quiet, json!({ "model": "local:x:1", "messages": [], "reasoning_effort": "none" }));
     }
 
     #[test]
@@ -359,7 +368,7 @@ mod tests {
             "messages": [{ "role": "user", "content": "Ответь одним словом: столица Франции?" }],
             "reasoning_effort": "none", "max_tokens": 32, "stream": false,
         });
-        adapt(&mut body, &id);
+        adapt(&mut body, &id, auto_effort(Path::new(file)));
         let url = format!("http://127.0.0.1:{PORT}/inference/v1/chat/completions");
         let answer: Value = client.post(url).json(&body).send().await.unwrap().json().await.unwrap();
         println!("{answer}");

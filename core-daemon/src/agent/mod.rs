@@ -811,9 +811,8 @@ impl Worker {
             }
         };
         // PolyStrata starts Qwen4 at "high": a minute of thinking before a simple answer. Auto means quick here.
-        // Magnitude starts at "high" too.
-        self.default_effort = (info.backend == crate::backends::polystrata::ID || info.backend == crate::backends::magnitude::ID)
-            .then_some("low");
+        // Magnitude does too, but what Auto means there depends on the model, so its adapter decides.
+        self.default_effort = (info.backend == crate::backends::polystrata::ID).then_some("low");
         self.ctx = info.context_length.max(2048);
         self.run.usage(|u| u.context = info.context_length);
         Ok(())

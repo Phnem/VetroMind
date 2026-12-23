@@ -142,6 +142,7 @@ struct GgufHeader {
     basename: Option<String>,
     finetune: Option<String>,
     base_model: Option<String>,
+    thinking_opt_in: bool,
 }
 
 /// What the launcher needs from the header without hashing the file again.
@@ -163,6 +164,8 @@ pub struct ModelTraits {
     pub finetune: Option<String>,
     pub base_model: Option<String>,
     pub quantization: Option<String>,
+    /// The chat template thinks only when asked to (small Qwen 3.5 and the like).
+    pub thinking_opt_in: bool,
 }
 
 pub fn read_traits(path: &Path) -> Option<ModelTraits> {
@@ -180,6 +183,7 @@ pub fn read_traits(path: &Path) -> Option<ModelTraits> {
         finetune: hdr.finetune.clone(),
         base_model: hdr.base_model.clone(),
         quantization: hdr.file_type.and_then(gguf_file_type_name).map(str::to_string),
+        thinking_opt_in: hdr.thinking_opt_in,
     })
 }
 
@@ -325,8 +329,10 @@ fn parse_gguf_header(path: &Path) -> Result<GgufHeader> {
     let basename = strings.get("general.basename").cloned();
     let finetune = strings.get("general.finetune").cloned();
     let base_model = strings.get("general.base_model.0.name").cloned();
+    let thinking_opt_in = strings.get("tokenizer.chat_template").is_some_and(|t| t.contains("enable_thinking is true"));
 
     Ok(GgufHeader {
+        thinking_opt_in,
         basename,
         finetune,
         base_model,

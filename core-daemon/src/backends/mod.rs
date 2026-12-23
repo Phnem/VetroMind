@@ -81,7 +81,8 @@ pub enum Chosen {
 
 struct ActiveProcess {
     /// The name Magnitude gave the model: requests must use it.
-    magnitude: Option<String>,
+    /// The name Magnitude gave the model, and the effort "Auto" stands for with it.
+    magnitude: Option<(String, &'static str)>,
     remote: Option<(Client, i64)>,
     info: RunningModelInfo,
     child: Option<Child>,
@@ -290,7 +291,7 @@ impl BackendManager {
                 let ours = !probe.exists();
                 let clean = || if ours { let _ = std::fs::remove_file(&probe); };
                 match magnitude::load(&self.client, &self.engines, &mut child, &folder, model.size_bytes as u64, context).await {
-                    Ok(name) => served = Some(name),
+                    Ok(name) => served = Some((name, magnitude::auto_effort(Path::new(&model.local_path)))),
                     Err(e) => {
                         end(&mut child).await;
                         clean();
@@ -547,8 +548,8 @@ impl BackendManager {
             }
         }
         crate::media::inline_images(&mut body);
-        if let Some(name) = &magnitude_model {
-            magnitude::adapt(&mut body, name);
+        if let Some((name, auto_effort)) = &magnitude_model {
+            magnitude::adapt(&mut body, name, auto_effort);
         }
         let request = if let Some(model) = served_model {
             body["model"] = model.into();
