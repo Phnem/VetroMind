@@ -3,12 +3,12 @@
 # Needs a JDK (java, jar) on PATH.
 $ErrorActionPreference = 'Stop'
 $build = Join-Path $PSScriptRoot 'app-kmp\composeApp\build'
-$out = Join-Path $PSScriptRoot 'app-kmp\build\release-091'
+$out = Join-Path $PSScriptRoot 'app-kmp\build\release-100'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$base = Join-Path $out 'Vetro-Mind-0.9.1-Alpha'
+$base = Join-Path $out 'Vetro-Mind-1.0-Beta'
 $msi = "$base-windows.msi"
 $exe = "$base-windows-setup.exe"
-Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-0.9.1.msi" -Destination $msi -Force
+Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-1.0.0.msi" -Destination $msi -Force
 Copy-Item -LiteralPath "$build\outputs\apk\release\composeApp-release.apk" -Destination "$base-android-signed.apk" -Force
 
 # Use the WiX ExitDialog already present in the jpackage MSI. This also serves the in-app updater.
@@ -45,7 +45,7 @@ $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.
 if ($LASTEXITCODE) { throw 'Setup compiler failed' }
 # What an installed app takes for a silent update: the program folder itself, and a signature the app checks
 # against the key built into it. The private key is not in the repository.
-$tag = 'v0.9.1-Alpha'
+$tag = 'v1.0-Beta'
 $key = if ($env:VETRO_UPDATE_KEY) { $env:VETRO_UPDATE_KEY } else { Join-Path $PSScriptRoot 'app-kmp\update-signing.key' }
 if (-not (Test-Path -LiteralPath $key)) { throw "Missing update signing key: $key (set VETRO_UPDATE_KEY)" }
 $app = "$build\compose\binaries\main\app\Vetro Mind"
