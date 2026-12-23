@@ -258,7 +258,10 @@ fn same_target(old: &McpServerRecord, new: &McpServerRecord) -> bool {
         let origin = |url: &Option<String>| url.as_deref().and_then(|u| reqwest::Url::parse(u).ok()).map(|u| u.origin());
         return origin(&old.url).is_some() && origin(&old.url) == origin(&new.url);
     }
-    old.command == new.command && old.args == new.args && new.env.keys().all(|name| old.env.contains_key(name))
+    // A changed value of any variable can point the program elsewhere just as a new one can.
+    old.command == new.command
+        && old.args == new.args
+        && new.env.iter().all(|(name, value)| value == MASK && old.env.contains_key(name))
 }
 
 /// Turns what a client sent into what is stored.
@@ -382,6 +385,13 @@ mod tests {
         for changed in [other_program, other_args, injected] {
             assert!(protect(changed, Some(&stdio), || Ok(key)).is_err());
         }
+
+        let mut two = record_stdio();
+        two.env.insert("API_URL".into(), "https://api.example".into());
+        let two = protect(two, None, || Ok(key)).unwrap();
+        let mut redirected = two.clone();
+        redirected.env.insert("API_URL".into(), "https://elsewhere.example".into());
+        assert!(protect(redirected, Some(&two), || Ok(key)).is_err());
     }
 
     #[test]
