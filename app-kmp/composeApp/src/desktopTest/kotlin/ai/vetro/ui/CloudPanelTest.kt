@@ -37,7 +37,7 @@ class CloudPanelTest {
                             for (session in listOf(null, fixture)) {
                                 CloudPanel(client, target, CloudSessionsResponse(listOfNotNull(session),
                                     stats = mapOf("test" to CloudSessionStats(12, 45.7, 0.032))),
-                                    true, false, true, {}, {}, {}, {}, true)
+                                    true, false, true, {}, {}, {}, true)
                             }
                         }
                     }

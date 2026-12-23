@@ -120,7 +120,7 @@ internal fun ColabPanel(
     }
 
     if (!configured) {
-        ProviderStatusLine("Войдите через Google OAuth (токены сохраняются в системном Keychain/Credential Manager) либо добавьте OAuth-токен Colab в Настройках.")
+        ProviderStatusLine("Войдите через Google OAuth (токены сохраняются в системном Keychain/Credential Manager) либо добавьте OAuth-токен Colab.")
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MotionButton(
                 enabled = !busy,
@@ -129,7 +129,7 @@ internal fun ColabPanel(
                 Text("Войти через Google OAuth")
             }
             MotionOutlinedButton(onClick = onSettings) {
-                Text("Открыть настройки")
+                Text("Добавить токен")
             }
         }
         oauthStart?.let { flow ->

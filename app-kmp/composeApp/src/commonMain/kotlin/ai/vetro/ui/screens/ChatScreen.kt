@@ -7,7 +7,10 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.*
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -161,6 +164,9 @@ internal fun ChatScreen(
     syncing: Boolean = false,
     /** Messages that came in while this device was away. They slide in. */
     arrived: Set<String> = emptySet(),
+    /** A search result being opened: the chat scrolls to its message instead of to the end. */
+    searchMark: SearchMark? = null,
+    onSearchShown: () -> Unit = {},
     switchingBranch: Boolean = false,
     onAnswer: (kotlinx.serialization.json.JsonObject) -> Unit = {},
     onCheck: (String, Int, Boolean) -> Unit = { _, _, _ -> },
@@ -559,6 +565,22 @@ internal fun ChatScreen(
     var activeTool by remember { mutableStateOf<ToolKind?>(null) }
 
     val listState = rememberLazyListState()
+    // A sent message is shown at once and flies to its place; the host's copy then takes it over under the same key.
+    var outgoing by remember { mutableStateOf<SendFlight?>(null) }
+    var flight by remember { mutableStateOf<SendFlight?>(null) }
+    val sentKeys = remember { HashMap<String, String>() }
+    var sends by remember { mutableStateOf(0) }
+    var inputAt by remember { mutableStateOf(Offset.Zero) }
+    val echo = outgoing?.let { sent -> messages.lastOrNull { it.role == "user" && it.id !in sent.before } }
+    val waiting = outgoing.takeIf { echo == null }
+    if (echo != null) outgoing?.let { sentKeys[echo.id] = it.key }
+    val timeline = if (waiting == null) messages
+        else messages + ChatMessageRecord(waiting.key, selectedChatId.orEmpty(), "user", waiting.text)
+    SideEffect { if (echo != null) outgoing = null }
+    LaunchedEffect(isStreaming) {
+        // A message that was not taken is back in the field by now.
+        if (!isStreaming && outgoing != null) { delay(400); outgoing = null }
+    }
     // The end stays in view until the reader scrolls up, and again once they come back to it.
     var stick by remember(selectedChatId) { mutableStateOf(true) }
     // A card was on screen: once it is answered the chat follows the work again.
@@ -568,11 +590,32 @@ internal fun ChatScreen(
             if (!more) stick = true else if (moving && back) stick = false
         }
     }
-    LaunchedEffect(messages.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, run?.gens?.map { it.id to it.status }, selectedChatId, composerHeight) {
-        val target = messages.size + if (streamingReply.isNotEmpty() || working) 1 else 0
+    // The message a search led to, kept while it is being shown.
+    var shownMark by remember { mutableStateOf<SearchMark?>(null) }
+    val seeking = searchMark != null && searchMark.chatId == selectedChatId
+    // Declared before the effect that follows the end, so that it is not overtaken by it.
+    LaunchedEffect(searchMark, selectedChatId, messages) {
+        val mark = searchMark ?: return@LaunchedEffect
+        if (mark.chatId != selectedChatId) return@LaunchedEffect
+        val index = messages.indexOfFirst { it.id == mark.messageId }
+        if (index < 0) return@LaunchedEffect
+        stick = false
+        shownMark = mark
+        runCatching { listState.scrollToItem(index) }
+        stick = false
+        onSearchShown()
+    }
+    LaunchedEffect(shownMark) {
+        if (shownMark == null) return@LaunchedEffect
+        delay(3000)
+        shownMark = null
+    }
+    LaunchedEffect(timeline.size, streamingReply.length, runText.length, run?.steps, run?.pending, run?.status, run?.gens?.map { it.id to it.status }, selectedChatId, composerHeight) {
+        val target = timeline.size + if (streamingReply.isNotEmpty() || working) 1 else 0
         if (run?.pending == null && hadCard) { stick = true; hadCard = false } else if (run?.pending != null) hadCard = true
-        if (target > 0 && stick) runCatching {
-            if (arrived.isEmpty()) listState.scrollToItem(target - 1, 1_000_000)
+        if (target > 0 && stick && !seeking) runCatching {
+            // A message in flight moves the chat up with it instead of jumping.
+            if (arrived.isEmpty() && flight == null) listState.scrollToItem(target - 1, 1_000_000)
             else {
                 // What came in while away is scrolled to, not jumped to.
                 listState.animateScrollToItem(target - 1)
@@ -664,6 +707,15 @@ internal fun ChatScreen(
         if (editing != null) {
             onEditMessage(editing.id, text, temperature, topP, maxTokens)
         } else {
+            // With a run going the message joins the queue and has no place in the chat yet.
+            if (run == null) {
+                sends++
+                val sent = SendFlight("__sent_${sends}__", text, messages.mapTo(HashSet()) { it.id })
+                // The bubble's own padding is taken off, so that its text starts where it was typed.
+                sent.from = inputAt - with(density) { Offset(15.dp.toPx(), 10.dp.toPx()) }
+                outgoing = sent
+                flight = sent
+            }
             onSendMessage(text, temperature, topP, maxTokens)
         }
     }
@@ -715,7 +767,7 @@ internal fun ChatScreen(
 
         // Only record the timeline. A glass node must never sample its own ancestor.
         ConversationSurface(compactMode, Modifier.vetroBackdropSource(backdrop)) {
-        if (messages.isEmpty() && streamingReply.isEmpty() && !working) {
+        if (timeline.isEmpty() && streamingReply.isEmpty() && !working) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -756,10 +808,11 @@ internal fun ChatScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
-                items(messages, key = { it.id }) { msg ->
+                items(timeline, key = { sentKeys[it.id] ?: it.id }) { msg ->
                     // No fade-out: opening another chat left the old bubble drawn over a running answer for good.
                     Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject(), fadeOutSpec = null).arrival(msg.id, arrived)
                         .widthIn(max = 780.dp).fillMaxWidth()) {
+                        CompositionLocalProvider(LocalSearchMark provides shownMark?.takeIf { it.messageId == msg.id }) {
                         if (msg.role == "user") {
                             VetroUserBubble(
                                 text = msg.content,
@@ -768,6 +821,7 @@ internal fun ChatScreen(
                                 canEdit = !busyChat && !switchingBranch,
                                 branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
                                 onEdit = { beginEditMessage(msg) },
+                                flight = flight?.takeIf { it.key == (sentKeys[msg.id] ?: msg.id) },
                             )
                         } else {
                             val place = remember(msg.id, selectedChatId, messages.size, working) {
@@ -791,6 +845,7 @@ internal fun ChatScreen(
                                     onQuoteSelection = { pendingQuote = it },
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -1065,7 +1120,8 @@ internal fun ChatScreen(
                             }
                         }
                     }
-                    Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp), contentAlignment = Alignment.CenterStart) {
+                    Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp)
+                        .onGloballyPositioned { inputAt = it.positionInRoot() }, contentAlignment = Alignment.CenterStart) {
                         if (inputText.isEmpty()) Text(when {
                             run != null -> if (en) "Add to queue" else "В очередь"
                             en -> "Message or /"
@@ -1136,6 +1192,10 @@ internal fun ChatScreen(
             }
             if (!compactMode) ProjectButton(project, false, localHost, onProjects,
                 Modifier.fillMaxWidth().padding(horizontal = 6.dp), enabled = !isStreaming && !recording && !busyVoice)
+        }
+        // Last, so that the message is seen leaving the composer and not hidden behind it.
+        flight?.let { sent ->
+            SendGhost(sent, landed = { flight = null }) { VetroUserBubble(text = sent.text, en = en, actions = false) }
         }
     }
 }
@@ -1370,6 +1430,9 @@ private fun VetroUserBubble(
     canEdit: Boolean = true,
     onEdit: (() -> Unit)? = null,
     branches: @Composable () -> Unit = {},
+    /** Set while this message is still flying in. */
+    flight: SendFlight? = null,
+    actions: Boolean = true,
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
@@ -1389,6 +1452,7 @@ private fun VetroUserBubble(
         SelectionContainer {
             Box(
                 modifier = Modifier
+                    .landing(flight)
                     .widthIn(max = 520.dp)
                     .clip(bubbleShape)
                     .background(colors.bubbleUser, bubbleShape)
@@ -1406,7 +1470,13 @@ private fun VetroUserBubble(
                                 if (isFileSized(said)) TextFileCard(if (en) "Message.txt" else "Сообщение.txt", said, en)
                                 else if (said.isNotEmpty()) FoldedText(said, en)
                             }
-                            is MessagePart.Document -> TextFileCard(part.name, part.body, en)
+                            is MessagePart.Document -> {
+                                // The words were found inside an attached text: its card is the place.
+                                val mark = LocalSearchMark.current
+                                if (mark != null && mark.needle in part.body.lowercase())
+                                    SearchSpot(mark) { TextFileCard(part.name, part.body, en) }
+                                else TextFileCard(part.name, part.body, en)
+                            }
                             is MessagePart.Media -> Row(
                                 Modifier.background(colors.inset, CircleShape).padding(horizontal = 11.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1422,7 +1492,7 @@ private fun VetroUserBubble(
                 }
             }
         }
-        Row(
+        if (actions) Row(
             modifier = Modifier.padding(end = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,

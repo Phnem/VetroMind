@@ -300,14 +300,29 @@ fun VetroMessageRenderer(markdown: String, modifier: Modifier = Modifier, stream
     }
     CompositionLocalProvider(LocalLinkOpener provides opener) {
         Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            for (block in blocks) when (block) {
-                is RenderedBlock.Heading, is RenderedBlock.Paragraph, is RenderedBlock.Quote, is ListBlock -> Block(block, streaming)
-                // Menus and dialogs open from these, and text in another window must not join this selection.
-                else -> DisableSelection { Block(block, streaming) }
+            val mark = LocalSearchMark.current
+            val found = remember(blocks, mark) { mark?.let { m -> blocks.indexOfFirst { it.says(m.needle) } } ?: -1 }
+            blocks.forEachIndexed { index, block ->
+                val draw: @Composable () -> Unit = {
+                    when (block) {
+                        is RenderedBlock.Heading, is RenderedBlock.Paragraph, is RenderedBlock.Quote, is ListBlock -> Block(block, streaming)
+                        // Menus and dialogs open from these, and text in another window must not join this selection.
+                        else -> DisableSelection { Block(block, streaming) }
+                    }
+                }
+                if (mark != null && index == found) SearchSpot(mark, content = draw) else draw()
             }
         }
     }
     linked?.let { DisableSelection { FileSheet(it, files) { linked = null } } }
+}
+
+/** Whether the words a search looked for are in what this block shows. Service blocks are never searched. */
+private fun RenderedBlock.says(needle: String): Boolean = when (this) {
+    is RenderedBlock.Heading, is RenderedBlock.Paragraph, is RenderedBlock.Quote, is RenderedBlock.CodeBlock,
+    is ListBlock, is TableBlock, is TimelineBlock,
+    -> needle in toString().replace("**", "").lowercase()
+    else -> false
 }
 
 private fun decodePath(target: String): String {

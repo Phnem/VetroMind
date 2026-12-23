@@ -7,7 +7,11 @@ import ai.vetro.ui.components.MindIcons
 import ai.vetro.ui.components.*
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
+import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.theme.LocalVetroColors
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -27,12 +31,29 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+/** A service that rents hardware to the host: what it is for, and the secret that signs the host in to it. */
+internal class CloudSource(val id: String, val secret: String, val about: String, val field: String)
+
+internal val cloudSources = listOf(
+    CloudSource("vast_ai", "vast_api_key", "Почасовая аренда GPU под публичную GGUF-модель", "API-ключ Vast.ai"),
+    CloudSource("runpod", "runpod_api_key", "GPU в Runpod Secure Cloud под GGUF-модель", "API-ключ Runpod"),
+    CloudSource("tpu", "gcp_tpu_token", "Своя TPU VM в Google Cloud с vLLM", "Токен Google Cloud"),
+    CloudSource("colab", "colab_oauth_token", "Ваш Google Colab с автоостановкой", "OAuth-токен Google Colab"),
+)
+
 // Compose port of FixikGroupSurface, ProviderSettingsCard and VetroStatusLine.
 @Composable
-internal fun ProviderGroup(title: String, caption: String, status: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun ProviderGroup(
+    title: String, caption: String, status: String,
+    /** Set when a tap on the header adds or removes the service's key. */
+    onHeader: (() -> Unit)? = null,
+    content: (@Composable ColumnScope.() -> Unit)? = null,
+) {
     val c = LocalVetroColors.current
+    val header = RoundedCornerShape(20.dp)
     Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card)
+        Row(Modifier.fillMaxWidth().clip(header).background(c.card)
+            .then(if (onHeader == null) Modifier else Modifier.vetroClickable(header, hoverColor = c.fillHover, onClick = onHeader))
             .heightIn(min=64.dp).padding(horizontal=18.dp,vertical=14.dp),
             verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
             val ok = status in listOf("Готово","Ключ добавлен","Подключено","Установлен")
@@ -46,8 +67,49 @@ internal fun ProviderGroup(title: String, caption: String, status: String, conte
             }
             Text(status,modifier=Modifier.widthIn(max=90.dp),color=if(ok)c.onSuccess else c.textSecondary,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=17.sp)
         }
-        Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).padding(16.dp),
+        if (content != null) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).padding(16.dp),
             verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+    }
+}
+
+/** The key of one service, added or removed from any device: the host keeps it in its keychain. */
+@Composable
+private fun CloudKeySheet(
+    client: VetroHostClient, source: CloudSource, configured: Boolean, local: Boolean,
+    changed: suspend () -> Unit, close: () -> Unit,
+) {
+    val c = LocalVetroColors.current
+    val scope = rememberCoroutineScope()
+    var value by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    CollectionSheet(cloudName(source.id), close) {
+        val dismiss = LocalSheetDismiss.current
+        fun send(request: suspend () -> Unit) {
+            if (busy) return
+            busy = true
+            problem = null
+            scope.launch {
+                runCatching { request(); changed() }
+                    .onSuccess { value = ""; dismiss() }
+                    .onFailure { problem = it.message ?: "Нет связи с хостом" }
+                busy = false
+            }
+        }
+        Text(source.about, color = c.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
+        Text(if (configured) "Ключ сохранён на ПК. Новый заменит его." else "Ключ хранится в системном хранилище ПК.",
+            color = c.textPrimary, fontSize = 14.sp)
+        SpringyOutlinedField(value, { value = it }, Modifier.fillMaxWidth(), enabled = !busy, singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+            placeholder = { Text(source.field, maxLines = 1) })
+        if (!local) ProviderStatusLine("В домашней сети ключ уходит на ПК без шифрования, через iroh и Cloudflare — в зашифрованном виде.")
+        problem?.let { Text(it, color = c.onDanger, fontSize = 13.sp) }
+        VetroPrimaryButton("Сохранить", { send { client.setSecret(source.secret, value.trim()) } },
+            Modifier.fillMaxWidth(), enabled = value.isNotBlank() && !busy)
+        if (configured) MotionTextButton(enabled = !busy, onClick = { send { client.deleteSecret(source.secret) } }) {
+            Text("Удалить ключ", color = c.onDanger)
+        }
     }
 }
 
@@ -92,13 +154,13 @@ internal fun CloudPanel(
     local: Boolean,
     vastConfigured: Boolean,
     runpodConfigured: Boolean,
-    onSettings: () -> Unit,
     onModels: () -> Unit,
     onRefresh: suspend () -> Unit,
     onChat: (CloudSessionRecord) -> Unit,
     canChat: Boolean,
     tpuConfigured: Boolean = false,
     colabConfigured: Boolean = false,
+    onKeysChanged: suspend () -> Unit = {},
 ) {
     val c = LocalVetroColors.current
     val scope = rememberCoroutineScope()
@@ -113,12 +175,20 @@ internal fun CloudPanel(
     val runpod = provider == "runpod"
     val tpu = provider == "tpu"
     val colab = provider == "colab"
-    val configured = when {
-        colab -> colabConfigured
-        tpu -> tpuConfigured
-        runpod -> runpodConfigured
+    fun has(id: String) = when (id) {
+        "colab" -> colabConfigured
+        "tpu" -> tpuConfigured
+        "runpod" -> runpodConfigured
         else -> vastConfigured
     }
+    fun keyStatus(id: String) = when (id) {
+        "colab" -> if (has(id)) "OAuth активен" else "Нет входа"
+        "tpu" -> if (has(id)) "Токен добавлен" else "Нет токена"
+        else -> if (has(id)) "Ключ добавлен" else "Нет ключа"
+    }
+    val configured = has(provider)
+    // The service whose key is being edited.
+    var keys by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(session?.id) { if (session != null) chosen = session.provider }
     var minutes by remember(target) { mutableStateOf(120) }
     var offers by remember(target, minutes, provider) { mutableStateOf<CloudOffersResponse?>(null) }
@@ -156,18 +226,22 @@ internal fun CloudPanel(
         "provisioning" -> "Подготовка"
         "running" -> "Готово"
         "warning_3m" -> "Скоро остановка"
-        else -> if (colab) {
-            if (configured) "OAuth активен" else "Нет входа"
-        } else if (tpu) {
-            if (configured) "Токен добавлен" else "Нет токена"
-        } else if (configured) "Ключ добавлен" else "Нет ключа"
+        else -> keyStatus(provider)
     }
-    ProviderGroup(
+    // Nothing is rented from a phone: it sees every service and manages its key.
+    if (session == null && !local) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        cloudSources.forEach { source ->
+            ProviderGroup(cloudName(source.id), source.about, keyStatus(source.id), onHeader = { keys = source.id })
+        }
+        ProviderStatusLine("Нажмите на сервис, чтобы добавить или заменить ключ. Аренду запускают в Vetro AI на ПК.")
+        selected?.let { ProviderStatusLine("Выбранная модель: $it") }
+    } else ProviderGroup(
         name,
-        session?.modelId ?: (if (colab) "BYO Google Colab · Watchdog" else if (tpu) "Своя TPU VM с vLLM" else selected ?: "Аренда GPU для публичной GGUF-модели"),
+        session?.modelId ?: cloudSources.first { it.id == provider }.about,
         status,
+        onHeader = if (session == null) ({ keys = provider }) else null,
     ) {
-        if (session == null && local) {
+        if (session == null) {
             Box(Modifier.widthIn(max=480.dp)){
                 val providerList = listOf("vast_ai", "runpod", "tpu", "colab")
                 Segments(listOf("Vast.ai","Runpod","TPU","Colab"), providerList.indexOf(provider).coerceAtLeast(0), !busy){
@@ -179,12 +253,12 @@ internal fun CloudPanel(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accentDecorative)
         errorMessage?.let { ProviderStatusLine(it) }
         if (colab) {
-            ColabPanel(client, session, configured, local, busy, canChat, now, onSettings, onChat,
+            ColabPanel(client, session, configured, local, busy, canChat, now, { keys = "colab" }, onChat,
                 probe = { action -> perform(false, action) }, change = { action -> perform(true, action) })
             return@ProviderGroup
         }
         if (tpu) {
-            TpuPanel(client, session, configured, local, busy, canChat, now, onSettings, onChat,
+            TpuPanel(client, session, configured, local, busy, canChat, now, { keys = "tpu" }, onChat,
                 probe = { action -> perform(false, action) }, change = { action -> perform(true, action) })
             return@ProviderGroup
         }
@@ -229,16 +303,16 @@ internal fun CloudPanel(
                     }
                 }
             }
-            !local -> ProviderStatusLine("Для запуска аренды откройте Vetro AI на локальном хосте.")
             !configured -> {
-                ProviderStatusLine("В разделе расширенных настроек добавьте API-ключ своего аккаунта $name.")
-                MotionOutlinedButton(onClick = onSettings) { Text("Перейти к настройкам") }
+                ProviderStatusLine("Добавьте API-ключ своего аккаунта $name.")
+                MotionOutlinedButton(onClick = { keys = provider }) { Text("Добавить ключ") }
             }
             target == null -> {
                 ProviderStatusLine("Откройте файлы модели в каталоге и выберите Cloud GPU рядом с нужным GGUF.")
                 MotionOutlinedButton(onClick = onModels) { Text("Выбрать модель") }
             }
             else -> {
+                Text("Модель: $selected", color = c.textSecondary, fontSize = 13.sp)
                 Text("Лимит с начала аренды", color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
                 val durations=listOf(15,30,60,120,240)
                 Box(Modifier.widthIn(max=480.dp)){
@@ -277,6 +351,9 @@ internal fun CloudPanel(
                 )
             }
         }
+    }
+    keys?.let { id ->
+        CloudKeySheet(client, cloudSources.first { it.id == id }, has(id), local, onKeysChanged) { keys = null }
     }
     pending?.let { o ->
         VetroAlertDialog(onDismissRequest = { pending = null }, title = { Text("Подтвердить платную аренду?") },

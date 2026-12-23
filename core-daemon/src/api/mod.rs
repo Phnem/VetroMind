@@ -496,12 +496,7 @@ async fn put_secret(
         key.as_str(),
         "vast_api_key" | "runpod_api_key" | "gcp_tpu_token"
     ) {
-        if !st.cloud.local {
-            return err_resp(
-                StatusCode::FORBIDDEN,
-                "Для управления ключом GPU отключите LAN и перезапустите хост",
-            );
-        }
+        // Saving a key is open to a paired phone and to a host with LAN access; renting with it is not (cloud.rs).
         let guard = st.cloud.gate.lock().await;
         if cloud::occupied(&st).unwrap_or(true) && st.secrets.get(&key).is_some() {
             return err_resp(StatusCode::CONFLICT, "Сначала завершите аренду GPU");
@@ -535,12 +530,6 @@ async fn delete_secret(
         key.as_str(),
         "vast_api_key" | "runpod_api_key" | "gcp_tpu_token"
     ) {
-        if !st.cloud.local {
-            return err_resp(
-                StatusCode::FORBIDDEN,
-                "Для управления ключом GPU отключите LAN и перезапустите хост",
-            );
-        }
         let guard = st.cloud.gate.lock().await;
         if cloud::occupied(&st).unwrap_or(true) {
             return err_resp(StatusCode::CONFLICT, "Сначала завершите аренду GPU");

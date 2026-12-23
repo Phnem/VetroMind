@@ -29,10 +29,18 @@ private const val FOLD_LINES = 16
 internal fun FoldedText(text: String, en: Boolean) {
     val c = LocalVetroColors.current
     val long = remember(text) { text.length > FOLD_CHARS || text.count { it == '\n' } >= FOLD_LINES }
-    var open by remember(text) { mutableStateOf(false) }
+    val mark = LocalSearchMark.current
+    val found = remember(text, mark) { mark?.let { text.lowercase().indexOf(it.needle) } ?: -1 }
+    // A search result opens the text it is folded into.
+    var open by remember(text, found) { mutableStateOf(found >= 0) }
+    var foundY by remember(text) { mutableStateOf(0f) }
     Column {
-        Text(text, color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
-            maxLines = if (long && !open) FOLD_LINES - 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
+        val said: @Composable () -> Unit = {
+            Text(text, color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp,
+                maxLines = if (long && !open) FOLD_LINES - 4 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis,
+                onTextLayout = { if (found in 0 until text.length) foundY = it.getLineTop(it.getLineForOffset(found)) })
+        }
+        if (mark != null && found >= 0) SearchSpot(mark, at = { foundY }, content = said) else said()
         if (long) DisableSelection {
             Text(if (open) if (en) "Show less" else "Свернуть" else if (en) "Read more" else "Читать далее",
                 color = c.accentText, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,

@@ -65,6 +65,9 @@ object MotionTokens {
     /** New object appearing in a list: zeta 0.92, T 320 ms. */
     fun <T> springObject(): SpringSpec<T> = specSpring(0.92f, 320)
 
+    /** A sent message flying from the composer to its place, with a small settle: zeta 0.78, T 380 ms. */
+    fun <T> springSend(): SpringSpec<T> = specSpring(0.78f, 380)
+
     /** Any close: zeta 1.0 (zero bounce), T 160 ms (~65% of enter). */
     fun <T> springExit(): SpringSpec<T> = specSpring(1.00f, 160)
 

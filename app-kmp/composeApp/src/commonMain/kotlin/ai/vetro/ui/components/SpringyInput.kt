@@ -622,6 +622,8 @@ fun SpringyOutlinedField(
                     color = if (isError) BrandDeepRed else lerp(restRim, BrandOrange, rimFraction),
                     shape = shape,
                 ),
+            // With a small system font the row is lower than the field: it stays in the middle of it.
+            contentAlignment = Alignment.CenterStart,
         ) {
             Row(
                 Modifier.padding(horizontal = 16.dp),

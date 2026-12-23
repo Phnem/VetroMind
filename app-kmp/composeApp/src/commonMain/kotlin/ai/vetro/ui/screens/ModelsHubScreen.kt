@@ -115,7 +115,8 @@ fun ModelsHubScreen(
     LaunchedEffect(Unit) {
         if (hfResults.isEmpty() && !hfLoading) onSearchHf("GGUF", "all")
     }
-    var searchQuery by remember { mutableStateOf("GGUF") }
+    // Empty: the host searches for GGUF then, and the field says so as a hint.
+    var searchQuery by remember { mutableStateOf("") }
     var selectedTask by remember { mutableStateOf("all") }
 
     val focus = androidx.compose.ui.platform.LocalFocusManager.current
@@ -196,7 +197,7 @@ fun ModelsHubScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ai.vetro.ui.components.SpringyOutlinedField(value=searchQuery,onValueChange={searchQuery=it},modifier=Modifier.weight(1f),
-                            placeholder={Text("Поиск на Hugging Face", maxLines=1)},shape=RoundedCornerShape(28.dp),
+                            placeholder={Text("GGUF", maxLines=1)},shape=RoundedCornerShape(28.dp),
                             leadingIcon={Icon(MindIcons.Search,null)},singleLine=true,
                             keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(imeAction=androidx.compose.ui.text.input.ImeAction.Search),
                             keyboardActions=androidx.compose.foundation.text.KeyboardActions(onSearch={search(selectedTask)}),
@@ -224,7 +225,7 @@ fun ModelsHubScreen(
                     } else {
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 98.dp),
-                        modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().underHeader(22.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(hfResults, key = { it.repoId }) { model ->
@@ -288,7 +289,7 @@ fun ModelsHubScreen(
                     } else {
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 98.dp),
-                        modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier.fillMaxSize().underHeader(22.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             items(myModels.mapNotNull { engines[it.id] }.filter { it.decisionNeeded }, key = { "engine-" + it.modelId }) { choice ->

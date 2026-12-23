@@ -268,7 +268,7 @@ internal fun ProviderCatalog(library: ProviderLibrary, source: ApiAccount, back:
             if (source.active) "" else (if (en) " · Inactive key" else " · Ключ неактивен"),
             color = c.textSecondary, fontSize = 14.sp)
         RequestStatus(library)
-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 128.dp),
+        LazyColumn(Modifier.weight(1f).underHeader(), contentPadding = PaddingValues(bottom = 128.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (matches.isEmpty()) item { Text(if (en) "No matches" else "Модели не найдены", color = c.textSecondary) }
             items(matches, key = { it.id }) { model ->

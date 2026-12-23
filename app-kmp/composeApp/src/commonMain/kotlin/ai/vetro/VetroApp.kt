@@ -220,6 +220,8 @@ private fun HostSession(
     var selectedProjectId by remember { mutableStateOf<String?>(null) }
     var showProjects by remember { mutableStateOf(false) }
     var messages by remember { mutableStateOf<List<ChatMessageRecord>>(emptyList()) }
+    // Where a search result leads: the chat scrolls there once its messages are in.
+    var searchMark by remember(client) { mutableStateOf<SearchMark?>(null) }
     var selectedModelId by remember { mutableStateOf<String?>(null) }
     val efforts = remember { mutableStateMapOf<String, Int>() }
     val promptGate = remember(client) { kotlinx.coroutines.sync.Mutex() }
@@ -1043,6 +1045,8 @@ private fun HostSession(
                                             messages = messages,
                                             syncing = cache != null && !hostConnected,
                                             arrived = arrived,
+                                            searchMark = searchMark,
+                                            onSearchShown = { searchMark = null },
                                             streamingReply = "",
                                             promptQueue = promptQueue,
                                             onQueueAction = { id ->
@@ -1340,7 +1344,7 @@ private fun HostSession(
                                                     colabConfigured = secretStatuses.any { it.key == "colab_oauth_token" && it.configured },
                                                     vastConfigured = secretStatuses.any { it.key == "vast_api_key" && it.configured },
                                                     runpodConfigured = secretStatuses.any { it.key == "runpod_api_key" && it.configured },
-                                                    onSettings = { activeSection = NavSection.Settings },
+                                                    onKeysChanged = { secretStatuses = client.secretsStatus() },
                                                     onModels = { activeSection = NavSection.Models },
                                                     onRefresh = {
                                                         cloudSessions = client.cloudSessions()
@@ -1620,11 +1624,15 @@ private fun HostSession(
 
                 if (showSearch) GlobalSearchSheet(
                     chats = chats,
+                    projects = projects,
                     search = { client.search(it) },
                     onClose = { showSearch = false },
                     onOpen = { target ->
                         when (target) {
-                            is SearchTarget.Chat -> { openChat(target.id); activeSection = NavSection.Chat }
+                            is SearchTarget.Chat -> {
+                                searchMark = target.messageId?.let { SearchMark(target.id, it, target.needle) }
+                                openChat(target.id); activeSection = NavSection.Chat
+                            }
                             is SearchTarget.Setting -> { settingsPage = target.page; activeSection = NavSection.Settings }
                             is SearchTarget.Section -> activeSection = target.section
                         }

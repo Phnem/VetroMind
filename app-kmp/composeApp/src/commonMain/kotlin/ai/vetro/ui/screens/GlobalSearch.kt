@@ -1,7 +1,12 @@
 package ai.vetro.ui.screens
 
 import ai.vetro.NavSection
+import ai.vetro.model.ChatProject
 import ai.vetro.model.ChatSession
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import ai.vetro.model.HostSearchHit
 import ai.vetro.plainMessage
 import ai.vetro.ui.components.MindIcons
@@ -30,7 +35,8 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 
 internal sealed interface SearchTarget {
-    data class Chat(val id: String) : SearchTarget
+    /** [messageId] and [needle] are set when the words were found inside a message: the chat opens there. */
+    data class Chat(val id: String, val messageId: String? = null, val needle: String = "") : SearchTarget
     data class Setting(val page: Int) : SearchTarget
     data class Section(val section: NavSection) : SearchTarget
 }
@@ -76,6 +82,7 @@ internal fun GlobalSearchSheet(
     search: suspend (String) -> List<HostSearchHit>,
     onOpen: (SearchTarget) -> Unit,
     onClose: () -> Unit,
+    projects: List<ChatProject> = emptyList(),
 ) {
     val colors = LocalVetroColors.current
     val s = vetroStrings()
@@ -94,19 +101,25 @@ internal fun GlobalSearchSheet(
         loading = false
     }
 
-    val results = remember(needle, remote, chats, en) {
+    val results = remember(needle, remote, chats, projects, en) {
+        // A chat is named together with the folder it lies in.
+        fun place(chatId: String, title: String): String {
+            val folder = chats.firstOrNull { it.id == chatId }?.projectId
+            return projects.firstOrNull { it.id == folder }?.let { "$title / ${it.name}" } ?: title
+        }
         if (needle.length < 2) emptyList() else buildList {
             remote.filter { it.kind == "file" }.forEach {
                 add(SearchResult(HitSource.File, it.title,
-                    (if (en) "in chat “" else "в чате «") + it.chatTitle + (if (en) "”" else "»") +
+                    place(it.chatId, it.chatTitle) +
                         it.snippet.takeIf(String::isNotBlank)?.let { snippet -> " · " + plainMessage(snippet) }.orEmpty(),
-                    SearchTarget.Chat(it.chatId)))
+                    SearchTarget.Chat(it.chatId, it.messageId, needle)))
             }
             chats.filter { it.title.lowercase().contains(needle) }.take(6).forEach {
-                add(SearchResult(HitSource.Chat, it.title, "", SearchTarget.Chat(it.id)))
+                add(SearchResult(HitSource.Chat, place(it.id, it.title), "", SearchTarget.Chat(it.id)))
             }
             remote.filter { it.kind == "message" }.take(8).forEach {
-                add(SearchResult(HitSource.Message, it.chatTitle, plainMessage(it.snippet), SearchTarget.Chat(it.chatId)))
+                add(SearchResult(HitSource.Message, place(it.chatId, it.chatTitle), plainMessage(it.snippet),
+                    SearchTarget.Chat(it.chatId, it.messageId, needle)))
             }
             settingsIndex.filter { (it.ru + " " + it.en + " " + it.keys).lowercase().contains(needle) }.take(8).forEach {
                 add(SearchResult(HitSource.Setting, if (en) it.en else it.ru, "", SearchTarget.Setting(it.page)))
@@ -134,7 +147,7 @@ internal fun GlobalSearchSheet(
                 color = colors.textMuted, fontSize = 14.sp)
             else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 results.forEach { result ->
-                    ResultRow(result, en) { onOpen(result.target); onClose() }
+                    ResultRow(result, needle, en) { onOpen(result.target); onClose() }
                 }
                 if (loading) Text(if (en) "Searching chats…" else "Ищу в чатах…", color = colors.textMuted, fontSize = 12.sp)
             }
@@ -151,8 +164,19 @@ private fun NavSection.localizedTitleText(lang: String): String = when (this) {
     NavSection.Settings -> if (lang == "en") "Settings" else "Настройки"
 }
 
+/** The text with every occurrence of the looked for words in bold. */
+private fun marked(text: String, needle: String, color: Color): AnnotatedString = buildAnnotatedString {
+    append(text)
+    if (needle.length < 2) return@buildAnnotatedString
+    var at = text.indexOf(needle, ignoreCase = true)
+    while (at >= 0) {
+        addStyle(SpanStyle(fontWeight = FontWeight.Bold, color = color), at, at + needle.length)
+        at = text.indexOf(needle, at + needle.length, ignoreCase = true)
+    }
+}
+
 @Composable
-private fun ResultRow(result: SearchResult, en: Boolean, click: () -> Unit) {
+private fun ResultRow(result: SearchResult, needle: String, en: Boolean, click: () -> Unit) {
     val c = LocalVetroColors.current
     val shape = RoundedCornerShape(22.dp)
     val icon: ImageVector = when (result.source) {
@@ -177,8 +201,8 @@ private fun ResultRow(result: SearchResult, en: Boolean, click: () -> Unit) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(result.title, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (result.detail.isNotBlank()) Text(result.detail, color = c.textMuted, fontSize = 12.sp,
-                maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+            if (result.detail.isNotBlank()) Text(marked(result.detail, needle, c.textPrimary), color = c.textMuted,
+                fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
         }
         Text(label, color = c.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
             modifier = Modifier.background(c.inset, CircleShape).border(1.dp, c.rim, CircleShape)

@@ -39,6 +39,13 @@ import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 
 /**
+ * A list that scrolls under a fixed header leaves along the curve of its cards, not along a straight cut.
+ * [radius] is the radius of those cards: a larger one would trim the first card while the list is at rest.
+ */
+fun Modifier.underHeader(radius: Dp = VetroRadii.Object): Modifier =
+    clip(RoundedCornerShape(topStart = radius, topEnd = radius))
+
+/**
  * Editorial Vetro surface card (Vetro Fixik style):
  * Subtle translucent body, 1 physical-pixel hairline rim, restrained top highlight, continuous rounded corners.
  */

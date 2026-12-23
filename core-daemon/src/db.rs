@@ -131,6 +131,32 @@ fn tick(content: &str, index: usize, checked: bool) -> Option<String> {
 }
 
 #[cfg(test)]
+mod search_text_tests {
+    use super::{snippet_around, visible_text};
+
+    fn snippet(content: &str, needle: &str) -> Option<String> {
+        let shown = visible_text(content);
+        let lower = shown.to_lowercase();
+        lower.find(needle).map(|at| snippet_around(&shown, at, &lower))
+    }
+
+    #[test]
+    fn service_data_is_neither_matched_nor_quoted() {
+        let answer = "```vetro-steps\n{\"steps\":[{\"detail\":\"Текстовый документ (2).txt\"}]}\n```\n\nГотово.\nПрикрепи этот **документ** к списку";
+        assert_eq!(snippet(answer, "документ").unwrap(), "Прикрепи этот документ к списку");
+        assert_eq!(snippet("```vetro-steps\n{\"steps\":[{\"detail\":\"документ\"}]}\n```\n\nГотово.", "документ"), None);
+        assert_eq!(snippet("⟦quote:ZG9j⟧\nА это ⟦media:1|отчёт.pdf|20⟧", "отчёт").unwrap(), "А это отчёт.pdf");
+    }
+
+    #[test]
+    fn a_long_line_is_cut_at_words() {
+        let text = format!("{}документ {}", "слово ".repeat(30), "хвост ".repeat(30));
+        let cut = snippet(&text, "документ").unwrap();
+        assert!(cut.starts_with("…слово") && cut.ends_with('…') && cut.contains("документ"), "{cut}");
+    }
+}
+
+#[cfg(test)]
 mod checklist_tests {
     #[test]
     fn ticks_only_the_chosen_item() {
@@ -141,17 +167,58 @@ mod checklist_tests {
     }
 }
 
-fn snippet_around(text: &str, pos_in_lower: usize) -> String {
-    // `pos_in_lower` is a byte offset into the lowercased text, which can differ from `text`;
-    // clamp to a char boundary and show a window of about 110 characters.
-    let mut start = pos_in_lower.min(text.len()).saturating_sub(40);
-    while start > 0 && !text.is_char_boundary(start) {
-        start -= 1;
+/// What a reader sees of a message: without the blocks the app draws from run data, the client's markers and
+/// the Markdown signs. Search looks here, so it never matches or quotes the JSON of an agent's steps.
+fn visible_text(content: &str) -> String {
+    const OPEN: [&str; 4] = ["⟦doc:", "⟦/doc", "⟦quote:", "⟦media:"];
+    let shown = crate::agent::context::strip_meta(content);
+    let mut text = String::with_capacity(shown.len());
+    let mut rest = shown.as_str();
+    while let Some((open, start, end)) = OPEN
+        .iter()
+        .filter_map(|open| rest.find(open).map(|start| (*open, start)))
+        .min_by_key(|(_, start)| *start)
+        .and_then(|(open, start)| rest[start..].find('⟧').map(|end| (open, start, start + end)))
+    {
+        text.push_str(&rest[..start]);
+        let body = &rest[start + open.len()..end];
+        // The name of an attachment is on its card, so it can be searched for.
+        match open {
+            "⟦media:" => text.push_str(body.split('|').nth(1).unwrap_or_default()),
+            "⟦doc:" => text.push_str(body),
+            _ => {}
+        }
+        rest = &rest[end + '⟧'.len_utf8()..];
     }
-    let window: String = text[start..].chars().take(110).collect();
+    text.push_str(rest);
+    text.replace("**", "")
+        .replace("__", "")
+        .replace('`', "")
+        .lines()
+        .map(|line| line.trim_start_matches(['#', '>', ' ']))
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// About 110 characters around the match. It begins at the matched line when that is close, else at a word.
+fn snippet_around(text: &str, pos_in_lower: usize, lower: &str) -> String {
+    // Counted in characters: lowercasing can change how many bytes come before the match.
+    let chars: Vec<char> = text.chars().collect();
+    let at = lower[..pos_in_lower].chars().count().min(chars.len());
+    let mut start = at.saturating_sub(40);
+    if let Some(line) = chars[start..at].iter().rposition(|c| *c == '\n') {
+        start += line + 1;
+    } else if start > 0 && chars[start - 1] != '\n' {
+        if let Some(space) = chars[start..at].iter().position(|c| c.is_whitespace()) {
+            start += space + 1;
+        }
+    }
+    let window: String = chars[start..].iter().take(110).collect();
     let flat = window.replace('\n', " ");
-    let prefix = if start > 0 { "…" } else { "" };
-    format!("{prefix}{}", flat.trim())
+    let prefix = if start > 0 && chars[start - 1] != '\n' { "…" } else { "" };
+    let suffix = if chars.len() > start + 110 { "…" } else { "" };
+    format!("{prefix}{}{suffix}", flat.trim())
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -887,7 +954,12 @@ impl Database {
                 break;
             }
             let (id, chat_id, content): (String, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-            let lower = content.to_lowercase();
+            // The stored text first, which is cheap; then only what is shown of it.
+            if !content.to_lowercase().replace("**", "").contains(&needle) {
+                continue;
+            }
+            let shown = visible_text(&content);
+            let lower = shown.to_lowercase();
             let Some(pos) = lower.find(&needle) else {
                 continue;
             };
@@ -902,7 +974,7 @@ impl Database {
                 chat_title: chat_title.to_string(),
                 message_id: Some(id),
                 title: file_name.map(str::to_string).unwrap_or_else(|| chat_title.to_string()),
-                snippet: snippet_around(&content, pos),
+                snippet: snippet_around(&shown, pos, &lower),
             });
         }
         Ok(hits)

@@ -36,8 +36,8 @@ internal fun TpuPanel(
         return
     }
     if (!configured) {
-        ProviderStatusLine("Добавьте временный токен Google Cloud в расширенных настройках. Нужен доступ к чтению узла.")
-        MotionOutlinedButton(onClick = onSettings) { Text("Открыть настройки") }
+        ProviderStatusLine("Добавьте временный токен Google Cloud. Нужен доступ к чтению узла.")
+        MotionOutlinedButton(onClick = onSettings) { Text("Добавить токен") }
         return
     }
     var code by remember { mutableStateOf("") }
