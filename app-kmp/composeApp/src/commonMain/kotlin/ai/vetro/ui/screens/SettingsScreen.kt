@@ -313,7 +313,7 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(16.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                QrCodeCanvas(content = pairingQr.qrUri, size = 126.dp)
+                                QrCodeCanvas(content = pairingQr.qrUri, size = 240.dp)
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),

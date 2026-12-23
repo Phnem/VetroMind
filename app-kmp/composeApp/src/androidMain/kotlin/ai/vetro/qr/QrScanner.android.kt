@@ -45,6 +45,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.camera.core.resolutionselector.AspectRatioStrategy
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.DecodeHintType
@@ -131,10 +134,14 @@ actual fun QrScannerOverlay(
                     providerFuture.addListener({
                         runCatching {
                             val provider = providerFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = previewView.surfaceProvider
-                            }
+                            val preview = Preview.Builder()
+                                .setResolutionSelector(scanResolution)
+                                .build()
+                                .also { it.surfaceProvider = previewView.surfaceProvider }
                             val analysis = ImageAnalysis.Builder()
+                                // The default 640x480 gives a pairing code held in the frame
+                                // under two pixels per module, which cannot be read.
+                                .setResolutionSelector(scanResolution)
                                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                                 .build()
                             analysis.setAnalyzer(executor) { proxy ->
@@ -306,20 +313,33 @@ actual fun QrScannerOverlay(
     }
 }
 
+/** 1920x1080 for both streams, so the preview and the decoder see the same field of view. */
+private val scanResolution = ResolutionSelector.Builder()
+    .setAspectRatioStrategy(AspectRatioStrategy.RATIO_16_9_FALLBACK_AUTO_STRATEGY)
+    .setResolutionStrategy(
+        ResolutionStrategy(
+            android.util.Size(1920, 1080),
+            ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER,
+        )
+    )
+    .build()
+
 private fun decodeQrFromImageProxy(proxy: ImageProxy, reader: MultiFormatReader): String? {
     return runCatching {
         val plane = proxy.planes.firstOrNull() ?: return null
         val buffer = plane.buffer
         val data = ByteArray(buffer.remaining())
         buffer.get(data)
+        // Only the centre square: it covers the on-screen frame and halves the work per image.
+        val side = minOf(proxy.width, proxy.height)
         val source = PlanarYUVLuminanceSource(
             data,
             plane.rowStride,
             proxy.height,
-            0,
-            0,
-            proxy.width,
-            proxy.height,
+            (proxy.width - side) / 2,
+            (proxy.height - side) / 2,
+            side,
+            side,
             false,
         )
         val bitmap = BinaryBitmap(HybridBinarizer(source))

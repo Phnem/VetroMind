@@ -27,7 +27,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -61,7 +60,9 @@ fun QrCodeCanvas(
     val matrix: BitMatrix? = remember(content) {
         runCatching {
             val hints = mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.M,
+                // Read from a screen, so there is nothing to repair: the lowest level keeps
+                // the modules as large as the payload allows.
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
                 EncodeHintType.MARGIN to 1,
                 EncodeHintType.CHARACTER_SET to "UTF-8",
             )
@@ -85,16 +86,14 @@ fun QrCodeCanvas(
                 if (cols <= 0 || rows <= 0) return@Canvas
                 val cellW = this.size.width / cols
                 val cellH = this.size.height / rows
-                val r = (minOf(cellW, cellH) * 0.22f)
 
                 for (y in 0 until rows) {
                     for (x in 0 until cols) {
                         if (matrix.get(x, y)) {
-                            drawRoundRect(
+                            drawRect(
                                 color = foregroundColor,
                                 topLeft = Offset(x * cellW, y * cellH),
                                 size = Size(cellW + 0.45f, cellH + 0.45f),
-                                cornerRadius = CornerRadius(r, r),
                             )
                         }
                     }
@@ -150,7 +149,7 @@ fun PairingQrDialog(
     val ss = remainingSec % 60
     val timerStr = "%02d:%02d".format(mm, ss)
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(colors.scrim)
@@ -161,6 +160,8 @@ fun PairingQrDialog(
             ),
         contentAlignment = Alignment.Center,
     ) {
+        // As large as the window allows next to the rest of the card: a camera reads a bigger code far more easily.
+        val qrSize = (maxHeight - 400.dp).coerceIn(228.dp, 340.dp)
         val cardShape = RoundedCornerShape(VetroRadii.CardOuter)
         Column(
             modifier = Modifier
@@ -238,7 +239,7 @@ fun PairingQrDialog(
             } else {
                 QrCodeCanvas(
                     content = payload.qrUri,
-                    size = 228.dp,
+                    size = qrSize,
                 )
 
                 // Countdown + metadata box
