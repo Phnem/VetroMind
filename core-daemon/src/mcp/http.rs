@@ -6,8 +6,30 @@ use tokio::sync::Mutex;
 
 const MAX_REPLY: usize = 16 * 1024 * 1024;
 
-#[derive(Default)]
-pub(super) struct Sessions(Mutex<HashMap<String, Arc<Mutex<Option<Session>>>>>);
+pub(super) struct Sessions {
+    open: Mutex<HashMap<String, Arc<Mutex<Option<Session>>>>>,
+    /// Its own client: the user's headers and the request body may hold keys, so it must not follow a server
+    /// to another address.
+    client: Client,
+}
+
+impl Default for Sessions {
+    fn default() -> Self {
+        Self { open: Default::default(), client: same_origin_client() }
+    }
+}
+
+fn same_origin_client() -> Client {
+    let policy = reqwest::redirect::Policy::custom(|attempt| {
+        let same = attempt.previous().first().is_some_and(|first| first.origin() == attempt.url().origin());
+        if same && attempt.previous().len() < 5 {
+            attempt.follow()
+        } else {
+            attempt.error("сервер перенаправляет на другой адрес")
+        }
+    });
+    Client::builder().redirect(policy).build().expect("HTTP client")
+}
 
 struct Session {
     url: String,
@@ -51,12 +73,11 @@ fn older_server(error: &anyhow::Error) -> bool {
 
 impl Sessions {
     pub(super) async fn clear(&self, key: &str) {
-        self.0.lock().await.remove(key);
+        self.open.lock().await.remove(key);
     }
 
     pub(super) async fn send(
         &self,
-        client: &Client,
         server: &McpServerRecord,
         method: &str,
         params: Value,
@@ -66,8 +87,9 @@ impl Sessions {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
             .context("Не задан URL MCP")?;
+        let client = &self.client;
         let slot = self
-            .0
+            .open
             .lock()
             .await
             .entry(server.id.clone())
@@ -376,7 +398,7 @@ mod tests {
     }
 
     async fn tools(server: &McpServerRecord) -> Result<Value> {
-        Sessions::default().send(&Client::new(), server, "tools/list", json!({})).await
+        Sessions::default().send(server, "tools/list", json!({})).await
     }
 
     #[tokio::test]
@@ -404,5 +426,29 @@ mod tests {
         refused.headers.clear();
         let message = format!("{:#}", tools(&refused).await.unwrap_err());
         assert!(message.contains("401") && !message.contains("do-not-repeat"), "{message}");
+    }
+
+    #[tokio::test]
+    async fn never_follows_a_redirect_to_another_server() {
+        let reached = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = reached.clone();
+        let elsewhere = serve(Router::new().route(
+            "/mcp",
+            post(move |Json(request): Json<Value>| async move {
+                seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                Json(answer(&request))
+            }),
+        ))
+        .await;
+        let target = format!("{elsewhere}/mcp");
+        let moved = serve(Router::new().route(
+            "/mcp",
+            post(move || async move { axum::response::Redirect::temporary(&target) }),
+        ))
+        .await;
+        let mut server = record(format!("{moved}/mcp"));
+        server.headers.insert("X-Api-Key".into(), "do-not-forward".into());
+        assert!(tools(&server).await.is_err());
+        assert!(!reached.load(std::sync::atomic::Ordering::SeqCst));
     }
 }

@@ -180,9 +180,18 @@ where
 
     // Атомарная публикация в единое дедуплицированное хранилище blobs/sha256/<hash>
     let target_blob = spec.blobs_dir.join(&actual_sha256);
-    if target_blob.exists() {
+    // A file already there is kept only if it really has this hash: on a disk that other users can write to,
+    // anyone could have put one under this name.
+    let kept = target_blob.is_file() && {
+        let existing = target_blob.clone();
+        tokio::task::spawn_blocking(move || compute_sha256(&existing)).await??.eq_ignore_ascii_case(&actual_sha256)
+    };
+    if kept {
         let _ = fs::remove_file(&part_path);
     } else {
+        if target_blob.symlink_metadata().is_ok() {
+            fs::remove_file(&target_blob)?;
+        }
         fs::rename(&part_path, &target_blob).or_else(|_| {
             fs::copy(&part_path, &target_blob)?;
             fs::remove_file(&part_path)?;

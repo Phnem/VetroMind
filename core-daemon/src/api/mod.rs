@@ -1000,6 +1000,23 @@ mod disk_tests {
     use std::path::{Path, PathBuf};
 
     #[test]
+    fn a_private_folder_stays_usable_by_its_owner() {
+        let folder = std::env::temp_dir().join(format!("vetro-private-{}", uuid::Uuid::new_v4()));
+        super::make_private(&folder);
+        let inside = folder.join("blobs");
+        std::fs::create_dir(&inside).unwrap();
+        std::fs::write(inside.join("file"), b"model").unwrap();
+        assert_eq!(std::fs::read(inside.join("file")).unwrap(), b"model");
+        #[cfg(windows)]
+        {
+            let listing = std::process::Command::new("icacls").arg(&folder).output().unwrap();
+            let listing = String::from_utf8_lossy(&listing.stdout);
+            assert!(!listing.contains("(I)"), "still inherits: {listing}");
+        }
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    #[test]
     fn finds_the_disk_a_folder_is_on() {
         let mounts: Vec<PathBuf> = [r"C:\", r"D:\", "/", "/mnt/data"].into_iter().map(PathBuf::from).collect();
         let found = |folder: &str| disk_of(Path::new(folder), mounts.iter()).map(|m| m.to_string_lossy().into_owned());
@@ -1023,7 +1040,31 @@ fn download_dirs(paths: &crate::config::HostPaths, chosen: &str) -> (std::path::
         return usual;
     }
     let root = mount.join("VetroMind");
+    make_private(&root);
     (root.join("staging"), root.join("blobs").join("sha256"))
+}
+
+/// Creates a folder for this user alone, as the data folder is: at the root of a disk anyone on the PC may write.
+/// A folder that is already there is left as it is.
+fn make_private(folder: &std::path::Path) {
+    if folder.exists() || std::fs::create_dir_all(folder).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Owner rights, SYSTEM and Administrators, in place of everything inherited from the disk.
+        let _ = std::process::Command::new("icacls")
+            .arg(folder)
+            .args(["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
+            .creation_flags(0x0800_0000)
+            .output();
+    }
 }
 
 fn disk_list(st: &AppState, chosen: &str) -> Vec<serde_json::Value> {

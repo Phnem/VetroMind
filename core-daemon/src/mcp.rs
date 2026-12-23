@@ -330,13 +330,14 @@ impl McpPool {
 
     async fn transport(
         &self,
+        // Only for downloading a launcher: remote servers are asked with the pool's own client, see [`http::Sessions`].
         http: &Client,
         server: &McpServerRecord,
         method: &str,
         params: Value,
     ) -> Result<Value> {
         match server.transport.as_str() {
-            "http" => self.inner.http.send(http, server, method, params).await,
+            "http" => self.inner.http.send(server, method, params).await,
             "stdio" => {
                 ensure!(
                     !server.command.trim().is_empty(),

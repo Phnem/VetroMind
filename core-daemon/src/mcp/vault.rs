@@ -85,6 +85,10 @@ fn secret_value(value: &str) -> bool {
         .any(|p| value.starts_with(p) && value.len() > p.len() + 8)
 }
 
+fn header_flag(arg: &str) -> bool {
+    matches!(arg, "-H" | "--header" | "--headers")
+}
+
 /// A path segment long and mixed enough to be a token, as hosted MCP addresses carry them.
 fn token_segment(part: &str) -> bool {
     part.len() >= 24
@@ -126,17 +130,40 @@ impl Collector {
         }
     }
 
+    /// One argument that is not a flag: a header line and an address carry their secrets inside.
+    fn argument(&mut self, value: &str, named_secret: bool, header: bool) -> String {
+        if let Some((name, rest)) = value.split_once(':') {
+            let token = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            let secret = header || secret_name(name) || rest.contains("Bearer ") || rest.contains("Basic ");
+            if token && secret && !rest.starts_with("//") {
+                let body = rest.trim_start();
+                let space = &rest[..rest.len() - body.len()];
+                return format!("{name}:{space}{}", self.part(body, true));
+            }
+        }
+        if value.contains("://") && !named_secret {
+            return self.url(value);
+        }
+        self.part(value, named_secret)
+    }
+
     fn args(&mut self, args: &[String]) -> Vec<String> {
         let mut after_flag = false;
+        let mut after_header = false;
         args.iter()
             .map(|arg| {
-                if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.contains(' ')) {
+                // A name before `=` has neither a space nor the start of an address or a header line in it.
+                let pair = arg.split_once('=').filter(|(n, _)| !n.contains([' ', ':', '/']));
+                if let Some((name, value)) = pair {
                     after_flag = false;
-                    return format!("{name}={}", self.part(value, secret_name(name)));
+                    after_header = false;
+                    let value = self.argument(value, secret_name(name), header_flag(name));
+                    return format!("{name}={value}");
                 }
                 let flag = arg.starts_with('-');
-                let out = if flag { arg.clone() } else { self.part(arg, after_flag) };
-                after_flag = flag && secret_name(arg);
+                let out = if flag { arg.clone() } else { self.argument(arg, after_flag, after_header) };
+                after_header = header_flag(arg);
+                after_flag = flag && !after_header && secret_name(arg);
                 out
             })
             .collect()
@@ -149,8 +176,22 @@ impl Collector {
         };
         let start = address.find("://").map_or(0, |i| i + 3);
         let mut segments = address[start..].split('/');
-        let host = segments.next().unwrap_or_default();
-        let mut out = format!("{}{host}", &address[..start]);
+        let authority = segments.next().unwrap_or_default();
+        // A password, or a token standing in for the user, as database addresses carry them.
+        let authority = match authority.rsplit_once('@') {
+            Some((user, host)) => {
+                let user = match self.known(user) {
+                    Some(stored) => stored,
+                    None => match user.split_once(':') {
+                        Some((name, password)) => format!("{name}:{}", self.part(password, true)),
+                        None => self.part(user, true),
+                    },
+                };
+                format!("{user}@{host}")
+            }
+            None => authority.to_string(),
+        };
+        let mut out = format!("{}{authority}", &address[..start]);
         for segment in segments {
             out.push('/');
             let hidden = token_segment(segment);
@@ -322,6 +363,40 @@ mod tests {
         for changed in [other_program, other_args, injected] {
             assert!(protect(changed, Some(&stdio), || Ok(key)).is_err());
         }
+    }
+
+    #[test]
+    fn seals_header_lines_and_passwords_given_as_arguments() {
+        let key = [7u8; 32];
+        let args: Vec<String> = [
+            "mcp-remote",
+            "https://host.example/mcp",
+            "--header",
+            "Authorization: Bearer abc.def-secret",
+            "--header=X-Team:team-secret",
+            "Authorization:Bearer loose-secret",
+            "postgres://app:db-secret@db.example:5432/main",
+            "--url=redis://only-token-secret@cache.example",
+            "D:\\data",
+            "npm:package",
+        ]
+        .map(String::from)
+        .to_vec();
+        let rec = McpServerRecord { id: "a".into(), command: "npx".into(), args: args.clone(), ..Default::default() };
+        let stored = protect(rec, None, || Ok(key)).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        for secret in ["abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret"] {
+            assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
+        }
+        assert_eq!(stored.args[1], args[1]);
+        assert!(stored.args[3].starts_with("Authorization: {{secret:"));
+        assert!(stored.args[6].starts_with("postgres://app:{{secret:") && stored.args[6].ends_with("@db.example:5432/main"));
+        assert_eq!(&stored.args[8..], &args[8..]);
+        assert_eq!(reveal(&stored, Some(key)).unwrap().args, args);
+
+        // The stored form sent back with a changed flag order still stands for the same values.
+        let again = protect(stored.clone(), Some(&stored), || Ok(key)).unwrap();
+        assert_eq!(reveal(&again, Some(key)).unwrap().args, args);
     }
 
     fn record_stdio() -> McpServerRecord {
