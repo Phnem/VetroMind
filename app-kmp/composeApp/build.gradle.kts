@@ -134,7 +134,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "0.9.0"
+                msiPackageVersion = "0.9.1"
             }
             linux {
                 iconFile.set(project.file("icons/vetro-mind.png"))

@@ -85,7 +85,7 @@
     .\app-kmp\gradlew.bat -p app-kmp :composeApp:assembleRelease :composeApp:desktopTest :composeApp:createDistributable :composeApp:packageMsi
     .\package_windows.ps1
 
-Для пакета тихого обновления скрипту нужен закрытый ключ подписи (app-kmp/update-signing.key или путь в VETRO_UPDATE_KEY), а также java и jar в PATH. Результаты и контрольные суммы находятся в app-kmp/build/release-09. Скрипт добавляет действие Finish к MSI и собирает EXE с помощью C#-компилятора .NET Framework.
+Для пакета тихого обновления скрипту нужен закрытый ключ подписи (app-kmp/update-signing.key или путь в VETRO_UPDATE_KEY), а также java и jar в PATH. Результаты и контрольные суммы находятся в app-kmp/build/release-091. Скрипт добавляет действие Finish к MSI и собирает EXE с помощью C#-компилятора .NET Framework.
 
 ## История 0.2-Alpha
 - **Первый запуск с выбором языка (`EN` / `RU`)** на всех устройствах (Desktop и Android) и полная локализация интерфейса.
