@@ -181,7 +181,8 @@ impl Collector {
                 let flag = !pending && arg.starts_with('-');
                 let out =if flag { arg.clone() } else { self.argument(arg, after_flag, after_header) };
                 after_header = header_flag(arg);
-                after_flag = flag && !after_header && secret_name(arg);
+                // Also when this one was sealed as a value: it may have been a flag after all.
+                after_flag = arg.starts_with('-') && !after_header && secret_name(arg);
                 out
             })
             .collect()
@@ -404,6 +405,12 @@ mod tests {
             "-HAuthorization: Bearer attached-secret",
             "--token",
             "-Dash-Led-Secret",
+            "--no-auth",
+            "-token",
+            "after-a-sealed-flag",
+            "--no-auth",
+            "--API_KEY",
+            "after-a-caps-flag",
         ]
         .map(String::from)
         .to_vec();
@@ -413,6 +420,7 @@ mod tests {
         for secret in [
             "abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret",
             "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret", "Dash-Led-Secret",
+            "after-a-sealed-flag", "after-a-caps-flag",
         ] {
             assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
         }
