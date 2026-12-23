@@ -72,7 +72,7 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 18
+        versionCode = 19
         versionName = "1.0.1-Beta"
     }
 
