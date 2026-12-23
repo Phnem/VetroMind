@@ -323,6 +323,14 @@ impl McpPool {
             let clean = vault::redact(server, key, &said);
             if clean == said { e } else { anyhow::anyhow!(clean) }
         });
+        // A tool's own failure report is such a text too. Successful results are left alone: variables also
+        // hold folders and addresses that a tool's answer is made of.
+        let result = result.map(|mut value| {
+            if value["isError"].as_bool() == Some(true) {
+                scrub(&mut value, &|text| vault::redact(server, key, text));
+            }
+            value
+        });
         // A rejected tool call says nothing about the server; a failed listing does.
         match &result {
             Ok(_) => { self.inner.errors.lock().await.remove(&server.id); }
@@ -826,6 +834,15 @@ pub fn sensitive_tool(name: &str) -> bool {
     ["freefall_","clipboard","screenshot","network","snapshot","recording","computer","browser","credential",
      "password","list_windows","list_apps","read_file","console","listen","app_state","cookie"]
         .iter().any(|s| lower.contains(s))
+}
+
+fn scrub(value: &mut Value, clean: &dyn Fn(&str) -> String) {
+    match value {
+        Value::String(text) => *text = clean(text),
+        Value::Array(items) => items.iter_mut().for_each(|item| scrub(item, clean)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| scrub(field, clean)),
+        _ => {}
+    }
 }
 
 fn parse_discovered_tools(result: &Value) -> Vec<McpDiscoveredTool> {

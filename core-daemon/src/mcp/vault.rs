@@ -163,8 +163,9 @@ impl Collector {
             }
         }
         let address = value.split_once("://");
-        // An address hides its own query; anything else with a secret assignment inside is sealed whole.
-        let assigned = !address.is_some_and(|(scheme, _)| plain_scheme(scheme)) && assigns_secret(value);
+        // An address hides only its own query: a secret assignment anywhere else (`;Password=`) seals it whole.
+        let plain = address.is_some_and(|(scheme, _)| plain_scheme(scheme));
+        let assigned = assigns_secret(if plain { value.split('?').next().unwrap_or(value) } else { value });
         if address.is_some() && !named_secret && !header && !assigned {
             return self.url(value);
         }
@@ -319,14 +320,32 @@ pub fn redact(rec: &McpServerRecord, key: Option<Key>, text: &str) -> String {
     };
     let values = secrets.env.values().chain(secrets.headers.values()).chain(&secrets.parts);
     // Also the pieces: a server may repeat the token without `Bearer`, or the password without the rest of its line.
-    let mut pieces: Vec<&str> = values
+    let mut pieces: Vec<String> = values
         .flat_map(|value| {
-            let inner = value.split([' ', ';', '=', ',']).filter(|p| p.len() >= 8);
+            let inner = value.split([' ', ';', '=', ',', '\n', '\r', '"', '\'']).filter(|p| p.len() >= 8);
             std::iter::once(value.as_str()).filter(|v| v.len() >= 4).chain(inner)
         })
+        // As written, as JSON quotes it, and as an address carries it.
+        .flat_map(|piece| [piece.to_string(), json_escaped(piece), percent_encoded(piece)])
         .collect();
     pieces.sort_by_key(|p| std::cmp::Reverse(p.len()));
-    pieces.iter().fold(text.to_string(), |text, piece| text.replace(piece, MASK))
+    pieces.dedup();
+    pieces.iter().fold(text.to_string(), |text, piece| text.replace(piece.as_str(), MASK))
+}
+
+fn json_escaped(text: &str) -> String {
+    let quoted = serde_json::Value::from(text).to_string();
+    quoted[1..quoted.len() - 1].to_string()
+}
+
+fn percent_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            b if b.is_ascii_alphanumeric() => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 /// The record as the transport needs it, with every secret in place. Never stored, logged or sent to a client.
@@ -459,6 +478,8 @@ mod tests {
             "host=db password=libpq-secret",
             "--env=DB=postgres://u:secret-in-env-url@h/x",
             "Data Source=.;Pwd=sql-secret",
+            "--url=Endpoint=sb://ns.example/;SharedAccessKey=azure-secret",
+            "sqlserver://h.example;password=mssql-secret",
         ]
         .map(String::from)
         .to_vec();
@@ -469,7 +490,7 @@ mod tests {
             "abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret",
             "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret", "Dash-Led-Secret",
             "after-a-sealed-flag", "after-a-caps-flag", "joined-env-secret", "conn-secret", "libpq-secret",
-            "secret-in-env-url", "sql-secret",
+            "secret-in-env-url", "sql-secret", "azure-secret", "mssql-secret",
         ] {
             assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
         }
@@ -499,6 +520,16 @@ mod tests {
         let clean = redact(&stored, Some(key), said);
         assert!(!clean.contains("header-secret") && !clean.contains("query-secret"), "{clean}");
         assert!(clean.starts_with("401: bad token "));
+
+        let awkward = McpServerRecord {
+            id: "a".into(),
+            env: BTreeMap::from([("API_KEY".into(), "pa\"ss+w/rd=9".into())]),
+            ..Default::default()
+        };
+        let stored = protect(awkward, None, || Ok(key)).unwrap();
+        let said = r#"{"message":"bad key pa\"ss+w/rd=9"} at ?key=pa%22ss%2Bw%2Frd%3D9"#;
+        let clean = redact(&stored, Some(key), said);
+        assert!(!clean.contains("ss+w") && !clean.contains("ss%2Bw"), "{clean}");
     }
 
     fn record_stdio() -> McpServerRecord {
