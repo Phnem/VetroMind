@@ -1,6 +1,6 @@
 [package]
 name = "vetro-hostd"
-version = "1.0.1-beta.1"
+version = "1.0.1-beta.2"
 default-run = "vetro-hostd"
 edition = "2021"
 description = "Vetro Mind background Inference Host daemon"

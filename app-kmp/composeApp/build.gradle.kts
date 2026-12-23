@@ -72,8 +72,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 19
-        versionName = "1.0.1-Beta"
+        versionCode = 20
+        versionName = "1.0.1-Beta_Hotfix"
     }
 
     compileOptions {
@@ -134,7 +134,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "1.0.1"
+                msiPackageVersion = "1.0.2"
             }
             linux {
                 iconFile.set(project.file("icons/vetro-mind.png"))

@@ -765,434 +765,445 @@ internal fun ChatScreen(
         val bottomClearance = composerHeight + if (compactMode) 105.dp else 36.dp
         val topClearance = if (compactMode) 84.dp else 14.dp
 
-        // Only record the timeline. A glass node must never sample its own ancestor.
-        ConversationSurface(compactMode, Modifier.vetroBackdropSource(backdrop)) {
-        if (timeline.isEmpty() && streamingReply.isEmpty() && !working) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 20.dp, end = 20.dp, top = topClearance, bottom = bottomClearance),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (pipelineName != null) PipelineWelcome(pipelineName, en) else VetroWelcomeCard(
-                    activeModelLabel = activeModelLabel,
-                    external = external != null,
-                    onPickStarter = { prompt ->
-                        if (selectedModelId != null) {
-                            onSendMessage(prompt, temperature, topP, maxTokens)
-                        } else {
-                            inputText = prompt
-                        }
-                    },
-                    onOpenModels = onOpenModels,
-                )
-            }
-        } else {
-            val chatActions = remember(client, syncing, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working, draft) {
-                // Without a client the pictures wait; they load by themselves when it is back.
-                ChatActions(client.takeUnless { syncing }, localHost, notify,
-                    send = { text -> if (!working && !syncing) onSendMessage(text, temperature, topP, maxTokens) },
-                    retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages)
-            }
-            CompositionLocalProvider(LocalChatActions provides chatActions) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = if (compactMode) 14.dp else 28.dp,
-                    end = if (compactMode) 14.dp else 28.dp,
-                    top = topClearance,
-                    bottom = bottomClearance,
-                ),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-            ) {
-                items(timeline, key = { sentKeys[it.id] ?: it.id }) { msg ->
-                    // No fade-out: opening another chat left the old bubble drawn over a running answer for good.
-                    Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject(), fadeOutSpec = null).arrival(msg.id, arrived)
-                        .widthIn(max = 780.dp).fillMaxWidth()) {
-                        CompositionLocalProvider(LocalSearchMark provides shownMark?.takeIf { it.messageId == msg.id }) {
-                        if (msg.role == "user") {
-                            VetroUserBubble(
-                                text = msg.content,
-                                en = en,
-                                isEditing = editingMessage?.id == msg.id,
-                                canEdit = !busyChat && !switchingBranch,
-                                branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
-                                onEdit = { beginEditMessage(msg) },
-                                flight = flight?.takeIf { it.key == (sentKeys[msg.id] ?: msg.id) },
-                            )
-                        } else {
-                            val place = remember(msg.id, selectedChatId, messages.size, working) {
-                                MessageScope(msg.id, selectedChatId.orEmpty(), last = !working && msg.id == messages.last().id)
+        // The screen is built from three parts, each compiled into a method of its own. As a single method it was
+        // one that the verifier of Android 17 rejects, and the app fell as soon as a chat was opened.
+        val timelineArea: @Composable BoxScope.() -> Unit = {
+            // Only record the timeline. A glass node must never sample its own ancestor.
+            ConversationSurface(compactMode, Modifier.vetroBackdropSource(backdrop)) {
+            if (timeline.isEmpty() && streamingReply.isEmpty() && !working) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(rememberScrollState())
+                        .padding(start = 20.dp, end = 20.dp, top = topClearance, bottom = bottomClearance),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (pipelineName != null) PipelineWelcome(pipelineName, en) else VetroWelcomeCard(
+                        activeModelLabel = activeModelLabel,
+                        external = external != null,
+                        onPickStarter = { prompt ->
+                            if (selectedModelId != null) {
+                                onSendMessage(prompt, temperature, topP, maxTokens)
+                            } else {
+                                inputText = prompt
                             }
-                            CompositionLocalProvider(LocalMessage provides place) {
-                                VetroAssistantBubble(
-                                    messageId = msg.id,
-                                    branchModel = msg.modelId?.takeIf { msg.branchCount > 1 }?.let { modelLabels[it] ?: it.substringAfterLast(':') },
+                        },
+                        onOpenModels = onOpenModels,
+                    )
+                }
+            } else {
+                val chatActions = remember(client, syncing, localHost, selectedChatId, selectedModelId, temperature, topP, maxTokens, working, draft) {
+                    // Without a client the pictures wait; they load by themselves when it is back.
+                    ChatActions(client.takeUnless { syncing }, localHost, notify,
+                        send = { text -> if (!working && !syncing) onSendMessage(text, temperature, topP, maxTokens) },
+                        retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages)
+                }
+                CompositionLocalProvider(LocalChatActions provides chatActions) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = if (compactMode) 14.dp else 28.dp,
+                        end = if (compactMode) 14.dp else 28.dp,
+                        top = topClearance,
+                        bottom = bottomClearance,
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    items(timeline, key = { sentKeys[it.id] ?: it.id }) { msg ->
+                        // No fade-out: opening another chat left the old bubble drawn over a running answer for good.
+                        Box(modifier = Modifier.animateItem(placementSpec = MotionTokens.springObject(), fadeOutSpec = null).arrival(msg.id, arrived)
+                            .widthIn(max = 780.dp).fillMaxWidth()) {
+                            CompositionLocalProvider(LocalSearchMark provides shownMark?.takeIf { it.messageId == msg.id }) {
+                            if (msg.role == "user") {
+                                VetroUserBubble(
                                     text = msg.content,
-                                    isStreaming = false,
-                                    onSpeak = { endConversation(); speak(it) },
-                                    onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({
-                                        // A pipeline has no model to choose: it just runs again.
-                                        if (activePipeline != null) onRegenerateMessage(msg.id, "", temperature, topP, maxTokens)
-                                        else confirmRegenerate = msg
-                                    }) else null,
+                                    en = en,
+                                    isEditing = editingMessage?.id == msg.id,
+                                    canEdit = !busyChat && !switchingBranch,
                                     branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
+                                    onEdit = { beginEditMessage(msg) },
+                                    flight = flight?.takeIf { it.key == (sentKeys[msg.id] ?: msg.id) },
+                                )
+                            } else {
+                                val place = remember(msg.id, selectedChatId, messages.size, working) {
+                                    MessageScope(msg.id, selectedChatId.orEmpty(), last = !working && msg.id == messages.last().id)
+                                }
+                                CompositionLocalProvider(LocalMessage provides place) {
+                                    VetroAssistantBubble(
+                                        messageId = msg.id,
+                                        branchModel = msg.modelId?.takeIf { msg.branchCount > 1 }?.let { modelLabels[it] ?: it.substringAfterLast(':') },
+                                        text = msg.content,
+                                        isStreaming = false,
+                                        onSpeak = { endConversation(); speak(it) },
+                                        onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({
+                                            // A pipeline has no model to choose: it just runs again.
+                                            if (activePipeline != null) onRegenerateMessage(msg.id, "", temperature, topP, maxTokens)
+                                            else confirmRegenerate = msg
+                                        }) else null,
+                                        branches = { BranchNavigation(msg, en, !busyChat && !switchingBranch && editingMessage == null, onBranch) },
+                                        en = en,
+                                        onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
+                                        onQuoteSelection = { pendingQuote = it },
+                                    )
+                                }
+                            }
+                            }
+                        }
+                    }
+                    if (isStreaming || streamingReply.isNotEmpty()) {
+                        item(key = "__streaming__") {
+                            Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
+                                VetroAssistantBubble(
+                                    messageId = "__streaming__",
+                                    text = streamingReply,
+                                    isStreaming = isStreaming,
+                                    onSpeak = null,
                                     en = en,
                                     onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
                                     onQuoteSelection = { pendingQuote = it },
                                 )
                             }
                         }
-                        }
                     }
-                }
-                if (isStreaming || streamingReply.isNotEmpty()) {
-                    item(key = "__streaming__") {
+                    if (run != null) item(key = "__run__") {
                         Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-                            VetroAssistantBubble(
-                                messageId = "__streaming__",
-                                text = streamingReply,
-                                isStreaming = isStreaming,
-                                onSpeak = null,
-                                en = en,
-                                onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
-                                onQuoteSelection = { pendingQuote = it },
-                            )
-                        }
-                    }
-                }
-                if (run != null) item(key = "__run__") {
-                    Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
-                        val place = remember(run.chatId) { MessageScope(null, run.chatId, last = false) }
-                        CompositionLocalProvider(LocalMessage provides place) {
-                            AssistantFrame {
-                                ai.vetro.RunAlertButton(run, client.baseUrl, en, notify)
-                                LiveSteps(run, runThink, writing = runText.isNotBlank())
-                                for (gen in run.gens) key(gen.id) { GenMediaCard(gen.shot()) }
-                                if (runText.isNotBlank()) {
-                                    ReportSelectionContainer(
-                                        messageId = "__run__",
-                                        fullMarkdown = runText,
-                                        en = en,
-                                        onCopied = { notify(if (en) "Copied" else "Скопировано") },
-                                        onQuote = { pendingQuote = it },
-                                    ) {
-                                        VetroMessageRenderer(runText, streaming = true)
+                            val place = remember(run.chatId) { MessageScope(null, run.chatId, last = false) }
+                            CompositionLocalProvider(LocalMessage provides place) {
+                                AssistantFrame {
+                                    ai.vetro.RunAlertButton(run, client.baseUrl, en, notify)
+                                    LiveSteps(run, runThink, writing = runText.isNotBlank())
+                                    for (gen in run.gens) key(gen.id) { GenMediaCard(gen.shot()) }
+                                    if (runText.isNotBlank()) {
+                                        ReportSelectionContainer(
+                                            messageId = "__run__",
+                                            fullMarkdown = runText,
+                                            en = en,
+                                            onCopied = { notify(if (en) "Copied" else "Скопировано") },
+                                            onQuote = { pendingQuote = it },
+                                        ) {
+                                            VetroMessageRenderer(runText, streaming = true)
+                                        }
                                     }
-                                }
-                                run.pending?.let { card ->
-                                    // A long form opens at its title, not at its last field.
-                                    val top = remember(card) { BringIntoViewRequester() }
-                                    Box(Modifier.bringIntoViewRequester(top)) { DecisionCard(card) }
-                                    val focus = LocalFocusManager.current
-                                    LaunchedEffect(card) {
-                                        // The keyboard left open after sending would cover the card.
-                                        focus.clearFocus()
-                                        delay(120)
-                                        with(density) { top.bringIntoView(Rect(0f, -110.dp.toPx(), 1f, 60.dp.toPx())) }
+                                    run.pending?.let { card ->
+                                        // A long form opens at its title, not at its last field.
+                                        val top = remember(card) { BringIntoViewRequester() }
+                                        Box(Modifier.bringIntoViewRequester(top)) { DecisionCard(card) }
+                                        val focus = LocalFocusManager.current
+                                        LaunchedEffect(card) {
+                                            // The keyboard left open after sending would cover the card.
+                                            focus.clearFocus()
+                                            delay(120)
+                                            with(density) { top.bringIntoView(Rect(0f, -110.dp.toPx(), 1f, 60.dp.toPx())) }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                }
             }
-            }
-        }
 
+            }
         }
+        timelineArea()
 
         // Invisible scrim for size-morphed popovers (drawn inside screen, never separate window!)
         val shape = RoundedCornerShape(30.dp)
         val bubble = Modifier.vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
-        Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            VetroIconAction(Icons.Rounded.Menu, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = !showHistorySheet },
-                modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
-            if (compactMode) {
-                Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
-                    ProjectButton(project, true, localHost, onProjects, Modifier.widthIn(max = 220.dp).then(bubble),
-                        enabled = !isStreaming && !recording && !busyVoice)
-                }
-            } else {
-                Text(session?.title ?: strings.newChat, color = colors.textPrimary,
-                    fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f).padding(horizontal = 15.dp))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                val left = RoundedCornerShape(25.dp, 13.dp, 13.dp, 25.dp)
-                val right = RoundedCornerShape(13.dp, 25.dp, 25.dp, 13.dp)
-                Box(Modifier.size(width = 60.dp, height = 50.dp)
-                    .vetroFrostedGlass(backdrop, left, GlassSurfaceKind.Dock, colors.isDark)
-                    .vetroClickable(shape = left, onClick = { showContext = true })
-                    .semantics { contentDescription = percent?.let { "Контекст ≈ $it%" } ?: "Контекст неизвестен" },
-                    contentAlignment = Alignment.Center) {
-                    val arc by animateFloatAsState((percent ?: 0) * 3.6f, MotionTokens.springObject(), label = "context")
-                    Canvas(Modifier.size(36.dp)) {
-                        val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
-                        drawArc(colors.textMuted.copy(.28f), -90f, 360f, false, style = stroke)
-                        if (arc > 0) drawArc(if (arc > 324f) colors.danger else colors.accentText, -90f, arc, false, style = stroke)
+        val headerArea: @Composable BoxScope.() -> Unit = {
+            Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                VetroIconAction(Icons.Rounded.Menu, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = !showHistorySheet },
+                    modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
+                if (compactMode) {
+                    Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                        ProjectButton(project, true, localHost, onProjects, Modifier.widthIn(max = 220.dp).then(bubble),
+                            enabled = !isStreaming && !recording && !busyVoice)
                     }
-                    Text(percent?.toString() ?: "–", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                } else {
+                    Text(session?.title ?: strings.newChat, color = colors.textPrimary,
+                        fontWeight = FontWeight.SemiBold, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).padding(horizontal = 15.dp))
                 }
-                Box {
-                    VetroIconAction(Icons.Rounded.MoreVert, "Меню чата", { showMenu = true },
-                        modifier = Modifier.vetroFrostedGlass(backdrop, right, GlassSurfaceKind.Dock, colors.isDark),
-                        size = 50.dp, iconSize = 23.dp, shape = right)
-                    ChatMenu(showMenu, { showMenu = false }) {
-                        if (artifacts.isNotEmpty()) MenuAction(MindIcons.File, "Canvas · " + artifacts.size) {
-                            showMenu = false; showHistorySheet = false; canvas = true
+                Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val left = RoundedCornerShape(25.dp, 13.dp, 13.dp, 25.dp)
+                    val right = RoundedCornerShape(13.dp, 25.dp, 25.dp, 13.dp)
+                    Box(Modifier.size(width = 60.dp, height = 50.dp)
+                        .vetroFrostedGlass(backdrop, left, GlassSurfaceKind.Dock, colors.isDark)
+                        .vetroClickable(shape = left, onClick = { showContext = true })
+                        .semantics { contentDescription = percent?.let { "Контекст ≈ $it%" } ?: "Контекст неизвестен" },
+                        contentAlignment = Alignment.Center) {
+                        val arc by animateFloatAsState((percent ?: 0) * 3.6f, MotionTokens.springObject(), label = "context")
+                        Canvas(Modifier.size(36.dp)) {
+                            val stroke = Stroke(3.dp.toPx(), cap = StrokeCap.Round)
+                            drawArc(colors.textMuted.copy(.28f), -90f, 360f, false, style = stroke)
+                            if (arc > 0) drawArc(if (arc > 324f) colors.danger else colors.accentText, -90f, arc, false, style = stroke)
                         }
-                        if (mayConverse && !recording && !busyVoice && !conversation) {
-                            MenuAction(Icons.Outlined.Mic, if (en) "Conversation · auto-send" else "Разговор · автоотправка") {
-                                showMenu = false
-                                if (soundMuted()) {
-                                    notify(if (en) "Sound is off. Turn the volume up to hear replies." else "Звук выключен. Прибавьте громкость, чтобы слышать ответы.")
-                                } else {
-                                    playback?.cancel()
-                                    conversation = true
-                                    requestVoice()
+                        Text(percent?.toString() ?: "–", fontSize = 13.sp, fontWeight = FontWeight.Bold, color = colors.textPrimary)
+                    }
+                    Box {
+                        VetroIconAction(Icons.Rounded.MoreVert, "Меню чата", { showMenu = true },
+                            modifier = Modifier.vetroFrostedGlass(backdrop, right, GlassSurfaceKind.Dock, colors.isDark),
+                            size = 50.dp, iconSize = 23.dp, shape = right)
+                        ChatMenu(showMenu, { showMenu = false }) {
+                            if (artifacts.isNotEmpty()) MenuAction(MindIcons.File, "Canvas · " + artifacts.size) {
+                                showMenu = false; showHistorySheet = false; canvas = true
+                            }
+                            if (mayConverse && !recording && !busyVoice && !conversation) {
+                                MenuAction(Icons.Outlined.Mic, if (en) "Conversation · auto-send" else "Разговор · автоотправка") {
+                                    showMenu = false
+                                    if (soundMuted()) {
+                                        notify(if (en) "Sound is off. Turn the volume up to hear replies." else "Звук выключен. Прибавьте громкость, чтобы слышать ответы.")
+                                    } else {
+                                        playback?.cancel()
+                                        conversation = true
+                                        requestVoice()
+                                    }
                                 }
                             }
-                        }
-                        MenuAction(MindIcons.Edit, strings.newChat) { showMenu = false; if (!isStreaming) onCreateChat() }
-                        if (session != null) {
-                            MenuAction(Icons.Outlined.DriveFileRenameOutline, if (en) "Rename" else "Переименовать") {
-                                showMenu = false
-                                rename = session.title
-                            }
-                            MenuAction(Icons.Outlined.PushPin, if (session.pinned) {
-                                if (en) "Unpin" else "Открепить"
-                            } else if (en) "Pin" else "Закрепить") {
-                                showMenu = false
-                                onEditChat(session.id, null, !session.pinned)
-                            }
-                            MenuAction(Icons.Outlined.Share, if (en) "Share Markdown" else "Поделиться") {
-                                showMenu = false
-                                val rows = if (streamingReply.isBlank()) messages else messages + ChatMessageRecord(
-                                    "partial", session.id, "assistant", streamingReply)
-                                media.share(transcriptName(session.title), transcript(session.title, rows))
+                            MenuAction(MindIcons.Edit, strings.newChat) { showMenu = false; if (!isStreaming) onCreateChat() }
+                            if (session != null) {
+                                MenuAction(Icons.Outlined.DriveFileRenameOutline, if (en) "Rename" else "Переименовать") {
+                                    showMenu = false
+                                    rename = session.title
+                                }
+                                MenuAction(Icons.Outlined.PushPin, if (session.pinned) {
+                                    if (en) "Unpin" else "Открепить"
+                                } else if (en) "Pin" else "Закрепить") {
+                                    showMenu = false
+                                    onEditChat(session.id, null, !session.pinned)
+                                }
+                                MenuAction(Icons.Outlined.Share, if (en) "Share Markdown" else "Поделиться") {
+                                    showMenu = false
+                                    val rows = if (streamingReply.isBlank()) messages else messages + ChatMessageRecord(
+                                        "partial", session.id, "assistant", streamingReply)
+                                    media.share(transcriptName(session.title), transcript(session.title, rows))
+                                }
                             }
                         }
                     }
                 }
             }
         }
+        headerArea()
 
-        Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 780.dp).fillMaxWidth()
-            .padding(horizontal = 12.dp).padding(bottom = if (compactMode) 86.dp else 16.dp)
-            .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
-            horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (pipelineName != null) Row(Modifier.then(bubble).padding(horizontal = 12.dp, vertical = 7.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(ai.vetro.NavSection.Pipelines.icon, null, Modifier.size(15.dp), tint = colors.accentText)
-                Text((if (working) if (en) "Running pipeline " else "Работает пайплайн " else if (en) "Pipeline " else "Пайплайн ") +
-                    "«$pipelineName»", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
-            }
-            if (agentMode && activePipeline == null) Row(Modifier.then(bubble).vetroClickable(CircleShape, hoverColor = colors.fillHover) { onAgentMode(false) }
-                .semantics(mergeDescendants = true) { contentDescription = if (en) "Agent mode on, tap to turn off" else "Режим агента включён, нажмите, чтобы выключить" }
-                .padding(start = 11.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Icon(Icons.Outlined.SmartToy, null, Modifier.size(15.dp), tint = colors.accentText)
-                Text(if (en) "Agent" else "Агент", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
-                Icon(MindIcons.Close, null, Modifier.size(11.dp), tint = colors.textMuted)
-            }
-            if (external != null && activePipeline == null) {
-                Text(activeModelLabel.orEmpty(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
-                    color = colors.accentText, fontSize = 12.sp,
-                    modifier = Modifier.weight(1f).then(bubble).vetroClickable(CircleShape, enabled = !working) {
-                        showModelPopover = true
-                    }.padding(horizontal = 12.dp, vertical = 7.dp))
-            } else Spacer(Modifier.weight(1f))
-            if (speed != null && !recording && !busyVoice) {
-                val value = (if (en) "≈ %.1f tok/s" else "≈ %.1f ток/с").format(java.util.Locale.ROOT, speed).let { if (en) it else it.replace('.', ',') }
-                Text(value, color = colors.textPrimary, fontSize = 12.sp,
-                    modifier = Modifier.then(bubble).padding(horizontal = 13.dp, vertical = 7.dp))
-            }
-            }
-            if (conversation || playback != null) {
-                VetroSecondaryButton(if (conversation) {
-                    if (en) "End conversation" else "Завершить разговор"
-                } else if (en) "Stop reading" else "Остановить озвучку", ::endConversation)
-            }
-            if (commands.isNotEmpty()) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    commands.forEach { (name, title) ->
-                        VetroSecondaryButton("$name · $title", { command(name) })
+        val composerArea: @Composable BoxScope.() -> Unit = {
+            Column(Modifier.align(Alignment.BottomCenter).widthIn(max = 780.dp).fillMaxWidth()
+                .padding(horizontal = 12.dp).padding(bottom = if (compactMode) 86.dp else 16.dp)
+                .onSizeChanged { composerHeight = with(density) { it.height.toDp() } },
+                horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(7.dp)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (pipelineName != null) Row(Modifier.then(bubble).padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(ai.vetro.NavSection.Pipelines.icon, null, Modifier.size(15.dp), tint = colors.accentText)
+                    Text((if (working) if (en) "Running pipeline " else "Работает пайплайн " else if (en) "Pipeline " else "Пайплайн ") +
+                        "«$pipelineName»", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 260.dp))
+                }
+                if (agentMode && activePipeline == null) Row(Modifier.then(bubble).vetroClickable(CircleShape, hoverColor = colors.fillHover) { onAgentMode(false) }
+                    .semantics(mergeDescendants = true) { contentDescription = if (en) "Agent mode on, tap to turn off" else "Режим агента включён, нажмите, чтобы выключить" }
+                    .padding(start = 11.dp, end = 10.dp, top = 7.dp, bottom = 7.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Icon(Icons.Outlined.SmartToy, null, Modifier.size(15.dp), tint = colors.accentText)
+                    Text(if (en) "Agent" else "Агент", color = colors.accentText, fontSize = 12.5.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(MindIcons.Close, null, Modifier.size(11.dp), tint = colors.textMuted)
+                }
+                if (external != null && activePipeline == null) {
+                    Text(activeModelLabel.orEmpty(), maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis,
+                        color = colors.accentText, fontSize = 12.sp,
+                        modifier = Modifier.weight(1f).then(bubble).vetroClickable(CircleShape, enabled = !working) {
+                            showModelPopover = true
+                        }.padding(horizontal = 12.dp, vertical = 7.dp))
+                } else Spacer(Modifier.weight(1f))
+                if (speed != null && !recording && !busyVoice) {
+                    val value = (if (en) "≈ %.1f tok/s" else "≈ %.1f ток/с").format(java.util.Locale.ROOT, speed).let { if (en) it else it.replace('.', ',') }
+                    Text(value, color = colors.textPrimary, fontSize = 12.sp,
+                        modifier = Modifier.then(bubble).padding(horizontal = 13.dp, vertical = 7.dp))
+                }
+                }
+                if (conversation || playback != null) {
+                    VetroSecondaryButton(if (conversation) {
+                        if (en) "End conversation" else "Завершить разговор"
+                    } else if (en) "Stop reading" else "Остановить озвучку", ::endConversation)
+                }
+                if (commands.isNotEmpty()) {
+                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        commands.forEach { (name, title) ->
+                            VetroSecondaryButton("$name · $title", { command(name) })
+                        }
                     }
                 }
-            }
-            if (promptQueue.items.isNotEmpty()) {
-                Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(21.dp))
-                    .padding(horizontal = 12.dp, vertical = 5.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        val label = when {
-                            promptQueue.paused -> if (en) "Paused" else "На паузе"
-                            run?.pending != null -> if (en) "Waiting for card reply" else "Ждём ответа в карточке"
-                            else -> if (en) "Up next" else "Далее"
+                if (promptQueue.items.isNotEmpty()) {
+                    Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(21.dp))
+                        .padding(horizontal = 12.dp, vertical = 5.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            val label = when {
+                                promptQueue.paused -> if (en) "Paused" else "На паузе"
+                                run?.pending != null -> if (en) "Waiting for card reply" else "Ждём ответа в карточке"
+                                else -> if (en) "Up next" else "Далее"
+                            }
+                            Text(label + " · " + promptQueue.items.size, Modifier.weight(1f),
+                                color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            if (promptQueue.paused) Text(if (en) "Resume" else "Продолжить",
+                                Modifier.background(colors.actionFill, CircleShape)
+                                    .vetroClickable(CircleShape) { onQueueAction(null) }
+                                    .padding(horizontal = 14.dp, vertical = 9.dp),
+                                color = colors.onActionFill, fontSize = 13.sp)
                         }
-                        Text(label + " · " + promptQueue.items.size, Modifier.weight(1f),
-                            color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        if (promptQueue.paused) Text(if (en) "Resume" else "Продолжить",
-                            Modifier.background(colors.actionFill, CircleShape)
-                                .vetroClickable(CircleShape) { onQueueAction(null) }
-                                .padding(horizontal = 14.dp, vertical = 9.dp),
-                            color = colors.onActionFill, fontSize = 13.sp)
-                    }
-                    Column(Modifier.heightIn(max = 112.dp).verticalScroll(rememberScrollState())) {
-                        promptQueue.items.forEachIndexed { index, item ->
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("${index + 1}   " + plainMessage(item.text).trim().ifEmpty { if (en) "Attachment or quote" else "Вложение или цитата" },
-                                    Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                    fontSize = 13.sp, color = colors.textMuted)
-                                VetroIconAction(MindIcons.Close, if (en) "Remove from queue" else "Убрать из очереди",
-                                    { onQueueAction(item.id) }, size = 36.dp, iconSize = 15.dp)
+                        Column(Modifier.heightIn(max = 112.dp).verticalScroll(rememberScrollState())) {
+                            promptQueue.items.forEachIndexed { index, item ->
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text("${index + 1}   " + plainMessage(item.text).trim().ifEmpty { if (en) "Attachment or quote" else "Вложение или цитата" },
+                                        Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
+                                        fontSize = 13.sp, color = colors.textMuted)
+                                    VetroIconAction(MindIcons.Close, if (en) "Remove from queue" else "Убрать из очереди",
+                                        { onQueueAction(item.id) }, size = 36.dp, iconSize = 15.dp)
+                                }
                             }
                         }
                     }
                 }
-            }
-            editingMessage?.let { editing ->
-                EditMessageComposerBanner(
-                    originalPreview = plainMessage(editing.content),
+                editingMessage?.let { editing ->
+                    EditMessageComposerBanner(
+                        originalPreview = plainMessage(editing.content),
+                        en = en,
+                        onCancel = {
+                            editingMessage = null
+                            editDraft.discard()
+                        },
+                    )
+                }
+                val solid = pending.isNotEmpty() || pendingQuote != null
+                val shell = if (solid) Modifier.background(if (colors.isDark) Color(0xFF202020) else Color.White, shape)
+                    .border(1.dp, colors.textPrimary.copy(alpha = .14f), shape)
+                    else Modifier.vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, colors.isDark)
+                Column(Modifier.fillMaxWidth().animateContentSize(MotionTokens.springSurface()).then(shell).clip(shape)) {
+                AttachmentTray(
+                    modifier = Modifier.padding(top = 11.dp),
+                    items = pending.toList(),
                     en = en,
-                    onCancel = {
-                        editingMessage = null
-                        editDraft.discard()
+                    onRemove = { item ->
+                        item.job?.cancel()
+                        pending.remove(item)
                     },
                 )
-            }
-            val solid = pending.isNotEmpty() || pendingQuote != null
-            val shell = if (solid) Modifier.background(if (colors.isDark) Color(0xFF202020) else Color.White, shape)
-                .border(1.dp, colors.textPrimary.copy(alpha = .14f), shape)
-                else Modifier.vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Dock, colors.isDark)
-            Column(Modifier.fillMaxWidth().animateContentSize(MotionTokens.springSurface()).then(shell).clip(shape)) {
-            AttachmentTray(
-                modifier = Modifier.padding(top = 11.dp),
-                items = pending.toList(),
-                en = en,
-                onRemove = { item ->
-                    item.job?.cancel()
-                    pending.remove(item)
-                },
-            )
-            pendingQuote?.let { quote ->
-                QuoteComposerBanner(
-                    quote = quote,
-                    modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 11.dp),
-                    en = en,
-                    onClear = { pendingQuote = null },
-                )
-            }
-                if (recording || processing) {
-                    VoiceRecordingPanel({ level }, processing, { finishRecording = true }, {
-                        endConversation()
-                    })
-                } else Row(Modifier.fillMaxWidth().padding(7.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Box {
-                        VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
-                            modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
-                        ChatMenu(plus, { plus = false }) {
-                            MenuAction(Icons.Outlined.SmartToy, if (en) "Agent: files and commands" else "Агент: файлы и команды", agentMode) { plus = false; onAgentMode(!agentMode) }
-                            media.camera?.let { camera ->
-                                MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
-                            }
-                            MenuAction(Icons.Outlined.Image, if (en) "Photo" else "Фото") { plus = false; media.photo() }
-                            MenuAction(MindIcons.File, if (en) "Files" else "Файлы") { plus = false; media.pick() }
-                            if (modulesSheet != null || toolsEnabled) HorizontalDivider(color = colors.separator)
-                            if (modulesSheet != null && moduleItems.isNotEmpty()) MenuGroup(Icons.Outlined.Extension,
-                                if (en) "Modules" else "Модули") {
-                                moduleItems.forEach { (id, title) ->
-                                    SubMenuAction(title) { plus = false; modulesFocus = id; showModulesSheet = true }
+                pendingQuote?.let { quote ->
+                    QuoteComposerBanner(
+                        quote = quote,
+                        modifier = Modifier.padding(start = 11.dp, end = 11.dp, top = 11.dp),
+                        en = en,
+                        onClear = { pendingQuote = null },
+                    )
+                }
+                    if (recording || processing) {
+                        VoiceRecordingPanel({ level }, processing, { finishRecording = true }, {
+                            endConversation()
+                        })
+                    } else Row(Modifier.fillMaxWidth().padding(7.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box {
+                            VetroIconAction(MindIcons.Add, strings.attachFiles, { plus = true },
+                                modifier = Modifier.background(colors.card, CircleShape), size = 42.dp, iconSize = 23.dp)
+                            ChatMenu(plus, { plus = false }) {
+                                MenuAction(Icons.Outlined.SmartToy, if (en) "Agent: files and commands" else "Агент: файлы и команды", agentMode) { plus = false; onAgentMode(!agentMode) }
+                                media.camera?.let { camera ->
+                                    MenuAction(Icons.Outlined.PhotoCamera, if (en) "Camera" else "Камера") { plus = false; camera() }
                                 }
-                            } else if (modulesSheet != null) MenuAction(Icons.Outlined.Extension, if (en) "Modules" else "Модули") {
-                                plus = false; modulesFocus = null; showModulesSheet = true
-                            }
-                            if (toolsEnabled) MenuGroup(MindIcons.Code, strings.quickTools) {
-                                ToolKind.entries.forEach { kind ->
-                                    SubMenuAction(kind.label) { plus = false; activeTool = kind }
+                                MenuAction(Icons.Outlined.Image, if (en) "Photo" else "Фото") { plus = false; media.photo() }
+                                MenuAction(MindIcons.File, if (en) "Files" else "Файлы") { plus = false; media.pick() }
+                                if (modulesSheet != null || toolsEnabled) HorizontalDivider(color = colors.separator)
+                                if (modulesSheet != null && moduleItems.isNotEmpty()) MenuGroup(Icons.Outlined.Extension,
+                                    if (en) "Modules" else "Модули") {
+                                    moduleItems.forEach { (id, title) ->
+                                        SubMenuAction(title) { plus = false; modulesFocus = id; showModulesSheet = true }
+                                    }
+                                } else if (modulesSheet != null) MenuAction(Icons.Outlined.Extension, if (en) "Modules" else "Модули") {
+                                    plus = false; modulesFocus = null; showModulesSheet = true
+                                }
+                                if (toolsEnabled) MenuGroup(MindIcons.Code, strings.quickTools) {
+                                    ToolKind.entries.forEach { kind ->
+                                        SubMenuAction(kind.label) { plus = false; activeTool = kind }
+                                    }
                                 }
                             }
                         }
-                    }
-                    Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp)
-                        .onGloballyPositioned { inputAt = it.positionInRoot() }, contentAlignment = Alignment.CenterStart) {
-                        if (inputText.isEmpty()) Text(when {
-                            run != null -> if (en) "Add to queue" else "В очередь"
-                            en -> "Message or /"
-                            else -> "Сообщение или /"
-                        }, color = colors.textMuted,
-                            fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        // The field keeps its own cursor, so that cutting a huge paste out leaves it where the paste began.
-                        var field by remember(draft) { mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length))) }
-                        val shown = if (field.text == inputText) field else TextFieldValue(inputText, TextRange(inputText.length))
-                        BasicTextField(shown, { next ->
-                            val cut = cutHugePaste(shown.text, next.text)
-                            field = if (cut == null) next else TextFieldValue(cut.first, TextRange(cut.second))
-                            if (cut != null) {
-                                val name = if (en) "Pasted text.txt" else "Вставленный текст.txt"
-                                pending.add(PendingAttachment(name, cut.third.encodeToByteArray().size.toLong(), "text/plain",
-                                    inlineText = cut.third))
-                            }
-                            inputText = field.text
-                        }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
-                            textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
-                            modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
-                                if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
-                                    submitInput()
-                                    true
-                                } else false
-                            })
-                    }
-                    if (activePipeline == null) VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
-                        size = 42.dp, iconSize = 22.dp, enabled = !working,
-                        tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
-                    val stop = working
-                    val hasDraft = inputText.isNotBlank() || pending.any { it.isReady } || pendingQuote != null
-                    val send = !stop && hasDraft
-                    androidx.compose.animation.AnimatedVisibility(visible = run != null && hasDraft && !isStreaming) {
-                        VetroIconAction(MindIcons.Send, if (en) "Add to queue" else "В очередь",
-                            { submitInput() }, size = 42.dp, iconSize = 21.dp, tint = colors.accentText)
-                    }
-                    val fill by androidx.compose.animation.animateColorAsState(when {
-                        stop -> colors.dangerActionFill
-                        send -> colors.actionFill
-                        else -> colors.card
-                    }, MotionTokens.springSurface(), label = "composerAction")
-                    Box(Modifier.size(44.dp).background(fill, CircleShape).vetroClickable(shape = CircleShape,
-                        enabled = !busyVoice, onClick = {
-                            when {
-                                working -> onStopGeneration?.invoke()
-                                send -> submitInput()
-                                else -> {
-                                    // Tapping the microphone over a spoken reply interrupts it; a conversation goes on listening.
-                                    val interrupt = conversation && playback != null
-                                    playback?.cancel()
-                                    if (!interrupt) conversation = false
-                                    requestVoice()
+                        Box(Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp)
+                            .onGloballyPositioned { inputAt = it.positionInRoot() }, contentAlignment = Alignment.CenterStart) {
+                            if (inputText.isEmpty()) Text(when {
+                                run != null -> if (en) "Add to queue" else "В очередь"
+                                en -> "Message or /"
+                                else -> "Сообщение или /"
+                            }, color = colors.textMuted,
+                                fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            // The field keeps its own cursor, so that cutting a huge paste out leaves it where the paste began.
+                            var field by remember(draft) { mutableStateOf(TextFieldValue(inputText, TextRange(inputText.length))) }
+                            val shown = if (field.text == inputText) field else TextFieldValue(inputText, TextRange(inputText.length))
+                            BasicTextField(shown, { next ->
+                                val cut = cutHugePaste(shown.text, next.text)
+                                field = if (cut == null) next else TextFieldValue(cut.first, TextRange(cut.second))
+                                if (cut != null) {
+                                    val name = if (en) "Pasted text.txt" else "Вставленный текст.txt"
+                                    pending.add(PendingAttachment(name, cut.third.encodeToByteArray().size.toLong(), "text/plain",
+                                        inlineText = cut.third))
                                 }
-                            }
-                        }), contentAlignment = Alignment.Center) {
-                        androidx.compose.animation.Crossfade(when { busyVoice -> 3; stop -> 0; send -> 1; else -> 2 },
-                            animationSpec = MotionTokens.tweenFast(), label = "microphone") { action ->
-                            when (action) {
-                                0 -> Icon(Icons.Rounded.Stop, strings.sendingStop, tint = Color.White)
-                                1 -> Icon(MindIcons.Send, if (en) "Send" else "Отправить", tint = colors.onActionFill)
-                                3 -> CircularProgressIndicator(Modifier.size(21.dp), color = colors.textPrimary, strokeWidth = 2.dp)
-                                else -> Icon(Icons.Outlined.Mic, if (en) "Microphone" else "Микрофон", tint = colors.textPrimary)
+                                inputText = field.text
+                            }, maxLines = 5, cursorBrush = SolidColor(colors.accentText),
+                                textStyle = TextStyle(color = colors.textPrimary, fontSize = 15.sp, lineHeight = 21.sp),
+                                modifier = Modifier.fillMaxWidth().onPreviewKeyEvent {
+                                    if (!compactMode && it.type == KeyEventType.KeyDown && it.key == Key.Enter && !it.isShiftPressed) {
+                                        submitInput()
+                                        true
+                                    } else false
+                                })
+                        }
+                        if (activePipeline == null) VetroIconAction(MindIcons.Models, activeModelLabel ?: strings.selectModel, { showModelPopover = true },
+                            size = 42.dp, iconSize = 22.dp, enabled = !working,
+                            tint = if (activeModelLabel != null) colors.accentText else colors.textPrimary)
+                        val stop = working
+                        val hasDraft = inputText.isNotBlank() || pending.any { it.isReady } || pendingQuote != null
+                        val send = !stop && hasDraft
+                        androidx.compose.animation.AnimatedVisibility(visible = run != null && hasDraft && !isStreaming) {
+                            VetroIconAction(MindIcons.Send, if (en) "Add to queue" else "В очередь",
+                                { submitInput() }, size = 42.dp, iconSize = 21.dp, tint = colors.accentText)
+                        }
+                        val fill by androidx.compose.animation.animateColorAsState(when {
+                            stop -> colors.dangerActionFill
+                            send -> colors.actionFill
+                            else -> colors.card
+                        }, MotionTokens.springSurface(), label = "composerAction")
+                        Box(Modifier.size(44.dp).background(fill, CircleShape).vetroClickable(shape = CircleShape,
+                            enabled = !busyVoice, onClick = {
+                                when {
+                                    working -> onStopGeneration?.invoke()
+                                    send -> submitInput()
+                                    else -> {
+                                        // Tapping the microphone over a spoken reply interrupts it; a conversation goes on listening.
+                                        val interrupt = conversation && playback != null
+                                        playback?.cancel()
+                                        if (!interrupt) conversation = false
+                                        requestVoice()
+                                    }
+                                }
+                            }), contentAlignment = Alignment.Center) {
+                            androidx.compose.animation.Crossfade(when { busyVoice -> 3; stop -> 0; send -> 1; else -> 2 },
+                                animationSpec = MotionTokens.tweenFast(), label = "microphone") { action ->
+                                when (action) {
+                                    0 -> Icon(Icons.Rounded.Stop, strings.sendingStop, tint = Color.White)
+                                    1 -> Icon(MindIcons.Send, if (en) "Send" else "Отправить", tint = colors.onActionFill)
+                                    3 -> CircularProgressIndicator(Modifier.size(21.dp), color = colors.textPrimary, strokeWidth = 2.dp)
+                                    else -> Icon(Icons.Outlined.Mic, if (en) "Microphone" else "Микрофон", tint = colors.textPrimary)
+                                }
                             }
                         }
                     }
                 }
+                if (!compactMode) ProjectButton(project, false, localHost, onProjects,
+                    Modifier.fillMaxWidth().padding(horizontal = 6.dp), enabled = !isStreaming && !recording && !busyVoice)
             }
-            if (!compactMode) ProjectButton(project, false, localHost, onProjects,
-                Modifier.fillMaxWidth().padding(horizontal = 6.dp), enabled = !isStreaming && !recording && !busyVoice)
         }
+        composerArea()
         // Last, so that the message is seen leaving the composer and not hidden behind it.
         flight?.let { sent ->
             SendGhost(sent, landed = { flight = null }) { VetroUserBubble(text = sent.text, en = en, actions = false) }

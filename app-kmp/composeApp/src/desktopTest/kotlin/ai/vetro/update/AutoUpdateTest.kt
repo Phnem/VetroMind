@@ -30,6 +30,12 @@ class AutoUpdateTest {
         assertTrue(ReleaseVersion.isNewer("v0.5.1-Alpha", "0.5-Alpha"))
         assertTrue(ReleaseVersion.isNewer("v0.5.1-Alpha", "0.4-Alpha"))
         assertFalse(ReleaseVersion.isNewer("v0.5-Alpha", "0.5.1-Alpha"))
+        // A hotfix is published as ".1" and calls itself "_Hotfix": newer than what it fixes, not than itself.
+        assertTrue(ReleaseVersion.isNewer("v1.0.1-Beta.1", "1.0.1-Beta"))
+        assertTrue(ReleaseVersion.isNewer("1.0.1-Beta_Hotfix", "1.0.1-Beta"))
+        assertFalse(ReleaseVersion.isNewer("v1.0.1-Beta.1", "1.0.1-Beta_Hotfix"))
+        assertFalse(ReleaseVersion.isNewer("v1.0.1-Beta", "1.0.1-Beta_Hotfix"))
+        assertTrue(ReleaseVersion.isNewer("v1.0.2-Beta", "1.0.1-Beta_Hotfix"))
     }
 
     @Test

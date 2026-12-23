@@ -29,7 +29,7 @@ data class ReleaseVersion(
         const val STAGE_STABLE = 4
 
         private val PATTERN = Regex(
-            """^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[-_. ]?(alpha|beta|rc|stable)(?:\.?(\d+))?)?$""",
+            """^[vV]?(\d+)\.(\d+)(?:\.(\d+))?(?:[-_. ]?(alpha|beta|rc|stable)(?:\.?(\d+))?)?(_hotfix(\d*))?$""",
             RegexOption.IGNORE_CASE,
         )
 
@@ -39,12 +39,14 @@ data class ReleaseVersion(
             val minor = m.groupValues[2].toIntOrNull() ?: return null
             val patch = m.groupValues[3].toIntOrNull() ?: 0
             val stage = m.groupValues[4].lowercase()
-            val stageNum = m.groupValues[5].toIntOrNull() ?: 0
+            // "1.0.1-Beta_Hotfix" comes after "1.0.1-Beta" and ranks as "1.0.1-Beta.1", the tag it is published under.
+            val hotfix = if (m.groupValues[6].isEmpty()) 0 else m.groupValues[7].toIntOrNull() ?: 1
+            val stageNum = (m.groupValues[5].toIntOrNull() ?: 0) + hotfix
             val (rank, label) = when (stage) {
                 "alpha" -> (STAGE_ALPHA * 100 + stageNum) to "Alpha"
                 "beta" -> (STAGE_BETA * 100 + stageNum) to "Beta"
                 "rc" -> (STAGE_RC * 100 + stageNum) to "RC"
-                "", "stable" -> (STAGE_STABLE * 100) to "Stable"
+                "", "stable" -> (STAGE_STABLE * 100 + hotfix) to "Stable"
                 else -> (STAGE_ALPHA * 100) to stage
             }
             return ReleaseVersion(major, minor, patch, rank, label, raw.trim())
