@@ -328,6 +328,9 @@ pub fn redact(rec: &McpServerRecord, key: Option<Key>, text: &str) -> String {
             let whole = std::iter::once(value.as_str()).filter(|v| v.len() >= 4);
             whole.chain(inner).map(str::to_string).chain(credentials(value))
         })
+        // A server may decode what it was given before repeating it.
+        .flat_map(|piece| [percent_decoded(&piece), piece])
+        .filter(|piece| piece.len() >= 4)
         // And as JSON quotes it.
         .flat_map(|piece| [json_escaped(&piece), piece])
         .collect();
@@ -346,7 +349,7 @@ fn credentials(value: &str) -> Vec<String> {
         .into_iter()
         .chain(parts.filter(|s| token_segment(s)))
         .filter(|s| s.len() >= 4)
-        .flat_map(|s| [s.to_string(), percent_decoded(s)])
+        .map(str::to_string)
         .collect()
 }
 
@@ -390,6 +393,8 @@ fn written_at(text: &[u8], secret: &[u8]) -> Option<usize> {
 }
 
 fn mask(text: &str, secret: &str) -> String {
+    // Exact copies first: a secret holding `%25` itself must not be read as an encoded one.
+    let text = text.replace(secret, MASK);
     let (bytes, secret) = (text.as_bytes(), secret.as_bytes());
     let (mut out, mut done, mut at) = (String::new(), 0, 0);
     while at < bytes.len() {
@@ -599,6 +604,15 @@ mod tests {
         let stored = protect(address, None, || Ok(key)).unwrap();
         let clean = redact(&stored, Some(key), "wrong password p@ss w0rd, ?p=p%2540ss+w0rd, p%40ss%20w0rd");
         assert!(!clean.contains("w0rd"), "{clean}");
+
+        let literal = McpServerRecord {
+            id: "a".into(),
+            env: BTreeMap::from([("API_KEY".into(), "ab%25cd-efgh".into()), ("TOKEN".into(), "to%2Bken-1234".into())]),
+            ..Default::default()
+        };
+        let stored = protect(literal, None, || Ok(key)).unwrap();
+        let clean = redact(&stored, Some(key), "got ab%25cd-efgh, then to+ken-1234");
+        assert!(!clean.contains("cd-efgh") && !clean.contains("ken-1234"), "{clean}");
     }
 
     fn record_stdio() -> McpServerRecord {
