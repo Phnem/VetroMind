@@ -141,10 +141,11 @@ impl Collector {
                 return format!("{name}:{space}{}", self.part(body, true));
             }
         }
-        if value.contains("://") && !named_secret {
+        if value.contains("://") && !named_secret && !header {
             return self.url(value);
         }
-        self.part(value, named_secret)
+        // A header that does not read as `Name: value` is sealed whole.
+        self.part(value, named_secret || header)
     }
 
     fn args(&mut self, args: &[String]) -> Vec<String> {
@@ -152,8 +153,16 @@ impl Collector {
         let mut after_header = false;
         args.iter()
             .map(|arg| {
+                // What follows a secret or header flag is its value as a whole, `=` and all.
+                let pending = (after_flag || after_header) && !arg.starts_with('-');
+                // The short header flag with its line attached.
+                if let Some(line) = arg.strip_prefix("-H").filter(|l| !pending && !l.is_empty() && !l.starts_with('=')) {
+                    after_flag = false;
+                    after_header = false;
+                    return format!("-H{}", self.argument(line, false, true));
+                }
                 // A name before `=` has neither a space nor the start of an address or a header line in it.
-                let pair = arg.split_once('=').filter(|(n, _)| !n.contains([' ', ':', '/']));
+                let pair = arg.split_once('=').filter(|(n, _)| !pending && !n.contains([' ', ':', '/']));
                 if let Some((name, value)) = pair {
                     after_flag = false;
                     after_header = false;
@@ -379,19 +388,27 @@ mod tests {
             "--url=redis://only-token-secret@cache.example",
             "D:\\data",
             "npm:package",
+            "--api-key",
+            "cGFkZGVkLWtleQ==",
+            "-H",
+            "header-without-a-colon",
+            "-HAuthorization: Bearer attached-secret",
         ]
         .map(String::from)
         .to_vec();
         let rec = McpServerRecord { id: "a".into(), command: "npx".into(), args: args.clone(), ..Default::default() };
         let stored = protect(rec, None, || Ok(key)).unwrap();
         let text = serde_json::to_string(&stored).unwrap();
-        for secret in ["abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret"] {
+        for secret in [
+            "abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret",
+            "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret",
+        ] {
             assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
         }
         assert_eq!(stored.args[1], args[1]);
         assert!(stored.args[3].starts_with("Authorization: {{secret:"));
         assert!(stored.args[6].starts_with("postgres://app:{{secret:") && stored.args[6].ends_with("@db.example:5432/main"));
-        assert_eq!(&stored.args[8..], &args[8..]);
+        assert_eq!(&stored.args[8..11], &args[8..11]);
         assert_eq!(reveal(&stored, Some(key)).unwrap().args, args);
 
         // The stored form sent back with a changed flag order still stands for the same values.

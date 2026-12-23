@@ -1002,11 +1002,16 @@ mod disk_tests {
     #[test]
     fn a_private_folder_stays_usable_by_its_owner() {
         let folder = std::env::temp_dir().join(format!("vetro-private-{}", uuid::Uuid::new_v4()));
-        super::make_private(&folder);
+        assert!(super::make_private(&folder, true));
+        // Doing it again on a folder that is there already succeeds.
+        assert!(super::make_private(&folder, true));
         let inside = folder.join("blobs");
         std::fs::create_dir(&inside).unwrap();
         std::fs::write(inside.join("file"), b"model").unwrap();
         assert_eq!(std::fs::read(inside.join("file")).unwrap(), b"model");
+        assert!(!super::make_private(&inside.join("file"), true));
+        let tag = super::folder_tag(&folder).unwrap();
+        assert_eq!(super::folder_tag(&folder), Some(tag));
         #[cfg(windows)]
         {
             let listing = std::process::Command::new("icacls").arg(&folder).output().unwrap();
@@ -1039,31 +1044,64 @@ fn download_dirs(paths: &crate::config::HostPaths, chosen: &str) -> (std::path::
     if disk_of(&paths.data_dir, all.iter().map(|d| &d.0)) == Some(mount) {
         return usual;
     }
-    let root = mount.join("VetroMind");
-    make_private(&root);
+    let Some(tag) = folder_tag(&paths.data_dir) else { return usual };
+    let root = mount.join(format!("VetroMind-{tag}"));
+    if !make_private(&root, keeps_permissions(mount)) {
+        tracing::warn!("{} cannot be closed to other users: downloading to the data folder", root.display());
+        return usual;
+    }
     (root.join("staging"), root.join("blobs").join("sha256"))
 }
 
-/// Creates a folder for this user alone, as the data folder is: at the root of a disk anyone on the PC may write.
-/// A folder that is already there is left as it is.
-fn make_private(folder: &std::path::Path) {
-    if folder.exists() || std::fs::create_dir_all(folder).is_err() {
-        return;
+/// Ends the name of the folders made on other disks. Nobody else can guess it, so no one can have made such a folder
+/// before us. Kept in the data folder.
+fn folder_tag(data_dir: &std::path::Path) -> Option<String> {
+    let file = data_dir.join("disk_folder");
+    if let Ok(text) = std::fs::read_to_string(&file) {
+        let tag = text.trim();
+        if tag.len() == 8 && tag.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Some(tag.to_string());
+        }
+    }
+    let tag = uuid::Uuid::new_v4().simple().to_string()[..8].to_string();
+    std::fs::write(&file, &tag).ok()?;
+    Some(tag)
+}
+
+/// Whether the disk's file system has owners and permissions; the FAT family has none.
+fn keeps_permissions(mount: &std::path::Path) -> bool {
+    let disks = sysinfo::Disks::new_with_refreshed_list();
+    disks.list().iter().filter(|d| d.mount_point() == mount).all(|d| {
+        let name = d.file_system().to_string_lossy().to_ascii_lowercase();
+        !matches!(name.as_str(), "fat" | "fat32" | "exfat" | "vfat" | "msdos")
+    })
+}
+
+/// Makes `folder` a real folder that only this user, SYSTEM and Administrators can write to, and says whether it
+/// managed to: at the root of a disk anyone on the PC may write. On a disk without permissions there is none to set.
+fn make_private(folder: &std::path::Path, permissions: bool) -> bool {
+    // A link in place of the folder would send the files elsewhere.
+    if folder.symlink_metadata().is_ok_and(|m| !m.is_dir()) || std::fs::create_dir_all(folder).is_err() {
+        return false;
+    }
+    if !permissions {
+        return true;
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
+        std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700)).is_ok()
     }
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         // Owner rights, SYSTEM and Administrators, in place of everything inherited from the disk.
-        let _ = std::process::Command::new("icacls")
+        std::process::Command::new("icacls")
             .arg(folder)
             .args(["/inheritance:r", "/grant:r", "*S-1-3-4:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"])
             .creation_flags(0x0800_0000)
-            .output();
+            .output()
+            .is_ok_and(|done| done.status.success())
     }
 }
 
