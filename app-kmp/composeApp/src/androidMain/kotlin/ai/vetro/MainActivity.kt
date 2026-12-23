@@ -28,7 +28,6 @@ class MainActivity : ComponentActivity() {
         AndroidPlatformHolder.appContext = WeakReference(applicationContext)
         AndroidPlatformHolder.currentActivity = WeakReference(this)
         receiveRunAlert(intent)
-        CrashReport.install(this)
         val report = CrashReport.pending(this)
         if (report != null) CrashReport.show(this, report, ::showApp) else showApp()
     }

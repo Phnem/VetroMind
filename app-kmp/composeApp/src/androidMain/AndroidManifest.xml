@@ -12,6 +12,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <application
+        android:name="ai.vetro.VetroApplication"
         android:allowBackup="false"
         android:label="Vetro Mind"
         android:icon="@mipmap/ic_launcher"

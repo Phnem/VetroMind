@@ -3,6 +3,7 @@ package ai.vetro
 import ai.vetro.trust.SecretSanitizer
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.Application
 import android.app.ApplicationExitInfo
 import android.content.ClipData
 import android.content.ClipDescription
@@ -19,12 +20,23 @@ import android.widget.ScrollView
 import android.widget.TextView
 import java.io.File
 
+/** Watches from the start of the process, so that a fall in a service or a job is kept too. */
+class VetroApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CrashReport.install(this)
+    }
+}
+
 /**
  * Keeps what brought the app down, so that the next start can show it instead of failing again in silence.
  * The screen is made of plain views: whatever broke may be the interface toolkit itself.
  */
 internal object CrashReport {
     private const val LIMIT = 16_000
+    private const val EXCERPT = "JSON input:"
+    private val FRAME = Regex("""\s+(at [\w.$<>\-]+\([^()]*\)|\.\.\. \d+ more)""")
+    private val HEADER = Regex("""\s*(Caused by|Suppressed): .*""")
 
     private class Recorder(val context: Context, val next: Thread.UncaughtExceptionHandler?) : Thread.UncaughtExceptionHandler {
         override fun uncaughtException(thread: Thread, error: Throwable) {
@@ -45,7 +57,7 @@ internal object CrashReport {
         val trace = runCatching { file(context).takeIf { it.isFile }?.readText() }.getOrNull()
         runCatching { file(context).delete() }
         val native = runCatching { nativeExit(context) }.getOrNull()
-        val body = clean(trace ?: native ?: return null)
+        val body = trace?.let(::clean) ?: native ?: return null
         val version = runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull()
         return "Vetro Mind $version · ${Build.MANUFACTURER} ${Build.MODEL} · Android ${Build.VERSION.RELEASE}\n\n$body"
     }
@@ -75,7 +87,7 @@ internal object CrashReport {
         val thread = root.nested(16).firstOrNull { it.number(1) == root.number(6) }?.nested(2)?.firstOrNull()
         return buildString {
             appendLine("${signal.text(2)} ${signal.text(4)}")
-            if (root.text(14).isNotEmpty()) appendLine("Abort: ${root.text(14)}")
+            if (root.text(14).isNotEmpty()) appendLine("Abort: ${clean(root.text(14))}")
             for (frame in thread?.nested(4).orEmpty()) {
                 appendLine("  at ${frame.text(6).substringAfterLast('/')} ${frame.text(4)}+${frame.number(5)}")
             }
@@ -120,10 +132,32 @@ internal object CrashReport {
     private fun List<Field>.number(id: Int) = firstOrNull { it.id == id }?.value ?: 0L
     private fun List<Field>.nested(id: Int) = filter { it.id == id }.mapNotNull { it.bytes?.let(::fields) }
 
-    /** Stack frames name code only. Any other line may quote what the app was handling. */
-    private fun clean(report: String): String = report.lines().joinToString("\n") { line ->
-        if (line.trimStart().startsWith("at ")) line
-        else SecretSanitizer.redact(line.substringBefore("JSON input:")).first.value
+    /**
+     * Frames name code only. Everything else may quote what the app was handling: it is redacted block by block, so
+     * that a secret spread over lines is seen whole, and the excerpt a parse error carries is left out to the end.
+     */
+    private fun clean(text: String): String {
+        val out = StringBuilder()
+        val message = StringBuilder()
+        var excerpt = false
+        fun flush() {
+            if (message.isNotEmpty()) out.appendLine(SecretSanitizer.redact(message.toString().trimEnd()).first.value)
+            message.clear()
+        }
+        for (line in text.lineSequence()) {
+            if (FRAME.matches(line)) {
+                excerpt = false
+                flush()
+                out.appendLine(line)
+                continue
+            }
+            if (HEADER.matches(line)) excerpt = false
+            if (excerpt) continue
+            message.appendLine(line.substringBefore(EXCERPT))
+            excerpt = EXCERPT in line
+        }
+        flush()
+        return out.toString().trimEnd()
     }
 
     fun show(activity: Activity, report: String, resume: () -> Unit) {
