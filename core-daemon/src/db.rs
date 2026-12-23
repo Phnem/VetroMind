@@ -483,6 +483,10 @@ impl Database {
         crate::rag::init_rag_schema(&conn)?;
         crate::mcp::init_mcp_schema(&conn)?;
         crate::mcp::freefall::seed(&conn)?;
+        // The key of an external agent: only its hash is kept here, the key itself is in the OS vault.
+        conn.execute_batch("CREATE TABLE IF NOT EXISTS agent_api_key (
+            slot INTEGER PRIMARY KEY CHECK(slot=1), digest TEXT NOT NULL,
+            network INTEGER NOT NULL DEFAULT 0, issued INTEGER NOT NULL)")?;
         conn.execute_batch("CREATE TABLE IF NOT EXISTS local_mcp_key (
             slot INTEGER PRIMARY KEY CHECK(slot=1), digest TEXT NOT NULL, issued INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS local_mcp_settings (

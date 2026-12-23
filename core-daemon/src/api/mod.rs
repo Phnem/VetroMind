@@ -146,6 +146,8 @@ pub async fn sync_lan_listener(state: &Arc<AppState>, enabled: bool) -> Option<S
     }
 }
 
+mod agent_key;
+mod agent_mcp;
 pub(crate) mod local_mcp;
 
 pub fn build_router(state: Arc<AppState>) -> Router {
@@ -289,6 +291,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Live WebSocket stream
         .route("/api/v1/ws", get(ws_handler))
         .merge(local_mcp::routes())
+        .merge(agent_key::routes())
+        .merge(agent_mcp::routes())
         .merge(crate::providers::routes())
         .merge(crate::budgets::routes())
         .merge(crate::timers::routes())
@@ -343,6 +347,9 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
     if !local && (path.starts_with("/mcp") || path.starts_with("/api/v1/local-mcp")) {
         return err_resp(StatusCode::FORBIDDEN, "Локальный MCP доступен только на хосте");
     }
+    if !local && path == "/api/v1/agent-key" {
+        return err_resp(StatusCode::FORBIDDEN, "Ключом агента управляют только на самом хосте");
+    }
     if !local && path.starts_with("/api/v1/mcp/") && req.method() != axum::http::Method::GET {
         return err_resp(StatusCode::FORBIDDEN, "MCP-серверами управляет только хост");
     }
@@ -368,6 +375,18 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
         if !host_ok || req.headers().contains_key(header::ORIGIN) {
             return err_resp(StatusCode::FORBIDDEN, "Запрос из браузера или с чужим адресом отклонён");
         }
+    }
+    // An agent key narrows what its bearer may do wherever the request comes from, this computer included.
+    let agent = req.headers().get(header::AUTHORIZATION).and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer ")).map(str::trim)
+        .filter(|t| t.starts_with(agent_key::PREFIX));
+    if let Some(token) = agent {
+        return match agent_key::admit(&st, token, local, req.method(), &path) {
+            Ok(()) => next.run(req).await,
+            Err((status, why)) => err_resp(status, why),
+        };
+    }
+    if local {
         if !path.starts_with("/mcp") && req.headers().get(header::AUTHORIZATION)
             .and_then(|h| h.to_str().ok()).is_some_and(|v| v.starts_with("Bearer vmcp_")) {
             return err_resp(StatusCode::FORBIDDEN, "Ключ MCP действует только на /mcp");
@@ -469,6 +488,7 @@ const HOST_ONLY_SECRETS: &[&str] = &[
     "cloudflare_oauth_client_id",
     "cloudflare_oauth_refresh",
     "mcp_vault_key",
+    "agent_api_key",
 ];
 
 fn host_only_secret_refusal(key: &str, addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {

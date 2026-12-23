@@ -1379,6 +1379,9 @@ private fun HostSession(
                                             localMcpSection = if (profile.local) {
                                                 { LocalMcpSettings(client, onToast = { statusToast = it }) }
                                             } else null,
+                                            agentSection = {
+                                                ai.vetro.ui.screens.AgentKeySettings(client, profile.local, onToast = { statusToast = it })
+                                            },
                                             trustSection = {
                                                 TrustSettingsSection(
                                                     client = client,

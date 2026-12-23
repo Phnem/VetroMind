@@ -131,7 +131,7 @@ async fn original(State(st): State<Arc<AppState>>, h: HeaderMap, Path(id): Path<
     }
 }
 
-const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
+pub(super) const VERSIONS: [&str; 3] = ["2025-11-25", "2025-06-18", "2025-03-26"];
 fn fail(id: &Value, code: i32, message: &str) -> Response {
     Json(json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})).into_response()
 }

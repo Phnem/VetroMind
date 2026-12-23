@@ -56,6 +56,7 @@ fun SettingsScreen(
     onResetRole: () -> Unit,
     currentChatModel: Pair<String, String>? = null,
     localMcpSection: (@Composable () -> Unit)? = null,
+    agentSection: (@Composable () -> Unit)? = null,
     trustSection: (@Composable () -> Unit)? = null,
     providerSection: (@Composable () -> Unit)? = null,
     modulesSection: (@Composable () -> Unit)? = null,
@@ -88,8 +89,9 @@ fun SettingsScreen(
         if (en) "Connections & QR" else "Подключения и QR",
         if (en) "Modules & voice" else "Модули и голос",
         if (en) "Access keys" else "Ключи доступа",
-        if (en) "About & updates" else "О приложении и обновления")
-    val icons = listOf(MindIcons.Tune, Icons.Outlined.Palette, MindIcons.System, MindIcons.Scan, MindIcons.Spark, Icons.Outlined.Key, MindIcons.Info)
+        if (en) "About & updates" else "О приложении и обновления",
+        if (en) "Agents & API key" else "Агенты и ключ API")
+    val icons = listOf(MindIcons.Tune, Icons.Outlined.Palette, MindIcons.System, MindIcons.Scan, MindIcons.Spark, Icons.Outlined.Key, MindIcons.Info, Icons.Outlined.SmartToy)
     // The subpage that is open, or was: it has to stay drawn while it slides away.
     var sub by remember { mutableStateOf(group.takeIf { it != 0 } ?: 1) }
     if (group != 0) sub = group
@@ -110,7 +112,7 @@ fun SettingsScreen(
             if (index == 0) {
                 listOf(
                     (if (en) "General" else "Основные") to listOf(1, 2, 3),
-                    (if (en) "Integrations" else "Интеграции") to listOfNotNull(4.takeIf { modulesSection != null }, 5),
+                    (if (en) "Integrations" else "Интеграции") to listOfNotNull(4.takeIf { modulesSection != null }, 5, 7.takeIf { agentSection != null }),
                     "Vetro Mind" to listOf(6)
                 ).forEach { (heading, pages) ->
                     item {
@@ -422,6 +424,7 @@ fun SettingsScreen(
             // Cloudflare relay (own account): media fallback when the phone is off the home network
             if (index == 5 && providerSection != null) item { providerSection() }
             if (index == 5 && localMcpSection != null) item { localMcpSection() }
+            if (index == 7 && agentSection != null) item { agentSection() }
             if (index == 5 && onOpenCloudflare != null) item {
                 VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {

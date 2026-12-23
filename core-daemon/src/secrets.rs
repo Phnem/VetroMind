@@ -25,6 +25,7 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "relay_e2e_key",
     "trust_host_x25519",
     "mcp_vault_key",
+    "agent_api_key",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

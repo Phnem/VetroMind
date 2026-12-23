@@ -106,6 +106,28 @@ class VetroHostClient(
     suspend fun issueMcpKey(): LocalMcp = client.post(localMcpUrl).checked().body()
     suspend fun revokeMcpKey(): LocalMcp = client.delete(localMcpUrl).checked().body()
 
+    /** The key an external agent drives the harness with. Only the host's own computer is told it. */
+    @Serializable
+    data class AgentKey(
+        val endpoint: String,
+        val enabled: Boolean,
+        val network: Boolean = false,
+        val lan: List<String> = emptyList(),
+        val key: String? = null,
+        val mcp: String = "",
+        val tools: kotlinx.serialization.json.JsonArray = kotlinx.serialization.json.JsonArray(emptyList()),
+    ) {
+        override fun toString() = "AgentKey(enabled=$enabled, network=$network)"
+    }
+    private val agentKeyUrl = "$baseUrl/api/v1/agent-key"
+    suspend fun agentKey(): AgentKey = client.get(agentKeyUrl).checked().body()
+    suspend fun issueAgentKey(): AgentKey = client.post(agentKeyUrl).checked().body()
+    suspend fun reachAgentKey(network: Boolean): AgentKey = client.patch(agentKeyUrl) {
+        contentType(ContentType.Application.Json)
+        setBody(mapOf("network" to network))
+    }.checked().body()
+    suspend fun revokeAgentKey(): AgentKey = client.delete(agentKeyUrl).checked().body()
+
     private val providersUrl = "$baseUrl/api/v1/providers"
 
     suspend fun providers(): List<ApiAccount> = client.get(providersUrl) {

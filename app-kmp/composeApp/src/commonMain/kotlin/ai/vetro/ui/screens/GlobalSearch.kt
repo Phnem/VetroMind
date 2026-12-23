@@ -67,6 +67,7 @@ private val settingsIndex = listOf(
     SettingEntry(4, "MCP-серверы", "MCP servers", "mcp инструменты серверы"),
     SettingEntry(4, "KV-кэш", "KV cache", "кэш снимки контекст kv"),
     SettingEntry(4, "Голос и Whisper", "Voice and Whisper", "микрофон диктовка озвучивание tts whisper piper"),
+    SettingEntry(7, "Ключ API для агента", "API key for an agent", "внешний агент ключ api харнесс harness управление claude codex интеграции agent"),
     SettingEntry(5, "Токен Hugging Face", "Hugging Face token", "ключ токен hf huggingface"),
     SettingEntry(5, "Ключ Vast.ai", "Vast.ai key", "ключ api vast облако gpu"),
     SettingEntry(5, "Ключ Runpod", "Runpod key", "ключ api runpod облако gpu"),
