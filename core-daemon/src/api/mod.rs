@@ -880,8 +880,12 @@ pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::
     let probe = || { let path = path.clone(); tokio::task::spawn_blocking(move || probe_hardware(&path)) };
     let unmeasured = |_| (StatusCode::SERVICE_UNAVAILABLE, "Не удалось измерить свободную память".to_string());
     let mut hw = probe().await.map_err(unmeasured)?;
-    let polystrata = match st.db.model_engine(id) {
-        Ok(Some((engine, config))) if engine == crate::backends::polystrata::ID => Some(PathBuf::from(config)),
+    use crate::backends::{magnitude, polystrata, Chosen};
+    let chosen = match st.db.model_engine(id) {
+        Ok(Some((engine, config))) if engine == polystrata::ID => Some(Chosen::PolyStrata(PathBuf::from(config))),
+        Ok(Some((engine, _))) if engine == magnitude::ID => {
+            Some(Chosen::Magnitude(settings.manual_context_length.unwrap_or(magnitude::CONTEXT).max(4096)))
+        }
         _ => None,
     };
     // Switching models: one that only sits in memory must not push the new one onto the processor.
@@ -890,7 +894,7 @@ pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::
             let (_, a) = assess(&model, hw, &settings);
             (a.recommended_gpu_layers, a.recommended_context, a.moe_expert_offload)
         };
-        if polystrata.is_some() || plan(&hw) != plan(&hw.without_models()) {
+        if chosen.is_some() || plan(&hw) != plan(&hw.without_models()) {
             let gone = st.backends.unload_others(id).await;
             if !gone.is_empty() {
                 for model_id in gone {
@@ -907,12 +911,12 @@ pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::
         .configure(settings.do_not_disturb, hw.memory_pressure());
     *st.hardware.write().unwrap() = hw.clone();
     let (_, advice) = assess(&model, &hw, &settings);
-    if let (Some(config), Some(context)) = (&polystrata, settings.manual_context_length) {
+    if let (Some(Chosen::PolyStrata(config)), Some(context)) = (&chosen, settings.manual_context_length) {
         if let Err(e) = crate::backends::polystrata::set_context(config, context.max(4096)) {
             tracing::warn!("PolyStrata context was not changed: {e:#}");
         }
     }
-    if model.format == "gguf" && polystrata.is_none() {
+    if model.format == "gguf" && chosen.is_none() {
         if advice.recommended_gpu_layers == 0 && !advice.moe_expert_offload
             && advice.total_required_mb > advice.available_ram_budget_mb
         {
@@ -931,7 +935,7 @@ pub(crate) async fn launch_model(st: &Arc<AppState>, id: &str) -> Result<crate::
     }
 
     let server = st.backends.pick_server(&settings.engine_variant, nvidia_driver(&hw).as_deref()).map(|(path, _)| path);
-    match st.backends.start_model(&model, &advice, server, &companions_of(st, &model), polystrata).await {
+    match st.backends.start_model(&model, &advice, server, &companions_of(st, &model), chosen).await {
         Ok(running) => {
             let _ = st.events_tx.send(HostEvent::ModelStateChanged {
                 model_id: id.to_string(),
@@ -2971,12 +2975,18 @@ async fn model_engine(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
     if crate::backends::polystrata::Home::new(st.backends.engines_dir()).present() {
         installed.push(crate::backends::polystrata::ID.to_string());
     }
+    if crate::backends::magnitude::Home::new(st.backends.engines_dir()).present() {
+        installed.push(crate::backends::magnitude::ID.to_string());
+    }
     let machine = crate::engines::Machine::from_hardware(&hw);
     let rec = crate::engines::recommend(&catalog, &profile, &machine, &installed);
     let settings = st.db.load_settings().unwrap_or_default();
     let (options, active, decision_needed) = engine_options(&st, &hw, &settings, &model, &rec);
-    let context_for = |poly: bool, llama: u32| if poly { settings.manual_context_length.unwrap_or(crate::backends::polystrata::CONTEXT) } else { llama };
+    let context_for = |own: bool, llama: u32| if own { settings.manual_context_length.unwrap_or(crate::backends::polystrata::CONTEXT) } else { llama };
     let poly = active.as_deref() == Some(crate::backends::polystrata::ID);
+    let magnitude = active.as_deref() == Some(crate::backends::magnitude::ID);
+    // These two split a model between the card and RAM themselves.
+    let own = poly || magnitude;
     let (_, advice) = assess(&model, &hw, &settings);
     let sidecars = {
         let mut found = crate::launch::find_sidecars(std::path::Path::new(&model.local_path));
@@ -2984,8 +2994,9 @@ async fn model_engine(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
         found
     };
     // What will really be used: PolyStrata takes the MTP drafter only, llama.cpp one drafter at a time, MTP first.
-    let mut companions: std::collections::BTreeSet<&str> = sidecars.iter().map(|s| s.kind.as_str()).filter(|kind| !poly || *kind == "mtp").collect();
-    if !poly && crate::gguf::read_traits(std::path::Path::new(&model.local_path)).and_then(|t| t.nextn_layers).is_some_and(|n| n > 0) {
+    let mut companions: std::collections::BTreeSet<&str> = sidecars.iter().map(|s| s.kind.as_str())
+        .filter(|kind| (!poly || *kind == "mtp") && (!magnitude || *kind == "mmproj")).collect();
+    if !own &&crate::gguf::read_traits(std::path::Path::new(&model.local_path)).and_then(|t| t.nextn_layers).is_some_and(|n| n > 0) {
         companions.insert("mtp");
     }
     if companions.contains("mtp") {
@@ -2997,11 +3008,11 @@ async fn model_engine(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
         "active": active,
         "decision_needed": decision_needed,
         "setup": {
-            "context": context_for(poly, advice.recommended_context),
-            "gpu_layers": if poly { -1 } else { advice.recommended_gpu_layers },
+            "context": context_for(own, advice.recommended_context),
+            "gpu_layers": if own { -1 } else { advice.recommended_gpu_layers },
             "experts_in_ram": poly || advice.moe_expert_offload,
             "companions": companions,
-            "expected_tps": if poly { serde_json::Value::Null } else { serde_json::json!(advice.estimated_tps_range) },
+            "expected_tps": if own {serde_json::Value::Null } else { serde_json::json!(advice.estimated_tps_range) },
             "auto_compact": settings.auto_compact_enabled,
         },
         "model": model.display_name,
@@ -3018,12 +3029,24 @@ async fn model_engine(State(st): State<Arc<AppState>>, Path(id): Path<String>) -
 fn engine_options(
     st: &AppState, hw: &HardwareSnapshot, settings: &AppSettings, model: &ModelRecord, rec: &crate::engines::Recommendation,
 ) -> (Vec<serde_json::Value>, Option<String>, bool) {
-    use crate::backends::{install::{download_size, installed, Variant}, polystrata};
+    use crate::backends::{install::{download_size, installed, Variant}, magnitude, polystrata};
     let driver = nvidia_driver(hw);
     let chosen = st.db.model_engine(&model.id).ok().flatten().map(|(engine, _)| engine);
     let llama = st.backends.pick_server(&settings.engine_variant, driver.as_deref()).map(|(_, v)| v.to_string());
-    let active = if chosen.as_deref() == Some(polystrata::ID) { chosen.clone() } else { llama.clone() };
+    let active = if chosen.as_deref().is_some_and(|c| c == polystrata::ID || c == magnitude::ID) { chosen.clone() } else { llama.clone() };
     let mut options = Vec::new();
+    // Offered only where the catalog ranks it, which is where no other specialised engine takes the family.
+    let gap = model.format == "gguf"
+        && magnitude::supported(driver.as_deref())
+        && rec.ranked.iter().any(|c| c.id == magnitude::ID && c.installable);
+    let gap_best = gap && rec.best_installable.as_deref() == Some(magnitude::ID);
+    if gap {
+        options.push(serde_json::json!({
+            "id": magnitude::ID, "title": "Magnitude", "recommended": gap_best,
+            "reason": "Других специальных движков для этой архитектуры нет. Magnitude держит лишнюю часть модели в оперативной памяти; первый запуск около пяти минут замеряет компьютер.",
+            "installed": magnitude::Home::new(st.backends.engines_dir()).present(), "size_bytes": magnitude::DOWNLOAD_BYTES,
+        }));
+    }
     let poly = model.format == "gguf"
         && polystrata::supported(driver.as_deref())
         && rec.ranked.iter().any(|c| c.id == polystrata::ID && c.installable);
@@ -3040,20 +3063,20 @@ fn engine_options(
     let cuda = Variant::cuda_for(driver.as_deref());
     if let Some(variant) = cuda {
         options.push(serde_json::json!({
-            "id": "cuda", "title": "llama.cpp для NVIDIA (CUDA)", "recommended": !poly_best,
+            "id": "cuda", "title": "llama.cpp для NVIDIA (CUDA)", "recommended": !poly_best && !gap_best,
             "reason": "Своя сборка под вашу видеокарту: быстрее читает запрос и отвечает, чем универсальная.",
             "installed": installed(st.backends.engines_dir(), variant).is_some(), "size_bytes": download_size(variant),
         }));
     }
     let standard = st.backends.pick_server("standard", None).is_some();
     options.push(serde_json::json!({
-        "id": "standard", "title": "Стандартный llama.cpp (Vulkan)", "recommended": cuda.is_none() && !poly_best,
+        "id": "standard", "title": "Стандартный llama.cpp (Vulkan)", "recommended": cuda.is_none() && !poly_best && !gap_best,
         "reason": "Работает на любой видеокарте и на процессоре, занимает мало места.",
         "installed": standard, "size_bytes": if standard { None } else { Some(38_000_000u64) },
     }));
     let cuda_ready = cuda.is_some_and(|v| installed(st.backends.engines_dir(), v).is_some());
     let undecided = chosen.is_none()
-        && (poly_best || settings.engine_variant == "auto" && (cuda.is_some() && !cuda_ready || llama.is_none()));
+        && (poly_best || gap_best || settings.engine_variant == "auto"&& (cuda.is_some() && !cuda_ready || llama.is_none()));
     (options, active, undecided)
 }
 
@@ -3071,7 +3094,7 @@ struct InstallEngineBody {
 
 /// Remembers the user's choice and downloads the build if it is missing. Progress: GET on the same path.
 async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<InstallEngineBody>) -> Response {
-    use crate::backends::{install::{download_size, ensure_installed, installed, Variant}, polystrata};
+    use crate::backends::{install::{download_size, ensure_installed, installed, Variant}, magnitude, polystrata};
     let hw = st.hardware.read().unwrap().clone();
     let driver = nvidia_driver(&hw);
     let model = match body.model_id.as_deref().map(|id| st.db.get_model(id)) {
@@ -3080,7 +3103,13 @@ async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<Instal
         None => None,
     };
     let poly = body.variant == polystrata::ID;
+    let gap = body.variant == magnitude::ID;
     let variant = match body.variant.as_str() {
+        magnitude::ID if model.is_none() => return err_resp(StatusCode::BAD_REQUEST, "Укажите модель для Magnitude"),
+        magnitude::ID if !magnitude::supported(driver.as_deref()) => {
+            return err_resp(StatusCode::BAD_REQUEST, "Magnitude нужна видеокарта NVIDIA и драйвер 580 или новее");
+        }
+        magnitude::ID => Variant::Gpu,
         polystrata::ID if model.is_none() => return err_resp(StatusCode::BAD_REQUEST, "Укажите модель для PolyStrata"),
         polystrata::ID if !polystrata::supported(driver.as_deref()) => {
             return err_resp(StatusCode::BAD_REQUEST, "PolyStrata нужна видеокарта NVIDIA и драйвер 580 или новее");
@@ -3093,11 +3122,19 @@ async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<Instal
         "standard" => Variant::Gpu,
         _ => return err_resp(StatusCode::BAD_REQUEST, "Неизвестный движок"),
     };
-    let ready = !poly && (installed(st.backends.engines_dir(), variant).is_some()
-        || body.variant == "standard" && st.backends.pick_server("standard", None).is_some());
+    let ready = if gap {
+        magnitude::Home::new(st.backends.engines_dir()).present()
+    } else {
+        !poly && (installed(st.backends.engines_dir(), variant).is_some()
+            || body.variant == "standard" && st.backends.pick_server("standard", None).is_some())
+    };
     let choose = |st: &AppState, value: &str, model_id: Option<&str>| -> anyhow::Result<()> {
         if let Some(id) = model_id {
             st.db.set_model_engine(id, value, "")?;
+        }
+        // Magnitude belongs to its models only; it says nothing about which llama.cpp the others use.
+        if value == magnitude::ID {
+            return Ok(());
         }
         let mut settings = st.db.load_settings().unwrap_or_default();
         settings.engine_variant = value.to_string();
@@ -3117,6 +3154,7 @@ async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<Instal
             total_bytes: match () {
                 _ if ready || poly && !first => 0,
                 _ if poly => polystrata::DOWNLOAD_BYTES,
+                _ if gap => magnitude::DOWNLOAD_BYTES,
                 _ => download_size(variant).unwrap_or(38_000_000),
             },
             ..Default::default()
@@ -3148,6 +3186,13 @@ async fn install_engine(State(st): State<Arc<AppState>>, Json(body): Json<Instal
                         }
                     }).await.and_then(|config| st.db.set_model_engine(&model.id, polystrata::ID, &config.to_string_lossy()))
                 }
+                _ if gap => magnitude::install(&st.http, &root, move |p| {
+                    let mut now = live.engine_install.lock().unwrap();
+                    match p {
+                        polystrata::Progress::Stage(s) => now.stage = s,
+                        polystrata::Progress::Bytes(n) => now.done_bytes += n,
+                    }
+                }).await.and_then(|_| choose(&st, &body.variant, body.model_id.as_deref())),
                 _ => ensure_installed(&st.http, &root, variant, move |n| live.engine_install.lock().unwrap().done_bytes += n).await
                     .and_then(|_| choose(&st, &body.variant, body.model_id.as_deref())),
             };

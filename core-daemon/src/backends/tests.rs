@@ -29,6 +29,7 @@ async fn stream_holds_model_until_cancelled_then_pipeline_runs() {
         manager.active.lock().await.insert(
             "m".into(),
             ActiveProcess {
+                magnitude: None,
                 remote: None,
                 info: RunningModelInfo {
                     model_id: "m".into(),

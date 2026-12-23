@@ -67,6 +67,12 @@ pub struct Engine {
     /// Empty: any family. Otherwise only these.
     #[serde(default)]
     pub families: Vec<String>,
+    /// Empty: any architecture. Otherwise only these, for an engine that does not take whole families.
+    #[serde(default)]
+    pub architectures: Vec<String>,
+    /// Offered only for families that no other engine lists: it fills the gaps and competes with none of them.
+    #[serde(default)]
+    pub fills_gaps: bool,
     #[serde(default)]
     pub quant_deny: Vec<String>,
     /// Runs only weights converted for it, not an arbitrary file of the same format.
@@ -473,6 +479,11 @@ fn blocker(e: &Engine, ctx: &Ctx) -> Option<String> {
             None => return Some("семейство модели не определено, а движок работает только с перечисленными".into()),
         }
     }
+    if !e.architectures.is_empty()
+        && !p.architecture.as_deref().is_some_and(|a| e.architectures.iter().any(|x| norm(x) == norm(a)))
+    {
+        return Some("не поддерживает эту архитектуру".into());
+    }
     if !m.cloud {
         if e.role == "cloud" || e.role == "browser" {
             return Some("для арендованных GPU / браузера, не для этого ПК".into());
@@ -524,7 +535,12 @@ pub fn recommend(catalog: &Catalog, profile: &ModelProfile, machine: &Machine, i
             moe,
             fit: if on_server { "fits" } else { fit },
         };
-        if let Some(reason) = blocker(e, &judged) {
+        let taken = e.fills_gaps.then(|| {
+            let family = family.id.as_ref()?;
+            let other = catalog.engines.iter().find(|o| !o.fills_gaps && o.families.contains(family))?;
+            Some(format!("это семейство берёт {}", other.name))
+        }).flatten();
+        if let Some(reason) = taken.or_else(|| blocker(e, &judged)) {
             rejected.push(Rejected { id: e.id.clone(), reason });
             continue;
         }
@@ -568,7 +584,8 @@ pub fn recommend(catalog: &Catalog, profile: &ModelProfile, machine: &Machine, i
                     && !on_server
                     && machine.os == "windows"
                     && machine.nvidia_driver().is_some_and(|d| d >= 580)
-                    && family.id.as_ref().is_some_and(|f| e.managed_families.contains(f)),
+                    // A gap filler has already passed by its architecture list.
+                    && (e.fills_gaps || family.id.as_ref().is_some_and(|f| e.managed_families.contains(f))),
             url: e.url.clone(),
             license: e.license.clone(),
             reasons,
@@ -811,6 +828,28 @@ mod tests {
         // The same architecture field is written by the larger Flash model.
         let big = rec(&llm("Qwen3.8-Flash-Next-IQ2_XS.gguf", Some("qwen4exp"), "IQ2_XS", 70), &pc("windows", vec![gpu("nvidia", "RTX 4070", 12288, "621.47")], 64));
         assert_eq!(big.family.id.as_deref(), Some("qwen-next"));
+    }
+
+    #[test]
+    fn magnitude_only_fills_the_gaps() {
+        let small = pc("windows", vec![gpu("nvidia", "RTX 3060 Ti", 8192, "621.47")], 32);
+        // Dense Qwen 3.5: no specialised engine lists its family.
+        let mut dense = llm("Qwen3.5-27B-Q4_K_M.gguf", Some("qwen35"), "Q4_K_M", 16);
+        dense.is_moe = Some(false);
+        let r = rec(&dense, &small);
+        assert!(r.ranked.iter().any(|c| c.id == "magnitude" && c.installable), "{:?}", r.rejected);
+        assert_eq!(r.best_installable.as_deref(), Some("llama.cpp"), "{:?}", r.ranked);
+        // An architecture nobody else knows, too large for the card.
+        let r = rec(&llm("Nemotron-3-Nano-30B-Q4_K_M.gguf", Some("nemotron_h_moe"), "Q4_K_M", 18), &small);
+        assert_eq!(r.best_installable.as_deref(), Some("magnitude"), "{:?}", r.ranked);
+        // A family with its own engine keeps it, and an architecture Magnitude does not run stays without it.
+        for (file, arch) in [
+            ("Qwen3.6-35B-A3B.gguf", "qwen35moe"), ("Qwen4-35B-A3B.gguf", "qwen4exp"), ("gemma-4-31B.gguf", "gemma4"),
+            ("LFM2-24B.gguf", "lfm2moe"), ("Llama-4-Scout.gguf", "llama4"), ("Qwen3-30B-A3B.gguf", "qwen3moe"),
+        ] {
+            let r = rec(&llm(file, Some(arch), "Q4_K_M", 20), &small);
+            assert!(r.ranked.iter().all(|c| c.id != "magnitude"), "{file}: {:?}", r.ranked);
+        }
     }
 
     #[test]

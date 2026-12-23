@@ -2,6 +2,7 @@ pub mod install;
 pub mod diffusion;
 pub mod llamacpp;
 pub mod localai;
+pub mod magnitude;
 pub(crate) mod guard;
 pub mod polystrata;
 #[cfg(test)]
@@ -70,7 +71,17 @@ pub struct ChatCompletionRequest {
     pub chat_id: Option<String>,
 }
 
+/// The engine chosen for one model in place of llama.cpp.
+pub enum Chosen {
+    /// With its prepared run configuration.
+    PolyStrata(PathBuf),
+    /// With the context to load the model with.
+    Magnitude(u32),
+}
+
 struct ActiveProcess {
+    /// The name Magnitude gave the model: requests must use it.
+    magnitude: Option<String>,
     remote: Option<(Client, i64)>,
     info: RunningModelInfo,
     child: Option<Child>,
@@ -153,7 +164,7 @@ impl BackendManager {
         advice: &HardwareAdvice,
         server: Option<PathBuf>,
         companions: &[crate::launch::Sidecar],
-        polystrata: Option<PathBuf>,
+        chosen: Option<Chosen>,
     ) -> Result<RunningModelInfo> {
         if !model.verified {
             bail!("Запрещён запуск непроверенной или неполной модели (док. 04, раздел 1).");
@@ -169,13 +180,13 @@ impl BackendManager {
             assigned
         };
 
-        let engine = if polystrata.is_some() {
-            polystrata::ID
-        } else if model.format == "gguf" || advice.recommended_engine == "llama_cpp" {
-            "llama_cpp"
-        } else {
-            "localai"
+        let engine = match chosen {
+            Some(Chosen::PolyStrata(_)) => polystrata::ID,
+            Some(Chosen::Magnitude(_)) => magnitude::ID,
+            None if model.format == "gguf" || advice.recommended_engine == "llama_cpp" => "llama_cpp",
+            None => "localai",
         };
+        let mut served = None;
 
         // Requests the server decodes at once and the context of each; the scheduler admits as many.
         let mut slots = (1u32, advice.recommended_context);
@@ -267,8 +278,24 @@ impl BackendManager {
                     }
                 }
             }
+            magnitude::ID => {
+                let context = match chosen { Some(Chosen::Magnitude(context)) => context, _ => magnitude::CONTEXT };
+                slots = (1, context);
+                let folder = magnitude::model_folder(&self.engines, model)?;
+                let log = self.engines.with_file_name("logs").join("magnitude.log");
+                let mut child = magnitude::spawn_server(&self.engines, &folder, &log)?;
+                guard::tie(&child);
+                match magnitude::load(&self.client, &self.engines, &mut child, &folder, model.size_bytes as u64, context).await {
+                    Ok(name) => served = Some(name),
+                    Err(e) => {
+                        end(&mut child).await;
+                        bail!("{e} Для этой модели можно выбрать llama.cpp в её карточке.");
+                    }
+                }
+                (Some(child), format!("http://127.0.0.1:{}/inference", magnitude::PORT))
+            }
             polystrata::ID => {
-                let config = polystrata.as_deref().unwrap_or(Path::new(""));
+                let config = match &chosen { Some(Chosen::PolyStrata(config)) => config.as_path(), _ => Path::new("") };
                 let log = self.engines.with_file_name("logs").join(format!("polystrata-{port}.log"));
                 let mut child = polystrata::spawn_server(&self.engines, config, port, &log)?;
                 guard::tie(&child);
@@ -295,9 +322,12 @@ impl BackendManager {
             port,
             endpoint_url,
             status: "ready".to_string(),
-            // PolyStrata splits each layer itself: experts in RAM, the rest on the card.
-            gpu_layers: if polystrata.is_some() { -1 } else { advice.recommended_gpu_layers },
-            context_length: polystrata.as_deref().map_or(slots.1, polystrata::context_of),
+            // PolyStrata and Magnitude split a model between the card and RAM themselves.
+            gpu_layers: if chosen.is_some() { -1 } else { advice.recommended_gpu_layers },
+            context_length: match &chosen {
+                Some(Chosen::PolyStrata(config)) => polystrata::context_of(config),
+                _ => slots.1,
+            },
             started_at_ms: now,
             last_used_ms: now,
         };
@@ -306,6 +336,7 @@ impl BackendManager {
         self.active.lock().await.insert(
             model.id.clone(),
             ActiveProcess {
+                magnitude: served,
                 remote: None,
                 info: info.clone(),
                 last_used: Arc::new(AtomicI64::new(now)),
@@ -337,6 +368,7 @@ impl BackendManager {
         self.active.lock().await.insert(
             id,
             ActiveProcess {
+                magnitude: None,
                 info,
                 child: None,
                 remote: Some((client, s.expires_at_ms)),
@@ -473,7 +505,7 @@ impl BackendManager {
         source: Source,
     ) -> Result<(reqwest::Response, Ticket)> {
         // Register under the same lock used by stop and auto-unload.
-        let (url, client, served_model, mut ticket) = {
+        let (url, client, served_model, magnitude_model, mut ticket) = {
             let map = self.active.lock().await;
             let proc = map
                 .get(model_id)
@@ -493,6 +525,7 @@ impl BackendManager {
                 format!("{}/v1/chat/completions", proc.info.endpoint_url),
                 client,
                 (proc.info.backend == "tpu").then(|| proc.info.model_name.clone()),
+                proc.magnitude.clone(),
                 ticket,
             )
         };
@@ -508,6 +541,9 @@ impl BackendManager {
             }
         }
         crate::media::inline_images(&mut body);
+        if let Some(name) = &magnitude_model {
+            magnitude::adapt(&mut body, name);
+        }
         let request = if let Some(model) = served_model {
             body["model"] = model.into();
             if let Some(fields) = body.as_object_mut() {

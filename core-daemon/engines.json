@@ -79,7 +79,14 @@
       "strengths": ["принимает ваш GGUF как есть и сама берёт MTP-драфтер из той же папки", "60–70 ток/с на Qwen4-35B-A3B с 8 ГБ VRAM и 32 ГБ RAM по замерам авторов", "бюджет RAM для экспертов с откатом на SSD (--ram-experts-mib)", "горячее переключение моделей без рестарта", "14 моделей, MCP-сервер"],
       "caveats": ["проект молодой"] },
 
-    { "id": "avalon", "name": "Avalon", "url": "https://github.com/freriadoc/Avalon", "license": "см. репозиторий",
+    { "id": "magnitude", "name": "Magnitude", "url": "https://github.com/magnitudedev/magnitude", "license": "Apache-2.0",
+      "role": "specialist", "support": "managed", "fills_gaps": true, "tasks": ["text", "vision"], "formats": ["gguf"],
+      "architectures": ["qwen35", "qwen35moe", "qwen4exp", "gemma4", "lfm2", "lfm2moe", "lfm3", "nemotron_h_moe", "muse-glimmer", "inkling2", "inkling2_loop", "deepseek41", "glm5-next", "ergo", "nemochonk", "mistral5"],
+      "os": ["windows"], "gpu_vendors": ["nvidia"], "requires_gpu": true, "min_nvidia_driver": 580, "base_score": 28,
+      "strengths": ["держит лишнюю часть модели в оперативной памяти", "сам замеряет компьютер и подбирает размещение"],
+      "caveats": ["проект молодой", "первый запуск около пяти минут замеряет компьютер", "ответ не длиннее 8192 токенов"] },
+
+    { "id": "avalon", "name": "Avalon","url": "https://github.com/freriadoc/Avalon", "license": "см. репозиторий",
       "role": "specialist", "support": "external", "tasks": ["text"], "formats": ["gguf"],
       "os": ["windows", "linux"], "gpu_vendors": ["nvidia", "amd"], "base_score": 28,
       "families": ["qwen-next", "qwen4-moe"],
@@ -282,13 +289,13 @@
   ],
 
   "rules": [
-    { "id": "moe-spills-specialist", "engines": ["strata", "polystrata", "avalon"], "score": 45,
+    { "id": "moe-spills-specialist", "engines": ["strata", "polystrata", "avalon", "magnitude"], "score": 45,
       "when": { "moe": true, "fit": ["spills", "exceeds"], "task": ["text", "vision"] },
       "why": "MoE-модель не помещается в VRAM: эти движки держат эксперты в RAM и на SSD и дают кратный прирост" },
     { "id": "polystrata-own-gguf", "engines": ["polystrata"], "score": 6,
       "when": { "family": ["qwen4-moe", "qwen36-moe"], "os": ["windows", "linux"], "gpu_vendor": ["nvidia"], "format": ["gguf"] },
       "why": "запускает произвольный GGUF этой архитектуры, а не только готовые сборки" },
-    { "id": "moe-fits-general", "engines": ["strata", "polystrata", "avalon"], "score": -20,
+    { "id": "moe-fits-general", "engines": ["strata", "polystrata", "avalon", "magnitude"], "score": -20,
       "when": { "fit": ["fits"] },
       "why": "модель целиком в VRAM: выгода специализированных MoE-движков невелика, llama.cpp надёжнее" },
     { "id": "strata-mac", "engines": ["strata"], "score": -35,

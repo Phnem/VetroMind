@@ -106,12 +106,12 @@ async fn unpack_into(
 
 /// PolyStrata reads the quantisation from the file name and looks for the drafter next to the model, while
 /// downloaded files are stored under their hash. Hard links give it the names it expects without a second copy.
-fn named_view(home: &Home, model: &crate::db::ModelRecord, companions: &[Sidecar]) -> Result<PathBuf> {
+pub(super) fn named_view(links: &Path, model: &crate::db::ModelRecord, companions: &[Sidecar]) -> Result<PathBuf> {
     let path = PathBuf::from(&model.local_path);
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("gguf")) {
         return Ok(path);
     }
-    let folder = home.data.join("links").join(model.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>());
+    let folder = links.join(model.id.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect::<String>());
     std::fs::create_dir_all(&folder)?;
     let name = if model.display_name.to_lowercase().ends_with(".gguf") { model.display_name.clone() } else { format!("{}.gguf", model.display_name) };
     let name = name.rsplit(['/', '\\']).next().unwrap_or(&name).to_string();
@@ -137,7 +137,7 @@ pub async fn prepare(
     let home = Home::new(engines);
     home.fetch(client, &mut progress).await?;
     std::fs::create_dir_all(&home.data)?;
-    let file = named_view(&home, model, companions)?;
+    let file = named_view(&home.data.join("links"), model, companions)?;
     progress(Progress::Stage("Готовлю движок под модель".into()));
     let mut child = home.command("setup.py")
         .arg("--custom-gguf").arg(&file)
