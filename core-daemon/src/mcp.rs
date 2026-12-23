@@ -840,7 +840,15 @@ fn scrub(value: &mut Value, clean: &dyn Fn(&str) -> String) {
     match value {
         Value::String(text) => *text = clean(text),
         Value::Array(items) => items.iter_mut().for_each(|item| scrub(item, clean)),
-        Value::Object(fields) => fields.values_mut().for_each(|field| scrub(field, clean)),
+        Value::Object(fields) => {
+            *fields = std::mem::take(fields)
+                .into_iter()
+                .map(|(name, mut field)| {
+                    scrub(&mut field, clean);
+                    (clean(&name), field)
+                })
+                .collect();
+        }
         _ => {}
     }
 }

@@ -237,7 +237,9 @@ impl Collector {
             let pairs: Vec<String> = query
                 .split('&')
                 .map(|pair| match pair.split_once('=') {
-                    Some((name, value)) => format!("{name}={}", self.part(value, secret_name(name))),
+                    Some((name, value)) => {
+                        format!("{name}={}", self.part(value, secret_name(name) || assigns_secret(value)))
+                    }
                     None => pair.to_string(),
                 })
                 .collect();
@@ -322,15 +324,30 @@ pub fn redact(rec: &McpServerRecord, key: Option<Key>, text: &str) -> String {
     // Also the pieces: a server may repeat the token without `Bearer`, or the password without the rest of its line.
     let mut pieces: Vec<String> = values
         .flat_map(|value| {
-            let inner = value.split([' ', ';', '=', ',', '\n', '\r', '"', '\'']).filter(|p| p.len() >= 8);
-            std::iter::once(value.as_str()).filter(|v| v.len() >= 4).chain(inner)
+            let inner = value.split([' ', ';', '=', ',', '&', '?', '#', '\n', '\r', '"', '\'']).filter(|p| p.len() >= 8);
+            let whole = std::iter::once(value.as_str()).filter(|v| v.len() >= 4);
+            whole.chain(inner).map(str::to_string).chain(credentials(value))
         })
-        // As written, as JSON quotes it, and as an address carries it.
-        .flat_map(|piece| [piece.to_string(), json_escaped(piece), percent_encoded(piece)])
+        // And as JSON quotes it.
+        .flat_map(|piece| [json_escaped(&piece), piece])
         .collect();
     pieces.sort_by_key(|p| std::cmp::Reverse(p.len()));
     pieces.dedup();
-    pieces.iter().fold(text.to_string(), |text, piece| text.replace(piece.as_str(), MASK))
+    pieces.iter().fold(text.to_string(), |text, piece| mask(&text, piece))
+}
+
+/// The password or token inside an address, also decoded: a server may repeat it without the address.
+fn credentials(value: &str) -> Vec<String> {
+    let Some((_, rest)) = value.split_once("://") else { return Vec::new() };
+    let mut parts = rest.split(['/', '?', '#']);
+    let authority = parts.next().unwrap_or_default();
+    let password = authority.rsplit_once('@').map(|(user, _)| user.split_once(':').map_or(user, |(_, p)| p));
+    password
+        .into_iter()
+        .chain(parts.filter(|s| token_segment(s)))
+        .filter(|s| s.len() >= 4)
+        .flat_map(|s| [s.to_string(), percent_decoded(s)])
+        .collect()
 }
 
 fn json_escaped(text: &str) -> String {
@@ -338,14 +355,56 @@ fn json_escaped(text: &str) -> String {
     quoted[1..quoted.len() - 1].to_string()
 }
 
-fn percent_encoded(text: &str) -> String {
-    text.bytes()
-        .map(|b| match b {
-            b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
-            b if b.is_ascii_alphanumeric() => (b as char).to_string(),
-            b => format!("%{b:02X}"),
-        })
-        .collect()
+/// The byte a leading `%XX` stands for.
+fn hex_byte(text: &[u8]) -> Option<u8> {
+    match text {
+        [b'%', high, low, ..] => Some((((*high as char).to_digit(16)? << 4) | (*low as char).to_digit(16)?) as u8),
+        _ => None,
+    }
+}
+
+fn percent_decoded(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let (mut out, mut at) = (Vec::with_capacity(bytes.len()), 0);
+    while at < bytes.len() {
+        let (byte, step) = hex_byte(&bytes[at..]).map_or((bytes[at], 1), |b| (b, 3));
+        out.push(byte);
+        at += step;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Length of `secret` at the start of `text`, however an address encoder wrote it: each byte as is or as `%XX`
+/// in either case, a space also as `+`.
+fn written_at(text: &[u8], secret: &[u8]) -> Option<usize> {
+    secret.iter().try_fold(0, |at, &byte| {
+        let rest = &text[at..];
+        if hex_byte(rest) == Some(byte) {
+            Some(at + 3)
+        } else if rest.first() == Some(&byte) || (byte == b' ' && rest.first() == Some(&b'+')) {
+            Some(at + 1)
+        } else {
+            None
+        }
+    })
+}
+
+fn mask(text: &str, secret: &str) -> String {
+    let (bytes, secret) = (text.as_bytes(), secret.as_bytes());
+    let (mut out, mut done, mut at) = (String::new(), 0, 0);
+    while at < bytes.len() {
+        match written_at(&bytes[at..], secret) {
+            // A match starts with the secret's first byte or `%`, so both ends are character boundaries.
+            Some(length) if length > 0 => {
+                out.push_str(&text[done..at]);
+                out.push_str(MASK);
+                at += length;
+                done = at;
+            }
+            _ => at += 1,
+        }
+    }
+    out + &text[done..]
 }
 
 /// The record as the transport needs it, with every secret in place. Never stored, logged or sent to a client.
@@ -480,6 +539,7 @@ mod tests {
             "Data Source=.;Pwd=sql-secret",
             "--url=Endpoint=sb://ns.example/;SharedAccessKey=azure-secret",
             "sqlserver://h.example;password=mssql-secret",
+            "sqlserver://h.example?database=x;password=query-secret",
         ]
         .map(String::from)
         .to_vec();
@@ -490,7 +550,7 @@ mod tests {
             "abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret",
             "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret", "Dash-Led-Secret",
             "after-a-sealed-flag", "after-a-caps-flag", "joined-env-secret", "conn-secret", "libpq-secret",
-            "secret-in-env-url", "sql-secret", "azure-secret", "mssql-secret",
+            "secret-in-env-url", "sql-secret", "azure-secret", "mssql-secret", "query-secret",
         ] {
             assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
         }
@@ -530,6 +590,15 @@ mod tests {
         let said = r#"{"message":"bad key pa\"ss+w/rd=9"} at ?key=pa%22ss%2Bw%2Frd%3D9"#;
         let clean = redact(&stored, Some(key), said);
         assert!(!clean.contains("ss+w") && !clean.contains("ss%2Bw"), "{clean}");
+        // Lower-case hex, a partly encoded form, and the password of an address on its own, decoded.
+        let address = McpServerRecord {
+            id: "a".into(),
+            env: BTreeMap::from([("DATABASE_URL".into(), "postgres://u:p%40ss w0rd@db.example/x".into())]),
+            ..Default::default()
+        };
+        let stored = protect(address, None, || Ok(key)).unwrap();
+        let clean = redact(&stored, Some(key), "wrong password p@ss w0rd, ?p=p%2540ss+w0rd, p%40ss%20w0rd");
+        assert!(!clean.contains("w0rd"), "{clean}");
     }
 
     fn record_stdio() -> McpServerRecord {
