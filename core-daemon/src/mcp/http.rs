@@ -28,7 +28,7 @@ fn same_origin_client() -> Client {
             attempt.error("сервер перенаправляет на другой адрес")
         }
     });
-    Client::builder().redirect(policy).build().expect("HTTP client")
+    Client::builder().user_agent(crate::updater::SELF_AGENT).redirect(policy).build().expect("HTTP client")
 }
 
 struct Session {

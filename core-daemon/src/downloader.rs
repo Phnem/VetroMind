@@ -213,11 +213,19 @@ struct ProbeResult {
     supports_range: bool,
 }
 
-async fn probe_url(client: &Client, url: &str, bearer: Option<&str>) -> Result<ProbeResult> {
-    let mut req = client.get(url).header("Range", "bytes=0-0");
-    if let Some(tok) = bearer {
-        req = req.bearer_auth(tok);
+/// The Hugging Face token goes to Hugging Face and nowhere else: not to another address a download names,
+/// and not to one Hugging Face redirects to.
+fn authorize(req: reqwest::RequestBuilder, url: &str, bearer: Option<&str>) -> reqwest::RequestBuilder {
+    let trusted = reqwest::Url::parse(url)
+        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some("huggingface.co"));
+    match bearer.filter(|_| trusted) {
+        Some(token) => req.bearer_auth(token),
+        None => req,
     }
+}
+
+async fn probe_url(client: &Client, url: &str, bearer: Option<&str>) -> Result<ProbeResult> {
+    let req = authorize(client.get(url).header("Range", "bytes=0-0"), url, bearer);
     let resp = req.send().await?;
     let status = resp.status();
     if !status.is_success() && status.as_u16() != 206 {
@@ -436,10 +444,7 @@ async fn fetch_chunk_with_retries(
         }
         let target_url = url_arc.lock().await.clone();
         let range_hdr = format!("bytes={}-{end}", start + have);
-        let mut req = client.get(&target_url).header("Range", range_hdr);
-        if let Some(tok) = bearer {
-            req = req.bearer_auth(tok);
-        }
+        let req = authorize(client.get(&target_url).header("Range", range_hdr), &target_url, bearer);
         match req.send().await {
             Ok(resp) => {
                 let code = resp.status().as_u16();
@@ -518,9 +523,7 @@ where
     if have > 0 {
         req = req.header("Range", format!("bytes={have}-"));
     }
-    if let Some(tok) = bearer {
-        req = req.bearer_auth(tok);
-    }
+    let req = authorize(req, url, bearer);
     let resp = req.send().await?;
     if !resp.status().is_success() && resp.status().as_u16() != 206 {
         bail!("HTTP ошибка загрузки: {}", resp.status());
@@ -587,4 +590,29 @@ pub fn read_prefix(path: &Path, len: usize) -> Result<Vec<u8>> {
     let n = f.read(&mut buf)?;
     buf.truncate(n);
     Ok(buf)
+}
+
+
+#[cfg(test)]
+mod token_tests {
+    use super::authorize;
+
+    #[test]
+    fn the_token_goes_to_hugging_face_only() {
+        let client = reqwest::Client::new();
+        let sent = |url: &str| {
+            authorize(client.get(url), url, Some("hf_x")).build().unwrap().headers().get("authorization")
+                .is_some_and(|v| v.to_str().unwrap_or_default().contains("hf_x"))
+        };
+        assert!(sent("https://huggingface.co/org/model/resolve/main/a.gguf"));
+        for url in [
+            "http://huggingface.co/a",
+            "https://huggingface.co.example.org/a",
+            "https://example.org/huggingface.co",
+            "https://huggingface.co@example.org/a",
+            "http://127.0.0.1:8000/a",
+        ] {
+            assert!(!sent(url), "{url}");
+        }
+    }
 }

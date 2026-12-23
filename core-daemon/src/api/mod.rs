@@ -363,6 +363,12 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
         );
     }
     if local {
+        // The host fetches pages and files for whoever asks. Such a request comes from this computer without
+        // a key, so it must not count as a program on it: that would hand the asker all that only this PC may do.
+        if req.headers().get(header::USER_AGENT).and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with(crate::updater::SELF_AGENT)) {
+            return err_resp(StatusCode::FORBIDDEN, "Хост не открывает собственный API по чужой просьбе");
+        }
         // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
         // as 127.0.0.1/localhost. A web page that reaches this port through DNS rebinding or a local
         // proxy carries a foreign Host or an Origin header and is refused.

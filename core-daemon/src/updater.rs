@@ -4,7 +4,11 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Same as AppMeta.VERSION in the app.
-pub const APP_VERSION: &str = "1.0-Beta";
+pub const APP_VERSION: &str = "1.0.1-Beta";
+
+/// How the host names itself when it fetches for someone. Its own API refuses this name, so a page or a file
+/// asked for at the host's address never passes for a program on this computer.
+pub const SELF_AGENT: &str = "VetroMind-Host/";
 
 /// Класс обновляемой сущности в единой системе обновлений Vetro AI (док. 03, раздел 6)
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]

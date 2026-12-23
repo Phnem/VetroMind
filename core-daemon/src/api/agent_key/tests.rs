@@ -91,6 +91,10 @@ async fn the_key_is_host_managed_and_off_the_network_until_switched_on() {
     let secret = c.put(url("/api/v1/secrets/vast_api_key")).bearer_auth(&key).json(&serde_json::json!({"value":"x"}));
     assert_eq!(status(secret).await, 403);
     assert_eq!(status(c.get(&manage).bearer_auth(&key)).await, 403);
+    // Spelling a shut address with escapes reaches no route at all.
+    let spelled = c.put(url("/api/v1/%73ecrets/vast_api_key")).bearer_auth(&key).json(&serde_json::json!({"value":"x"}));
+    assert_eq!(status(spelled).await, 404);
+    assert!(st.secrets.get("vast_api_key").is_none());
     assert_eq!(status(c.get(url("/api/v1/chats")).bearer_auth(format!("{PREFIX}{}", "0".repeat(64)))).await, 401);
     assert_eq!(status(c.get(url("/api/v1/chats")).bearer_auth(&key).header("Origin", "https://example.org")).await, 403);
 
@@ -114,6 +118,15 @@ async fn the_key_is_host_managed_and_off_the_network_until_switched_on() {
     let overwrite = away(c.put(url("/api/v1/secrets/agent_api_key")).bearer_auth(&phone))
         .json(&serde_json::json!({"value":"mine"}));
     assert_eq!(status(overwrite).await, 403);
+
+    // Asking the host to fetch its own address does not turn the asker into a program on this computer.
+    let myself = Client::builder().no_proxy()
+        .user_agent(format!("{}test", crate::updater::SELF_AGENT)).build().unwrap();
+    for target in [manage.clone(), url("/api/v1/local-mcp"), url("/api/v1/chats")] {
+        assert_eq!(status(myself.get(&target)).await, 403, "{target}");
+        let asked = crate::webfetch::fetch_page(&myself, &target, true).await;
+        assert!(asked.unwrap_err().to_string().contains("403"), "{target}");
+    }
 
     let rotated: Value = c.post(&manage).send().await.unwrap().json().await.unwrap();
     let next = rotated["key"].as_str().unwrap().to_string();

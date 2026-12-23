@@ -107,7 +107,7 @@ async fn main() -> Result<()> {
     let primary_is_wildcard = bind_host == "0.0.0.0" || bind_host == "::";
 
     let http = Client::builder()
-        .user_agent(format!("VetroMind-Host/{}", updater::APP_VERSION))
+        .user_agent(format!("{}{}", updater::SELF_AGENT, updater::APP_VERSION))
         .build()?;
 
     let initial_hw = probe_hardware(&paths.data_dir);
