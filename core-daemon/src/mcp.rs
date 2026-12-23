@@ -317,6 +317,12 @@ impl McpPool {
             Ok(open) => self.transport(http, &open, method, params).await,
             Err(e) => Err(e),
         };
+        // The error is kept, shown and handed to the agent: none of that may carry the server's keys.
+        let result = result.map_err(|e| {
+            let said = format!("{e:#}");
+            let clean = vault::redact(server, key, &said);
+            if clean == said { e } else { anyhow::anyhow!(clean) }
+        });
         // A rejected tool call says nothing about the server; a failed listing does.
         match &result {
             Ok(_) => { self.inner.errors.lock().await.remove(&server.id); }
