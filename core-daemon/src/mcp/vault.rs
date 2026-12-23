@@ -85,6 +85,14 @@ fn secret_value(value: &str) -> bool {
         .any(|p| value.starts_with(p) && value.len() > p.len() + 8)
 }
 
+/// `--name`, `--name=value` or a single letter after one dash.
+fn reads_as_flag(arg: &str) -> bool {
+    match arg.strip_prefix("--") {
+        Some(name) => name.starts_with(|c: char| c.is_ascii_lowercase()),
+        None => arg.len() == 2 && arg.starts_with('-'),
+    }
+}
+
 fn header_flag(arg: &str) -> bool {
     matches!(arg, "-H" | "--header" | "--headers")
 }
@@ -154,7 +162,8 @@ impl Collector {
         args.iter()
             .map(|arg| {
                 // What follows a secret or header flag is its value as a whole, `=` and all.
-                let pending = (after_flag || after_header) && !arg.starts_with('-');
+                // A value may start with a dash too: only what clearly reads as a flag is taken for one.
+                let pending = (after_flag || after_header) && !reads_as_flag(arg);
                 // The short header flag with its line attached.
                 if let Some(line) = arg.strip_prefix("-H").filter(|l| !pending && !l.is_empty() && !l.starts_with('=')) {
                     after_flag = false;
@@ -169,8 +178,8 @@ impl Collector {
                     let value = self.argument(value, secret_name(name), header_flag(name));
                     return format!("{name}={value}");
                 }
-                let flag = arg.starts_with('-');
-                let out = if flag { arg.clone() } else { self.argument(arg, after_flag, after_header) };
+                let flag = !pending && arg.starts_with('-');
+                let out =if flag { arg.clone() } else { self.argument(arg, after_flag, after_header) };
                 after_header = header_flag(arg);
                 after_flag = flag && !after_header && secret_name(arg);
                 out
@@ -393,6 +402,8 @@ mod tests {
             "-H",
             "header-without-a-colon",
             "-HAuthorization: Bearer attached-secret",
+            "--token",
+            "-Dash-Led-Secret",
         ]
         .map(String::from)
         .to_vec();
@@ -401,7 +412,7 @@ mod tests {
         let text = serde_json::to_string(&stored).unwrap();
         for secret in [
             "abc.def-secret", "team-secret", "loose-secret", "db-secret", "only-token-secret",
-            "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret",
+            "cGFkZGVkLWtleQ", "header-without-a-colon", "attached-secret", "Dash-Led-Secret",
         ] {
             assert!(!text.contains(secret), "{secret} is stored in the clear: {text}");
         }
