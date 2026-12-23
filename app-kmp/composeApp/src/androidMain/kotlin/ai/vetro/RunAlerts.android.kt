@@ -95,7 +95,7 @@ class RunAlertService : Service() {
             open.putExtra("vetro.run.alert", key)
         }
         return Notification.Builder(this, channel).setContentTitle("Vetro Mind").setContentText(label)
-            .setVisibility(Notification.VISIBILITY_PRIVATE).setSmallIcon(android.R.drawable.ic_dialog_info)
+            .setVisibility(Notification.VISIBILITY_PRIVATE).setSmallIcon(ai.vetro.app.R.drawable.ic_stat_vetro)
             .setAutoCancel(event != null).setOngoing(channel == MONITOR)
             .setContentIntent(PendingIntent.getActivity(this, key.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
             .build()

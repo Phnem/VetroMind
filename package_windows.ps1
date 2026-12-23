@@ -41,7 +41,7 @@ Set-ExitDialog $msi
 [GC]::Collect()
 [GC]::WaitForPendingFinalizers()
 $compiler = Join-Path $env:SystemRoot 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
-& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/out:$exe" "/resource:$msi,VetroMind.msi" "$PSScriptRoot\tools\WindowsSetup.cs"
+& $compiler /nologo /target:winexe /platform:x64 /optimize+ /codepage:65001 "/win32icon:$PSScriptRoot\app-kmp\composeApp\icons\vetro-mind.ico" "/out:$exe" "/resource:$msi,VetroMind.msi" "$PSScriptRoot\tools\WindowsSetup.cs"
 if ($LASTEXITCODE) { throw 'Setup compiler failed' }
 # What an installed app takes for a silent update: the program folder itself, and a signature the app checks
 # against the key built into it. The private key is not in the repository.

@@ -127,6 +127,7 @@ compose.desktop {
             vendor = "Vetro"
             description = "Vetro Mind — Local & Hybrid AI Workspace"
             windows {
+                iconFile.set(project.file("icons/vetro-mind.ico"))
                 perUserInstall = false
                 dirChooser = true
                 menu = true
@@ -136,11 +137,13 @@ compose.desktop {
                 msiPackageVersion = "0.8.4"
             }
             linux {
+                iconFile.set(project.file("icons/vetro-mind.png"))
                 packageName = "vetro-mind"
                 debMaintainer = "Vetro"
                 appCategory = "Utility"
             }
             macOS {
+                iconFile.set(project.file("icons/vetro-mind.icns"))
                 bundleID = "ai.vetro.mind"
                 infoPlist {
                     extraKeysRawXml = """

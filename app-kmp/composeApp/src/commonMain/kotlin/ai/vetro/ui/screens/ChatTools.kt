@@ -5,7 +5,9 @@ import ai.vetro.ui.motion.MotionButton
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.*
 import ai.vetro.ui.motion.MotionTokens
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import ai.vetro.ui.components.*
@@ -57,8 +59,14 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
     }
     var drag by remember { mutableFloatStateOf(0f) }
     val settle by androidx.compose.animation.core.animateFloatAsState(drag, MotionTokens.springSurface(), label = "sheetDrag")
+    // How far a held back gesture has pulled the sheet down, as a share of its height.
+    val pulled = remember { androidx.compose.animation.core.Animatable(0f) }
+    val scope = rememberCoroutineScope()
     // The window reaches under the system bars, so the scrim and the sheet do not stop short of the screen edges.
     ai.vetro.FullScreenDialog(androidx.compose.ui.graphics.Color.Transparent, c.isDark, dismiss) {
+        // Registered before the content, so a level inside the sheet takes Back first.
+        ai.vetro.PageBackGesture(true, drag = { pulled.snapTo(it * .3f) },
+            cancel = { scope.launch { pulled.animateTo(0f, MotionTokens.springSurface()) } }, back = dismiss)
         BoxWithConstraints(Modifier.fillMaxSize().imePadding()) {
             val top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
             val shape = RoundedCornerShape(topStart = 34.dp, topEnd = 34.dp)
@@ -78,7 +86,7 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
                 exit = slideOutVertically(MotionTokens.sheetDismissForced()) { it },
             ) {
                 Column(Modifier.widthIn(max=640.dp).fillMaxWidth().heightIn(max=maxHeight - top - 28.dp)
-                    .graphicsLayer { translationY = settle.coerceAtLeast(0f) }
+                    .graphicsLayer { translationY = settle.coerceAtLeast(0f) + pulled.value * size.height }
                     .clip(shape).background(c.surfaceElevated, shape).border(hairline, c.rim, shape)
                     .navigationBarsPadding()) {
                     // Handle: drag it down to dismiss.
@@ -93,7 +101,9 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
                     }
                     CompositionLocalProvider(LocalSheetDismiss provides dismiss) {
                         Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState())
-                            .padding(start = 20.dp, end = 20.dp, bottom = 22.dp),
+                            .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)
+                            // Whatever appears or folds away inside moves the sheet's edge instead of jumping it.
+                            .animateContentSize(MotionTokens.springSurface()),
                             verticalArrangement=Arrangement.spacedBy(14.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
@@ -106,6 +116,24 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
                 }
             }
         }
+    }
+}
+
+/**
+ * The levels of one sheet: going deeper slides in from the right, coming back slides in from the left.
+ * [depth] says which of two levels is the deeper one.
+ */
+@Composable
+internal fun <T> SheetLevels(level: T, depth: (T) -> Int, content: @Composable ColumnScope.(T) -> Unit) {
+    androidx.compose.animation.AnimatedContent(level, transitionSpec = {
+        val side = if (depth(targetState) >= depth(initialState)) 1 else -1
+        (androidx.compose.animation.slideInHorizontally(MotionTokens.sheetPresent()) { side * it / 3 } +
+            androidx.compose.animation.fadeIn(MotionTokens.easeEnter())) togetherWith
+            (androidx.compose.animation.slideOutHorizontally(MotionTokens.springExit()) { -side * it / 3 } +
+                androidx.compose.animation.fadeOut(MotionTokens.easeExit())) using
+            androidx.compose.animation.SizeTransform(clip = false) { _, _ -> MotionTokens.springSurface() }
+    }, label = "sheetLevel") { shown ->
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) { content(shown) }
     }
 }
 

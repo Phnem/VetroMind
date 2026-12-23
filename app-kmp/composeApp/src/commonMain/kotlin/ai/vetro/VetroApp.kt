@@ -1000,6 +1000,9 @@ private fun HostSession(
                                             speed = runs.live?.usage?.tps ?: runs.usage[selectedChatId.orEmpty()]?.tps,
                                             effort = efforts[selectedModelId] ?: 0,
                                             onEffort = { level -> selectedModelId?.let { efforts[it] = level } },
+                                            effortOf = { efforts[it] ?: 0 },
+                                            onModelEffort = { id, level -> efforts[id] = level },
+                                            onOpenEngine = { engineSheet = it },
                                             onEditChat = editSession,
                                             toolsEnabled = profile.local && hostConnected,
                                             onPlanTool = selectedModelId?.takeIf { id ->
@@ -1122,10 +1125,8 @@ private fun HostSession(
                                             drafts = drafts,
                                             runningModels = runningModels,
                                             selectedModelId = selectedModelId,
-                                            onSelectModel = { id ->
-                                                if (!isStreaming) selectedModelId = id
-                                                if (engines[id]?.decisionNeeded == true) engineSheet = id
-                                            },
+                                            // Picking a model only picks it; the engine sheet is behind the gear and on start.
+                                            onSelectModel = { id -> if (!isStreaming) selectedModelId = id },
                                             onCreateChat = createSession,
                                             onSelectChat = openChat,
                                             onHistoryBranch = openHistory,
@@ -1283,6 +1284,8 @@ private fun HostSession(
                                                 onInstallEngine = { variant, id -> startAfterInstall = id; installEngine(variant, id) },
                                                 onEngineDetails = { engineSheet = it },
                                                 browseHost = if (profile.local) null else client::browseHost,
+                                                listDisks = client::downloadDisks,
+                                                chooseDisk = client::chooseDownloadDisk,
                                             )
                                         }
 

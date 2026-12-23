@@ -5,12 +5,16 @@ import ai.vetro.update.AppUpdateManager
 import ai.vetro.update.AppUpdateState
 import ai.vetro.update.SilentInstall
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.painter.BitmapPainter
+import androidx.compose.ui.graphics.toComposeImageBitmap
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Window
 import androidx.compose.ui.window.application
 import androidx.compose.ui.window.rememberWindowState
 import java.awt.*
+import java.awt.image.BaseMultiResolutionImage
 import java.awt.image.BufferedImage
+import javax.imageio.ImageIO
 import javax.swing.JOptionPane
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -19,16 +23,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeoutOrNull
 
+/** The app icon as drawn by tools/make_icons.py. */
+private val appIcon: BufferedImage by lazy {
+    ImageIO.read(checkNotNull(TraySnapshot::class.java.getResource("/icon.png")))
+}
+
 private fun trayIcon(open: () -> Unit, stop: () -> Unit, quit: () -> Unit, ownsHost: Boolean): TrayIcon {
-    val image = BufferedImage(64, 64, BufferedImage.TYPE_INT_ARGB)
-    val g = image.createGraphics()
-    g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON)
-    g.color = Color(0x191B1F)
-    g.fillRoundRect(0, 0, 64, 64, 18, 18)
-    g.color = Color(0x00638E)
-    g.stroke = BasicStroke(8f, BasicStroke.CAP_ROUND, BasicStroke.JOIN_ROUND)
-    g.drawPolyline(intArrayOf(15, 32, 49), intArrayOf(16, 48, 16), 3)
-    g.dispose()
+    // AWT shrinks one large picture badly, so the tray gets each size it may ask for.
+    val image = BaseMultiResolutionImage(
+        *listOf(16, 20, 24, 32, 48, 64).map { appIcon.getScaledInstance(it, it, Image.SCALE_SMOOTH) }.toTypedArray())
     val menu = PopupMenu()
     val initial = TraySnapshot(
         localProfile = readDeviceConnection().local,
@@ -97,6 +100,7 @@ private fun runApp(startHidden: Boolean) = application {
         onCloseRequest = { if (trayAvailable) visible = false else exitApplication() },
         visible = visible,
         title = "Vetro Mind",
+        icon = remember { BitmapPainter(appIcon.toComposeImageBitmap()) },
         state = state,
     ) {
         DisposableEffect(window) {

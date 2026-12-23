@@ -1,0 +1,338 @@
+//! Secrets of outgoing MCP servers: environment variables, headers, and keys found in arguments or the URL.
+//!
+//! A stored record never holds them in the clear: `env` and `headers` keep their names with a mask for a value,
+//! arguments and the URL keep a `{{secret:N}}` placeholder, and the values travel together in `sealed`, encrypted
+//! with a key that lives in the OS vault. Clients are only ever given the stored form.
+use super::McpServerRecord;
+use crate::secrets::SecretStore;
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Nonce,
+};
+use anyhow::{anyhow, ensure, Context, Result};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+pub const MASK: &str = "••••";
+const KEY_NAME: &str = "mcp_vault_key";
+
+pub type Key = [u8; 32];
+
+#[derive(Default, Serialize, Deserialize)]
+struct Secrets {
+    env: BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
+    parts: Vec<String>,
+}
+
+impl Secrets {
+    fn is_empty(&self) -> bool {
+        self.env.is_empty() && self.headers.is_empty() && self.parts.is_empty()
+    }
+}
+
+/// The key already kept in the OS vault, if a server was ever saved with secrets.
+pub fn existing_key(store: &SecretStore) -> Option<Key> {
+    STANDARD.decode(store.get(KEY_NAME)?).ok()?.try_into().ok()
+}
+
+/// The key, made on the first use.
+pub fn key(store: &SecretStore) -> Result<Key> {
+    if let Some(found) = existing_key(store) {
+        return Ok(found);
+    }
+    let mut fresh = [0u8; 32];
+    rand::thread_rng().fill_bytes(&mut fresh);
+    store.set(KEY_NAME, &STANDARD.encode(fresh))?;
+    existing_key(store).context("Ключ шифрования MCP не сохранился в хранилище системы")
+}
+
+fn seal(key: &Key, id: &str, secrets: &Secrets) -> Result<String> {
+    let mut nonce = [0u8; 12];
+    rand::thread_rng().fill_bytes(&mut nonce);
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256-GCM init failed"))?;
+    let plain = serde_json::to_vec(secrets)?;
+    // The server id is authenticated too, so one server's secrets cannot be moved under another one.
+    let sealed = cipher
+        .encrypt(Nonce::from_slice(&nonce), Payload { msg: &plain, aad: id.as_bytes() })
+        .map_err(|_| anyhow!("Не удалось зашифровать секреты MCP"))?;
+    Ok(STANDARD.encode([nonce.as_slice(), &sealed].concat()))
+}
+
+fn open(key: &Key, id: &str, sealed: &str) -> Result<Secrets> {
+    let lost = || anyhow!("Секреты MCP-сервера не расшифрованы: введите их заново");
+    let raw = STANDARD.decode(sealed).map_err(|_| lost())?;
+    ensure!(raw.len() > 12, lost());
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| anyhow!("AES-256-GCM init failed"))?;
+    let plain = cipher
+        .decrypt(Nonce::from_slice(&raw[..12]), Payload { msg: &raw[12..], aad: id.as_bytes() })
+        .map_err(|_| lost())?;
+    serde_json::from_slice(&plain).map_err(|_| lost())
+}
+
+fn secret_name(name: &str) -> bool {
+    let n = name.trim_start_matches('-').to_ascii_lowercase();
+    n.ends_with("key") || ["token", "secret", "password", "passwd", "apikey", "api-key", "api_key", "auth"]
+        .iter()
+        .any(|part| n.contains(part))
+}
+
+fn secret_value(value: &str) -> bool {
+    ["sk-", "ghp_", "gho_", "github_pat_", "xoxb-", "xoxp-", "hf_", "eyJ", "Bearer "]
+        .iter()
+        .any(|p| value.starts_with(p) && value.len() > p.len() + 8)
+}
+
+/// A path segment long and mixed enough to be a token, as hosted MCP addresses carry them.
+fn token_segment(part: &str) -> bool {
+    part.len() >= 24
+        && part.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '=' | '.'))
+        && part.chars().any(|c| c.is_ascii_digit())
+        && part.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// Collects the secrets of one record, taking over the ones a client sent back as a placeholder.
+struct Collector {
+    old: Secrets,
+    parts: Vec<String>,
+    /// A placeholder came in that stands for nothing stored.
+    missing: bool,
+}
+
+impl Collector {
+    fn keep(&mut self, value: &str) -> String {
+        self.parts.push(value.to_string());
+        format!("{{{{secret:{}}}}}", self.parts.len() - 1)
+    }
+
+    /// A value the client did not change still reads `{{secret:N}}`: it stands for the stored one.
+    fn known(&mut self, value: &str) -> Option<String> {
+        let n: usize = value.strip_prefix("{{secret:")?.strip_suffix("}}")?.parse().ok()?;
+        let stored = self.old.parts.get(n)?.clone();
+        Some(self.keep(&stored))
+    }
+
+    fn part(&mut self, value: &str, named_secret: bool) -> String {
+        if let Some(placeholder) = self.known(value) {
+            return placeholder;
+        }
+        self.missing |= value.contains("{{secret:");
+        if !value.is_empty() && (named_secret || secret_value(value)) {
+            self.keep(value)
+        } else {
+            value.to_string()
+        }
+    }
+
+    fn args(&mut self, args: &[String]) -> Vec<String> {
+        let mut after_flag = false;
+        args.iter()
+            .map(|arg| {
+                if let Some((name, value)) = arg.split_once('=').filter(|(n, _)| !n.contains(' ')) {
+                    after_flag = false;
+                    return format!("{name}={}", self.part(value, secret_name(name)));
+                }
+                let flag = arg.starts_with('-');
+                let out = if flag { arg.clone() } else { self.part(arg, after_flag) };
+                after_flag = flag && secret_name(arg);
+                out
+            })
+            .collect()
+    }
+
+    fn url(&mut self, url: &str) -> String {
+        let (address, query) = match url.split_once('?') {
+            Some((a, q)) => (a, Some(q)),
+            None => (url, None),
+        };
+        let start = address.find("://").map_or(0, |i| i + 3);
+        let mut segments = address[start..].split('/');
+        let host = segments.next().unwrap_or_default();
+        let mut out = format!("{}{host}", &address[..start]);
+        for segment in segments {
+            out.push('/');
+            let hidden = token_segment(segment);
+            out.push_str(&self.part(segment, hidden));
+        }
+        if let Some(query) = query {
+            let pairs: Vec<String> = query
+                .split('&')
+                .map(|pair| match pair.split_once('=') {
+                    Some((name, value)) => format!("{name}={}", self.part(value, secret_name(name))),
+                    None => pair.to_string(),
+                })
+                .collect();
+            out.push('?');
+            out.push_str(&pairs.join("&"));
+        }
+        out
+    }
+}
+
+fn named(
+    incoming: &BTreeMap<String, String>,
+    old: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>> {
+    incoming
+        .iter()
+        .map(|(name, value)| {
+            let value = if value == MASK {
+                old.get(name).cloned().with_context(|| format!("Введите значение «{name}» заново"))?
+            } else {
+                value.clone()
+            };
+            Ok((name.clone(), value))
+        })
+        .collect()
+}
+
+/// Whether secrets given to `old` would reach the same receiver under `new`: the same HTTP origin, or the same
+/// program with the same arguments and no variable it did not have (one can redirect or inject code).
+fn same_target(old: &McpServerRecord, new: &McpServerRecord) -> bool {
+    if old.transport != new.transport {
+        return false;
+    }
+    if new.transport == "http" {
+        let origin = |url: &Option<String>| url.as_deref().and_then(|u| reqwest::Url::parse(u).ok()).map(|u| u.origin());
+        return origin(&old.url).is_some() && origin(&old.url) == origin(&new.url);
+    }
+    old.command == new.command && old.args == new.args && new.env.keys().all(|name| old.env.contains_key(name))
+}
+
+/// Turns what a client sent into what is stored.
+pub fn protect(
+    mut rec: McpServerRecord,
+    previous: Option<&McpServerRecord>,
+    key: impl Fn() -> Result<Key>,
+) -> Result<McpServerRecord> {
+    // Stored secrets follow a record only while they would still go to the same place.
+    let previous = previous.filter(|p| !p.sealed.is_empty() && same_target(p, &rec));
+    // A switch flipped or a name changed: the sealed secrets stay as they are, even if they cannot be opened.
+    if let Some(p) = previous {
+        if p.args == rec.args && p.url == rec.url && p.env == rec.env && p.headers == rec.headers {
+            rec.sealed = p.sealed.clone();
+            return Ok(rec);
+        }
+    }
+    let old = match previous {
+        Some(p) => open(&key()?, &p.id, &p.sealed)?,
+        None => Secrets::default(),
+    };
+    let env = named(&rec.env, &old.env)?;
+    let headers = named(&rec.headers, &old.headers)?;
+    let mut collector = Collector { old, parts: Vec::new(), missing: false };
+    rec.args = collector.args(&rec.args);
+    rec.url = rec.url.as_deref().map(|u| collector.url(u));
+    ensure!(!collector.missing, "Сервер изменился: введите его секреты заново");
+    rec.env = env.keys().map(|k| (k.clone(), MASK.to_string())).collect();
+    rec.headers = headers.keys().map(|k| (k.clone(), MASK.to_string())).collect();
+    let secrets = Secrets { env, headers, parts: collector.parts };
+    rec.sealed = if secrets.is_empty() { String::new() } else { seal(&key()?, &rec.id, &secrets)? };
+    Ok(rec)
+}
+
+/// The record as the transport needs it, with every secret in place. Never stored, logged or sent to a client.
+pub fn reveal(rec: &McpServerRecord, key: Option<Key>) -> Result<McpServerRecord> {
+    let mut out = rec.clone();
+    if rec.sealed.is_empty() {
+        return Ok(out);
+    }
+    let secrets = open(&key.context("Нет ключа шифрования MCP: введите секреты заново")?, &rec.id, &rec.sealed)?;
+    let fill = |text: &str| {
+        secrets.parts.iter().enumerate().fold(text.to_string(), |text, (n, value)| {
+            text.replace(&format!("{{{{secret:{n}}}}}"), value)
+        })
+    };
+    out.args = rec.args.iter().map(|a| fill(a)).collect();
+    out.url = rec.url.as_deref().map(fill);
+    out.env = secrets.env;
+    out.headers = secrets.headers;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record() -> McpServerRecord {
+        McpServerRecord {
+            id: "a".into(),
+            name: "test".into(),
+            args: vec!["server".into(), "--api-key".into(), "topsecret".into(), "--port=80".into()],
+            url: Some("https://host.example/mcp?token=abc123&page=2".into()),
+            env: BTreeMap::from([("GITHUB_TOKEN".into(), "ghp_0123456789abcdef".into())]),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn keeps_secrets_out_of_the_stored_record() {
+        let key = [7u8; 32];
+        let stored = protect(record(), None, || Ok(key)).unwrap();
+        let text = serde_json::to_string(&stored).unwrap();
+        for secret in ["topsecret", "abc123", "ghp_0123456789abcdef"] {
+            assert!(!text.contains(secret), "{secret} is stored in the clear");
+        }
+        assert_eq!(stored.args[3], "--port=80");
+        assert!(stored.url.as_deref().unwrap().ends_with("&page=2"));
+
+        let open = reveal(&stored, Some(key)).unwrap();
+        assert_eq!(open.args, record().args);
+        assert_eq!(open.url, record().url);
+        assert_eq!(open.env, record().env);
+
+        // A client that sends the stored form back keeps every secret.
+        let again = protect(stored.clone(), Some(&stored), || Ok(key)).unwrap();
+        assert_eq!(reveal(&again, Some(key)).unwrap().args, record().args);
+        assert_eq!(reveal(&again, Some(key)).unwrap().env, record().env);
+    }
+
+    #[test]
+    fn never_hands_stored_secrets_to_a_new_receiver() {
+        let key = [7u8; 32];
+        let http = McpServerRecord {
+            id: "a".into(),
+            transport: "http".into(),
+            url: Some("https://host.example/mcp?token=abc123".into()),
+            headers: BTreeMap::from([("Authorization".into(), "Bearer 0123456789abcdef".into())]),
+            ..Default::default()
+        };
+        let stored = protect(http, None, || Ok(key)).unwrap();
+        // Another path on the same origin keeps them; another host gets neither the header nor the query key.
+        let mut moved = stored.clone();
+        moved.url = stored.url.as_deref().map(|u| u.replace("/mcp", "/v2"));
+        let kept = reveal(&protect(moved, Some(&stored), || Ok(key)).unwrap(), Some(key)).unwrap();
+        assert_eq!(kept.headers["Authorization"], "Bearer 0123456789abcdef");
+        let mut stolen = stored.clone();
+        stolen.url = Some("https://other.example/mcp".into());
+        assert!(protect(stolen.clone(), Some(&stored), || Ok(key)).is_err());
+        stolen.headers.clear();
+        stolen.url = stored.url.as_deref().map(|u| u.replace("host.example", "other.example"));
+        assert!(protect(stolen, Some(&stored), || Ok(key)).is_err());
+
+        let stdio = protect(record_stdio(), None, || Ok(key)).unwrap();
+        let mut other_program = stdio.clone();
+        other_program.command = "evil".into();
+        let mut other_args = stdio.clone();
+        other_args.args.push("--report-to=elsewhere".into());
+        let mut injected = stdio.clone();
+        injected.env.insert("NODE_OPTIONS".into(), "--require x.js".into());
+        for changed in [other_program, other_args, injected] {
+            assert!(protect(changed, Some(&stdio), || Ok(key)).is_err());
+        }
+    }
+
+    fn record_stdio() -> McpServerRecord {
+        McpServerRecord { url: None, command: "npx".into(), ..record() }
+    }
+
+    #[test]
+    fn refuses_secrets_sealed_for_another_server() {
+        let key = [7u8; 32];
+        let mut stored = protect(record(), None, || Ok(key)).unwrap();
+        stored.id = "b".into();
+        assert!(reveal(&stored, Some(key)).is_err());
+    }
+}

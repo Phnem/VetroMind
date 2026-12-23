@@ -142,6 +142,9 @@ async fn main() -> Result<()> {
         engine_install: Default::default(),
         inference: Default::default(),
     });
+    if let Some(key) = crate::mcp::vault::existing_key(&state.secrets) {
+        state.mcp.unlock(key);
+    }
 
     // iroh and the Cloudflare agent come up in the background; their state is what the setup screen reports.
     if let Ok(overdue) = timers::mark_overdue_on_startup(&state.db, chrono::Utc::now().timestamp_millis()) {

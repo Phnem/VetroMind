@@ -141,6 +141,9 @@ internal fun ChatScreen(
     backdrop: VetroBackdropState = rememberVetroBackdrop(),
     compactMode: Boolean = false,
     onOpenModels: (() -> Unit)? = null,
+    effortOf: (String) -> Int = { effort },
+    onModelEffort: (String, Int) -> Unit = { _, level -> onEffort(level) },
+    onOpenEngine: ((String) -> Unit)? = null,
     run: ai.vetro.model.AgentRun? = null,
     runText: String = "",
     runThink: String = "",
@@ -475,43 +478,78 @@ internal fun ChatScreen(
             color = colors.textSecondary)
     }
     if (showModelPopover) CollectionSheet(strings.selectModel, { showModelPopover = false }) {
-        val online = apiSources.chatModels()
-        if (online.isNotEmpty()) {
-            Text(if (en) "On send, the selected API receives the conversation. Switching models may use extra tokens for a summary."
-                else "При отправке выбранный сервис получит переписку. Перенос контекста при смене модели может потратить дополнительные токены.",
-                color = colors.textSecondary, fontSize = 13.sp)
-            online.groupBy { it.first.id }.values.forEach { choices ->
-                val account = choices.first().first
-                Text(account.title, color = colors.accentText, fontSize = 13.sp)
-                choices.forEach { (_, model) ->
-                    val route = account.route(model.id)
-                    MenuAction(MindIcons.Models, model.name, selectedModelId == route) { onSelectModel(route) }
+        val dismiss = LocalSheetDismiss.current
+        // The model whose settings are open, one level below the list: its route and its name.
+        var tuning by remember { mutableStateOf<Pair<String, String>?>(null) }
+        ai.vetro.PageBack(tuning != null) { tuning = null }
+        // A tap switches the model and closes the sheet; the gear beside the name opens its settings.
+        @Composable fun model(id: String, name: String, detail: String? = null) {
+            val checked = selectedModelId == id
+            val shape = RoundedCornerShape(18.dp)
+            Row(Modifier.fillMaxWidth().background(if (checked) colors.accentSoft else colors.card, shape),
+                verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f).vetroClickable(shape, hoverColor = colors.fillHover) { onSelectModel(id); dismiss() }
+                    .heightIn(min = 52.dp).padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Icon(MindIcons.Models, null, Modifier.size(20.dp), tint = if (checked) colors.accentText else colors.textPrimary)
+                    Column(Modifier.weight(1f)) {
+                        Text(name, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        detail?.let { Text(it, color = colors.textSecondary, fontSize = 12.sp) }
+                    }
+                    if (checked) Icon(MindIcons.Check, null, Modifier.size(17.dp), tint = colors.accentText)
                 }
+                VetroIconAction(Icons.Outlined.Settings, (if (en) "Settings of " else "Настройки ") + name,
+                    { tuning = id to name }, Modifier.padding(end = 4.dp), size = 44.dp, iconSize = 20.dp,
+                    tint = colors.textSecondary, shape = CircleShape)
             }
-            if (runningModels.isNotEmpty() || installedModels.isNotEmpty())
-                Text(if (en) "Host" else "Хост", color = colors.textSecondary, fontSize = 13.sp)
         }
-        runningModels.forEach { model ->
-            MenuAction(MindIcons.Models, model.modelName + if (en) " · running" else " · запущена", selectedModelId == model.modelId) { onSelectModel(model.modelId) }
-        }
-        installedModels.filter { m -> runningModels.none { it.modelId == m.id } }.forEach { model ->
-            MenuAction(MindIcons.Models, model.displayName, selectedModelId == model.id) { onSelectModel(model.id) }
-        }
-        if (onOpenModels != null) MenuAction(MindIcons.Add, if (en) "Model store" else "Магазин моделей") {
-            showModelPopover = false; onOpenModels()
-        }
-        if (selectedModelId != null) {
-            ReaderSlider(effort.toFloat(), { onEffort(it.toInt()) }, 0f..3f,
-                effort = listOf("Auto", "Low", "Medium", "High")[effort], label = "Effort")
-            Text(if (en) "For models supporting reasoning_effort. Auto uses model defaults."
-                else "Для моделей с поддержкой reasoning_effort. Auto оставляет выбор движку.",
-                color = colors.textMuted, fontSize = 12.sp)
-            Text("Temperature   ·   %.2f".format(temperature), color = colors.textPrimary)
-            ReaderSlider(temperature, { temperature = it }, 0f..1.5f, label = "Temperature")
-            Text("Top-P   ·   %.2f".format(topP), color = colors.textPrimary)
-            ReaderSlider(topP, { topP = it }, .1f..1f, label = "Top-P")
-            Text("Max tokens   ·   " + if (maxTokens == 0) "Auto" else "$maxTokens", color = colors.textPrimary)
-            ReaderSlider(maxTokens.toFloat(), { maxTokens = it.toInt().let { n -> if (n < 256) 0 else n / 64 * 64 } }, 0f..16384f, label = "Max tokens")
+        SheetLevels(tuning, depth = { if (it == null) 0 else 1 }) { open ->
+            if (open == null) {
+                val online = apiSources.chatModels()
+                if (online.isNotEmpty()) {
+                    Text(if (en) "On send, the selected API receives the conversation. Switching models may use extra tokens for a summary."
+                        else "При отправке выбранный сервис получит переписку. Перенос контекста при смене модели может потратить дополнительные токены.",
+                        color = colors.textSecondary, fontSize = 13.sp)
+                    online.groupBy { it.first.id }.values.forEach { choices ->
+                        val account = choices.first().first
+                        Text(account.title, color = colors.accentText, fontSize = 13.sp)
+                        choices.forEach { (_, option) -> model(account.route(option.id), option.name) }
+                    }
+                    if (runningModels.isNotEmpty() || installedModels.isNotEmpty())
+                        Text(if (en) "Host" else "Хост", color = colors.textSecondary, fontSize = 13.sp)
+                }
+                runningModels.forEach { model(it.modelId, it.modelName, if (en) "Running" else "Запущена") }
+                installedModels.filter { m -> runningModels.none { it.modelId == m.id } }.forEach { model(it.id, it.displayName) }
+                if (onOpenModels != null) MenuAction(MindIcons.Add, if (en) "Model store" else "Магазин моделей") {
+                    showModelPopover = false; onOpenModels()
+                }
+            } else {
+                val (id, name) = open
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    VetroIconAction(MindIcons.Left, if (en) "Back" else "Назад", { tuning = null },
+                        Modifier.background(colors.card, CircleShape), size = 40.dp, shape = CircleShape)
+                    Text(name, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                }
+                val level = effortOf(id)
+                ReaderSlider(level.toFloat(), { onModelEffort(id, it.toInt()) }, 0f..3f,
+                    effort = listOf("Auto", "Low", "Medium", "High")[level], label = "Effort")
+                Text(if (en) "For models supporting reasoning_effort. Auto uses model defaults."
+                    else "Для моделей с поддержкой reasoning_effort. Auto оставляет выбор движку.",
+                    color = colors.textMuted, fontSize = 12.sp)
+                Text(if (en) "For every model in this chat" else "Общие для всех моделей", color = colors.textSecondary, fontSize = 13.sp)
+                Text("Temperature   ·   %.2f".format(temperature), color = colors.textPrimary)
+                ReaderSlider(temperature, { temperature = it }, 0f..1.5f, label = "Temperature")
+                Text("Top-P   ·   %.2f".format(topP), color = colors.textPrimary)
+                ReaderSlider(topP, { topP = it }, .1f..1f, label = "Top-P")
+                Text("Max tokens   ·   " + if (maxTokens == 0) "Auto" else "$maxTokens", color = colors.textPrimary)
+                ReaderSlider(maxTokens.toFloat(), { maxTokens = it.toInt().let { n -> if (n < 256) 0 else n / 64 * 64 } }, 0f..16384f, label = "Max tokens")
+                if (onOpenEngine != null && (installedModels.any { it.id == id } || runningModels.any { it.modelId == id }))
+                    MenuAction(MindIcons.System, if (en) "Engine and memory" else "Движок и память") {
+                        showModelPopover = false; onOpenEngine(id)
+                    }
+            }
         }
     }
     var showHistorySheet by remember { mutableStateOf(false) }
@@ -751,7 +789,6 @@ internal fun ChatScreen(
                                     en = en,
                                     onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
                                     onQuoteSelection = { pendingQuote = it },
-                                    wide = compactMode,
                                 )
                             }
                         }
@@ -768,7 +805,6 @@ internal fun ChatScreen(
                                 en = en,
                                 onCopiedSelection = { notify(if (en) "Copied" else "Скопировано") },
                                 onQuoteSelection = { pendingQuote = it },
-                                wide = compactMode,
                             )
                         }
                     }
@@ -777,7 +813,7 @@ internal fun ChatScreen(
                     Box(modifier = Modifier.widthIn(max = 780.dp).fillMaxWidth()) {
                         val place = remember(run.chatId) { MessageScope(null, run.chatId, last = false) }
                         CompositionLocalProvider(LocalMessage provides place) {
-                            AssistantFrame(compactMode) {
+                            AssistantFrame {
                                 ai.vetro.RunAlertButton(run, client.baseUrl, en, notify)
                                 LiveSteps(run, runThink, writing = runText.isNotBlank())
                                 for (gen in run.gens) key(gen.id) { GenMediaCard(gen.shot()) }
@@ -819,7 +855,7 @@ internal fun ChatScreen(
         val bubble = Modifier.vetroFrostedGlass(backdrop, CircleShape, GlassSurfaceKind.Dock, colors.isDark)
         Row(Modifier.align(Alignment.TopCenter).fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-            VetroIconAction(Icons.Rounded.History, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = !showHistorySheet },
+            VetroIconAction(Icons.Rounded.Menu, strings.chatsHistory, { if (compactMode) onOpenHistory() else showHistorySheet = !showHistorySheet },
                 modifier = bubble, size = 48.dp, iconSize = 22.dp, enabled = !isStreaming)
             if (compactMode) {
                 Box(Modifier.weight(1f).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
@@ -1430,7 +1466,6 @@ private fun VetroAssistantBubble(
     en: Boolean = false,
     onCopiedSelection: () -> Unit = {},
     onQuoteSelection: (PendingQuote) -> Unit = {},
-    wide: Boolean = false,
 ) {
     val colors = LocalVetroColors.current
     val strings = vetroStrings()
@@ -1442,7 +1477,7 @@ private fun VetroAssistantBubble(
         }
     }
 
-    AssistantFrame(wide) {
+    AssistantFrame {
             if (text.isNotEmpty()) {
                 ReportSelectionContainer(
                     messageId = messageId,
@@ -1502,20 +1537,11 @@ private fun VetroAssistantBubble(
     }
 }
 
-/** The quiet surface an answer sits on. A phone gives the whole width to the content. */
+/** An answer is plain text on the page: only what the user said is set apart as a message. */
 @Composable
-private fun AssistantFrame(wide: Boolean, content: @Composable ColumnScope.() -> Unit) {
-    val colors = LocalVetroColors.current
-    val hairline = with(LocalDensity.current) { 1f.toDp() }
-    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
-    // The mark sits by the bubble's tail, in the lower left.
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Bottom) {
-        if (!wide) Box(Modifier.size(30.dp).clip(CircleShape).background(colors.accent), contentAlignment = Alignment.Center) {
-            Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(15.dp))
-        }
-        Column(Modifier.widthIn(max = 720.dp).clip(shape).background(colors.bubbleAssistant, shape).border(hairline, colors.rim, shape)
-            .padding(horizontal = if (wide) 13.dp else 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
-    }
+private fun AssistantFrame(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp), content = content)
 }
 
 @Composable

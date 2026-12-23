@@ -24,6 +24,7 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "iroh_secret_key",
     "relay_e2e_key",
     "trust_host_x25519",
+    "mcp_vault_key",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

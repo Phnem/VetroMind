@@ -65,6 +65,8 @@ pub struct AppSettings {
     pub manual_batch_size: Option<u32>,
     pub kv_cache_quant: String, // "f16" | "q8_0" | "q4_0"
     pub download_parallel_connections: usize,
+    /// Mount point of the disk new models are downloaded to; empty means the disk of the data folder.
+    pub download_disk: String,
     pub download_speed_limit_kbps: Option<u64>,
     pub auto_update_engines: bool,
     /// "auto" | "cuda" | "standard": which llama.cpp build to use once the user has chosen one.
@@ -116,6 +118,7 @@ impl Default for AppSettings {
             manual_batch_size: None,
             kv_cache_quant: "f16".to_string(),
             download_parallel_connections: 6,
+            download_disk: String::new(),
             download_speed_limit_kbps: None,
             auto_update_engines: true,
             engine_variant: "auto".to_string(),

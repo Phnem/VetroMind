@@ -37,6 +37,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.launch
 
 /**
  * Главный экран Inference Host (док. 02, раздел 2):
@@ -71,8 +72,43 @@ fun ModelsHubScreen(
     /** Set on a phone: the model is picked among the files of the host. */
     onBackToSources: (() -> Unit)? = null,
     browseHost: (suspend (String) -> ai.vetro.model.HostFolder)? = null,
+    listDisks: (suspend () -> List<HostDisk>)? = null,
+    chooseDisk: (suspend (String) -> List<HostDisk>)? = null,
 ) {
     val colors = LocalVetroColors.current
+    // The host's disks, and whether the choice between them is open. A host that does not list them offers no choice.
+    var disks by remember { mutableStateOf<List<HostDisk>>(emptyList()) }
+    var pickingDisk by remember { mutableStateOf(false) }
+    var diskError by remember { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    LaunchedEffect(selectedHfDetail?.repoId) {
+        if (selectedHfDetail != null) disks = runCatching { listDisks?.invoke() }.getOrNull().orEmpty()
+    }
+    if (pickingDisk && selectedHfDetail != null) CollectionSheet("Диск для моделей", { pickingDisk = false }) {
+        val dismiss = LocalSheetDismiss.current
+        disks.forEach { disk ->
+            val shape = RoundedCornerShape(18.dp)
+            Row(Modifier.fillMaxWidth().background(if (disk.chosen) colors.accentSoft else colors.card, shape)
+                .vetroClickable(shape, hoverColor = colors.fillHover) {
+                    scope.launch {
+                        runCatching { chooseDisk?.invoke(disk.mount) }
+                            .onSuccess { chosen -> chosen?.let { disks = it }; diskError = null; dismiss() }
+                            .onFailure { diskError = it.message }
+                    }
+                }.heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp), tint = if (disk.chosen) colors.accentText else colors.textPrimary)
+                Column(Modifier.weight(1f)) {
+                    Text(disk.mount, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                    Text("свободно ${formatBytes(disk.free)} из ${formatBytes(disk.total)}", color = colors.textSecondary, fontSize = 12.sp)
+                }
+                if (disk.chosen) Icon(MindIcons.Check, null, Modifier.size(17.dp), tint = colors.accentText)
+            }
+        }
+        Text("Выбор действует для следующих загрузок. Уже скачанные модели остаются на месте.",
+            color = colors.textSecondary, fontSize = 13.sp)
+        diskError?.let { Text(it, color = colors.onDanger, fontSize = 13.sp) }
+    }
     var picking by remember { mutableStateOf(false) }
     if (picking && browseHost != null) HostPickerSheet(browseHost, { onImportLocalModel(it.path) }) { picking = false }
     var activeTab by remember { mutableStateOf(0) } // 0 = Обзор, 1 = Мои модели
@@ -305,6 +341,10 @@ fun ModelsHubScreen(
                         )
                     }
                 }
+                disks.firstOrNull { it.chosen }?.let { disk ->
+                    Text("Скачается на ${disk.mount} · свободно ${formatBytes(disk.free)}", color = colors.textSecondary, fontSize = 13.sp)
+                }
+                val pickDisk: (() -> Unit)? = if (disks.size > 1) ({ diskError = null; pickingDisk = true }) else null
                 if (selectedHfDetail.files.isEmpty()) {
                     Text(
                         "В этом репозитории не найдено отдельных файлов .gguf или .safetensors. Попробуйте GGUF-вариант модели.",
@@ -323,6 +363,7 @@ fun ModelsHubScreen(
                             onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
                             dismiss()
                         },
+                        onPickDisk = pickDisk,
                         onDownload = {
                             onStartDownload(
                                 "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: file.kind.uppercase()})",
@@ -388,7 +429,8 @@ private fun SheetSection(title: String) =
     Text(title, color = LocalVetroColors.current.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(start = 6.dp, top = 6.dp))
 
 @Composable
-private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapable: Boolean, onCloud: () -> Unit, onDownload: () -> Unit) {
+private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapable: Boolean, onCloud: () -> Unit,
+                       onPickDisk: (() -> Unit)?, onDownload: () -> Unit) {
     val colors = LocalVetroColors.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.card).padding(14.dp),
@@ -412,6 +454,9 @@ private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapabl
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (cloudCapable) VetroSecondaryButton("Cloud GPU", onCloud, Modifier.weight(1f), height = 42.dp)
             VetroPrimaryButton("Скачать", onDownload, Modifier.weight(1f), height = 42.dp)
+            if (onPickDisk != null) VetroIconAction(Icons.Outlined.FolderOpen, "Выбрать диск для загрузки", onPickDisk,
+                Modifier.background(colors.inset, androidx.compose.foundation.shape.CircleShape),
+                size = 42.dp, iconSize = 20.dp, tint = colors.textPrimary, shape = androidx.compose.foundation.shape.CircleShape)
         }
     }
 }

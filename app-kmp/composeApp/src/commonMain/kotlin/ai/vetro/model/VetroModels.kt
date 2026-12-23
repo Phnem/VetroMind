@@ -721,6 +721,19 @@ data class McpServerRecord(
     val enabled: Boolean = true,
     @SerialName("require_confirm_dangerous") val requireConfirmDangerous: Boolean = true,
     @SerialName("created_at_ms") val createdAtMs: Long = 0,
+    /** Secret values come back from the host masked; sending the mask back keeps the stored value. */
+    val env: Map<String, String> = emptyMap(),
+    val headers: Map<String, String> = emptyMap(),
+)
+
+/** What the host knows about a server: "active", "stopped" or "error", and the weight of its tools. */
+@Serializable
+data class McpServerStatus(
+    val id: String,
+    val state: String,
+    val error: String? = null,
+    val tools: Int? = null,
+    val tokens: Int? = null,
 )
 
 @Serializable

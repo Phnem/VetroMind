@@ -174,6 +174,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/engines", get(engine_catalog))
         .route("/api/v1/engines/install", get(engine_install_status).post(install_engine))
         .route("/api/v1/host/browse", get(browse_host))
+        .route("/api/v1/disks", get(list_disks).put(choose_disk))
         .route("/api/v1/messages/{id}/check", post(check_item))
         .route("/api/v1/models/{id}", delete(delete_model))
         .route("/api/v1/models/{id}/start", post(start_model))
@@ -245,6 +246,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/web/search", post(web_search_handler))
         .route("/api/v1/web/fetch", post(web_fetch_handler))
         .route("/api/v1/mcp/presets", get(mcp_presets))
+        .route("/api/v1/mcp/status", get(mcp_status))
         .route("/api/v1/mcp/servers", get(mcp_list_servers).post(mcp_upsert_server))
         .route("/api/v1/mcp/servers/{id}", delete(mcp_delete_server))
         .route("/api/v1/mcp/servers/{id}/discover", post(mcp_discover_tools))
@@ -432,6 +434,8 @@ async fn put_settings(State(st): State<Arc<AppState>>, Json(mut settings): Json<
     // pointing the host's relay token somewhere else.
     settings.cloud_relay_enabled = before.cloud_relay_enabled;
     settings.cloud_relay_url = before.cloud_relay_url.clone();
+    // Owned by /disks: a client that saves settings it read earlier must not move the downloads back.
+    settings.download_disk = before.download_disk.clone();
     match st.db.save_settings(&settings) {
         Ok(()) => {
             st.backends.scheduler.configure(
@@ -464,6 +468,7 @@ const HOST_ONLY_SECRETS: &[&str] = &[
     "cloudflare_account_id",
     "cloudflare_oauth_client_id",
     "cloudflare_oauth_refresh",
+    "mcp_vault_key",
 ];
 
 fn host_only_secret_refusal(key: &str, addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {
@@ -963,6 +968,100 @@ async fn list_downloads(State(st): State<Arc<AppState>>) -> Response {
     }
 }
 
+/// Mount points of the host's disks with their free and total bytes.
+fn disks() -> Vec<(std::path::PathBuf, u64, u64)> {
+    let mut list: Vec<_> = sysinfo::Disks::new_with_refreshed_list()
+        .list()
+        .iter()
+        .filter(|d| d.total_space() > 0 && !d.is_read_only())
+        .map(|d| (d.mount_point().to_path_buf(), d.available_space(), d.total_space()))
+        .collect();
+    list.sort();
+    list.dedup_by(|a, b| a.0 == b.0);
+    list
+}
+
+/// The disk a folder is on: the longest mount point it lies under.
+fn disk_of<'a>(folder: &std::path::Path, mounts: impl Iterator<Item = &'a std::path::PathBuf>) -> Option<&'a std::path::PathBuf> {
+    // Compared as text with one kind of slash, and only at a folder boundary: `/mnt/data` does not hold `/mnt/database`.
+    let plain = |p: &std::path::Path| {
+        let text = p.to_string_lossy().trim_start_matches(r"\\?\").replace('\\', "/").to_lowercase();
+        format!("{}/", text.trim_end_matches('/'))
+    };
+    let folder = plain(folder);
+    mounts
+        .filter(|m| folder.starts_with(&plain(m)))
+        .max_by_key(|m| m.as_os_str().len())
+}
+
+#[cfg(test)]
+mod disk_tests {
+    use super::disk_of;
+    use std::path::{Path, PathBuf};
+
+    #[test]
+    fn finds_the_disk_a_folder_is_on() {
+        let mounts: Vec<PathBuf> = [r"C:\", r"D:\", "/", "/mnt/data"].into_iter().map(PathBuf::from).collect();
+        let found = |folder: &str| disk_of(Path::new(folder), mounts.iter()).map(|m| m.to_string_lossy().into_owned());
+        assert_eq!(found("D:/Vetro/data"), Some(r"D:\".into()));
+        assert_eq!(found(r"\\?\c:\Users\x"), Some(r"C:\".into()));
+        assert_eq!(found("/mnt/data/models"), Some("/mnt/data".into()));
+        assert_eq!(found("/mnt/database"), Some("/".into()));
+    }
+}
+
+/// Staging and blob folders on the chosen disk. The data folder's own disk keeps the usual ones, and so does a disk
+/// that is no longer connected.
+fn download_dirs(paths: &crate::config::HostPaths, chosen: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+    let usual = (paths.staging_dir.clone(), paths.blobs_dir.clone());
+    if chosen.is_empty() {
+        return usual;
+    }
+    let all = disks();
+    let Some((mount, ..)) = all.iter().find(|d| d.0.to_string_lossy() == chosen) else { return usual };
+    if disk_of(&paths.data_dir, all.iter().map(|d| &d.0)) == Some(mount) {
+        return usual;
+    }
+    let root = mount.join("VetroMind");
+    (root.join("staging"), root.join("blobs").join("sha256"))
+}
+
+fn disk_list(st: &AppState, chosen: &str) -> Vec<serde_json::Value> {
+    let all = disks();
+    let own = disk_of(&st.paths.data_dir, all.iter().map(|d| &d.0)).cloned();
+    let connected = all.iter().any(|d| d.0.to_string_lossy() == chosen);
+    all.iter()
+        .map(|(mount, free, total)| {
+            let name = mount.to_string_lossy();
+            let picked = if connected { name == chosen } else { Some(mount) == own.as_ref() };
+            serde_json::json!({ "mount": name, "free": free, "total": total, "chosen": picked })
+        })
+        .collect()
+}
+
+async fn list_disks(State(st): State<Arc<AppState>>) -> Response {
+    let chosen = st.db.load_settings().unwrap_or_default().download_disk;
+    Json(disk_list(&st, &chosen)).into_response()
+}
+
+#[derive(Deserialize)]
+struct ChooseDiskBody {
+    mount: String,
+}
+
+async fn choose_disk(State(st): State<Arc<AppState>>, Json(body): Json<ChooseDiskBody>) -> Response {
+    // Only a whole disk the host itself listed, never an arbitrary path from the client.
+    if !disks().iter().any(|d| d.0.to_string_lossy() == body.mount) {
+        return err_resp(StatusCode::BAD_REQUEST, "Такого диска на хосте нет".to_string());
+    }
+    let mut settings = st.db.load_settings().unwrap_or_default();
+    settings.download_disk = body.mount;
+    match st.db.save_settings(&settings) {
+        Ok(()) => Json(disk_list(&st, &settings.download_disk)).into_response(),
+        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 #[derive(Deserialize)]
 struct StartDownloadBody {
     model_name: String,
@@ -1056,14 +1155,17 @@ fn spawn_download(st: &Arc<AppState>, rec: DownloadRecord, quant: Option<String>
     let st = st.clone();
     tokio::spawn(async move {
         let settings = st.db.load_settings().unwrap_or_default();
+        // A file already stored is reused where it is instead of being fetched again onto another disk.
+        let stored = rec.expected_sha256.as_ref().is_some_and(|h| st.paths.blobs_dir.join(h.to_lowercase()).is_file());
+        let (staging_dir, blobs_dir) = download_dirs(&st.paths, if stored { "" } else { &settings.download_disk });
         let spec = DownloadSpec {
             id: rec.id.clone(),
             url: rec.url.clone(),
             auth_bearer: st.secrets.get("hf_access_token"),
             expected_size: (rec.total_bytes > 0).then_some(rec.total_bytes),
             expected_sha256: rec.expected_sha256.clone(),
-            staging_dir: st.paths.staging_dir.clone(),
-            blobs_dir: st.paths.blobs_dir.clone(),
+            staging_dir,
+            blobs_dir,
             connections: settings.download_parallel_connections,
             chunk_bytes: DEFAULT_CHUNK_BYTES,
         };
@@ -2054,6 +2156,19 @@ async fn mcp_list_servers(State(st): State<Arc<AppState>>) -> Response {
     }
 }
 
+/// Each server's state, tool count and token weight, from what the host already knows. Connects to nothing.
+async fn mcp_status(State(st): State<Arc<AppState>>) -> Response {
+    let servers = match st.db.with_conn(crate::mcp::list_servers) {
+        Ok(list) => list,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let mut out = Vec::with_capacity(servers.len());
+    for server in &servers {
+        out.push(st.mcp.status(server).await);
+    }
+    Json(out).into_response()
+}
+
 async fn mcp_upsert_server(
     State(st): State<Arc<AppState>>,
     Json(mut rec): Json<crate::mcp::McpServerRecord>,
@@ -2065,6 +2180,18 @@ async fn mcp_upsert_server(
         rec.created_at_ms = chrono::Utc::now().timestamp_millis();
     }
     let rec_id = rec.id.clone();
+    let previous = match st.db.with_conn(|c| crate::mcp::get_server(c, &rec_id)) {
+        Ok(found) => found,
+        Err(e) => return err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    // Secrets are encrypted before anything is written, and only the masked record goes back to the client.
+    let rec = match crate::mcp::vault::protect(rec, previous.as_ref(), || crate::mcp::vault::key(&st.secrets)) {
+        Ok(stored) => stored,
+        Err(e) => return err_resp(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+    if let Some(key) = crate::mcp::vault::existing_key(&st.secrets) {
+        st.mcp.unlock(key);
+    }
     match st.db.with_conn(|c| crate::mcp::upsert_server(c, &rec)) {
         Ok(()) => {
             st.mcp.invalidate_server(&rec_id).await;

@@ -186,6 +186,10 @@ data class EngineInstallStatus(
 @Serializable
 data class HostEntry(val name: String, val path: String, val size: Long = 0, val kind: String = "model")
 
+/** A disk of the host that models can be downloaded to; `chosen` is where the next download goes. */
+@Serializable
+data class HostDisk(val mount: String, val free: Long = 0, val total: Long = 0, val chosen: Boolean = false)
+
 @Serializable
 data class HostFolder(
     val path: String = "",

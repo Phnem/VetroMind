@@ -509,6 +509,13 @@ class VetroHostClient(
         )
     }.body()
 
+    suspend fun downloadDisks(): List<ai.vetro.model.HostDisk> = client.get("$baseUrl/api/v1/disks").checked().body()
+
+    suspend fun chooseDownloadDisk(mount: String): List<ai.vetro.model.HostDisk> = client.put("$baseUrl/api/v1/disks") {
+        contentType(ContentType.Application.Json)
+        setBody(mapOf("mount" to mount))
+    }.checked().body()
+
     suspend fun cancelDownload(id: String) {
         client.post("$baseUrl/api/v1/downloads/$id/cancel")
     }
@@ -847,6 +854,8 @@ class VetroHostClient(
             contentType(ContentType.Application.Json)
             setBody(server)
         }.checked().body()
+
+    suspend fun listMcpStatus(): List<McpServerStatus> = client.get("$baseUrl/api/v1/mcp/status").checked().body()
 
     suspend fun deleteMcpServer(id: String) {
         client.delete("$baseUrl/api/v1/mcp/servers/$id").checked()

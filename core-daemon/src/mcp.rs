@@ -5,12 +5,13 @@
 //! - Классификация опасных инструментов и жёсткое требование явного подтверждения пользователя.
 
 mod http;
+pub mod vault;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use reqwest::Client;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -25,7 +26,8 @@ const STDIO_CALL_TIMEOUT: Duration = Duration::from_secs(45);
 const HTTP_CALL_TIMEOUT: Duration = Duration::from_secs(30);
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(300);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// As stored and as clients see it: secrets are masked, see [`vault`].
+#[derive(Debug, Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct McpServerRecord {
     pub id: String,
     pub name: String,
@@ -37,6 +39,26 @@ pub struct McpServerRecord {
     pub enabled: bool,
     pub require_confirm_dangerous: bool,
     pub created_at_ms: i64,
+    /// Environment of a local server; values are secret.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    /// HTTP headers of a remote server; values are secret.
+    #[serde(default)]
+    pub headers: BTreeMap<String, String>,
+    /// The encrypted secrets. Never leaves the host.
+    #[serde(skip)]
+    pub sealed: String,
+}
+
+/// Whether a server answers, and how much of the model's context its tools take.
+#[derive(Debug, Clone, Serialize)]
+pub struct McpServerStatus {
+    pub id: String,
+    /// "active" | "stopped" | "error"
+    pub state: &'static str,
+    pub error: Option<String>,
+    pub tools: Option<usize>,
+    pub tokens: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,7 +101,7 @@ struct StdioSession {
 }
 
 impl StdioSession {
-    async fn spawn(resolved_cmd: &Path, args: &[String], fingerprint: String) -> Result<Self> {
+    async fn spawn(resolved_cmd: &Path, args: &[String], env: &BTreeMap<String, String>, fingerprint: String) -> Result<Self> {
         let mut cmd = TokioCommand::new(resolved_cmd);
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
@@ -88,6 +110,9 @@ impl StdioSession {
             .env("DO_NOT_TRACK", "1")
             .env("CHROME_DEVTOOLS_MCP_NO_USAGE_STATISTICS", "1")
             .env("CHROME_DEVTOOLS_MCP_NO_UPDATE_CHECKS", "1");
+
+        // After the defaults, so the server's own settings win.
+        cmd.envs(env);
 
         let mut child = cmd
             .args(args)
@@ -207,6 +232,9 @@ struct McpPoolInner {
     sessions: TokioMutex<HashMap<String, Arc<TokioMutex<Option<StdioSession>>>>>,
     tools_cache: TokioMutex<HashMap<String, Arc<index::Catalog>>>,
     tools_dir: std::sync::RwLock<Option<PathBuf>>,
+    key: std::sync::RwLock<Option<vault::Key>>,
+    /// Why a server last failed to connect or list its tools.
+    errors: TokioMutex<HashMap<String, String>>,
 }
 
 impl McpPool {
@@ -253,7 +281,54 @@ impl McpPool {
             .clone()
     }
 
+    /// Gives the pool the key the stored secrets are encrypted with.
+    pub fn unlock(&self, key: vault::Key) {
+        *self.inner.key.write().unwrap() = Some(key);
+    }
+
+    /// What is known about each server, without connecting to anything.
+    pub async fn status(&self, server: &McpServerRecord) -> McpServerStatus {
+        let catalog = self.cached_catalog(server).await;
+        let error = self.inner.errors.lock().await.get(&server.id).cloned().filter(|_| server.enabled);
+        let state = match (server.enabled, &error, &catalog) {
+            (false, ..) => "stopped",
+            (_, Some(_), _) => "error",
+            (_, _, Some(_)) => "active",
+            _ => "stopped",
+        };
+        // About four characters to a token: enough to compare servers and to see a heavy one.
+        let tokens = catalog.as_ref().map(|c| {
+            c.tools.iter()
+                .map(|t| t.name.len() + t.description.chars().count() + t.input_schema.to_string().len())
+                .sum::<usize>() / 4
+        });
+        McpServerStatus { id: server.id.clone(), state, error, tools: catalog.map(|c| c.tools.len()), tokens }
+    }
+
     pub async fn send_jsonrpc(
+        &self,
+        http: &Client,
+        server: &McpServerRecord,
+        method: &str,
+        params: Value,
+    ) -> Result<Value> {
+        let key = *self.inner.key.read().unwrap();
+        let result = match vault::reveal(server, key) {
+            Ok(open) => self.transport(http, &open, method, params).await,
+            Err(e) => Err(e),
+        };
+        // A rejected tool call says nothing about the server; a failed listing does.
+        match &result {
+            Ok(_) => { self.inner.errors.lock().await.remove(&server.id); }
+            Err(e) if method == "tools/list" => {
+                self.inner.errors.lock().await.insert(server.id.clone(), format!("{e:#}"));
+            }
+            Err(_) => {}
+        }
+        result
+    }
+
+    async fn transport(
         &self,
         http: &Client,
         server: &McpServerRecord,
@@ -274,7 +349,7 @@ impl McpPool {
                         resolved = freefall::launcher(http, &tools).await?;
                     }
                 }
-                let fingerprint = server_fingerprint(&resolved, &server.args);
+                let fingerprint = server_fingerprint(&resolved, &server.args, &server.env);
                 let slot = self.slot_for(&server.id).await;
                 let mut guard = slot.lock().await;
 
@@ -292,7 +367,7 @@ impl McpPool {
                 };
 
                 if need_spawn {
-                    let sess = StdioSession::spawn(&resolved, &server.args, fingerprint.clone()).await?;
+                    let sess = StdioSession::spawn(&resolved, &server.args, &server.env, fingerprint.clone()).await?;
                     *guard = Some(sess);
                 }
 
@@ -401,6 +476,7 @@ impl McpPool {
     pub async fn invalidate_server(&self, server_id: &str) {
         self.inner.http.clear(server_id).await;
         self.inner.tools_cache.lock().await.remove(server_id);
+        self.inner.errors.lock().await.remove(server_id);
         let slot = {
             let mut map = self.inner.sessions.lock().await;
             map.remove(server_id)
@@ -465,8 +541,9 @@ impl McpPool {
     }
 }
 
-fn server_fingerprint(resolved: &Path, args: &[String]) -> String {
-    format!("{}|{:?}", resolved.to_string_lossy(), args)
+/// Held in memory only: what a live session was started with.
+fn server_fingerprint(resolved: &Path, args: &[String], env: &BTreeMap<String, String>) -> String {
+    format!("{}|{:?}|{:?}", resolved.to_string_lossy(), args, env)
 }
 
 #[cfg(windows)]
@@ -503,7 +580,18 @@ pub fn init_mcp_schema(conn: &Connection) -> Result<()> {
         );
         "#,
     )?;
+    if conn.prepare("SELECT extra_json FROM mcp_servers LIMIT 0").is_err() {
+        conn.execute("ALTER TABLE mcp_servers ADD COLUMN extra_json TEXT NOT NULL DEFAULT ''", [])?;
+    }
     Ok(())
+}
+
+/// The masked environment and headers and the encrypted secrets, kept in one column.
+#[derive(Default, Serialize, Deserialize)]
+struct Extra {
+    env: BTreeMap<String, String>,
+    headers: BTreeMap<String, String>,
+    sealed: String,
 }
 
 pub fn curated_presets() -> Vec<McpPreset> {
@@ -648,13 +736,17 @@ pub fn curated_presets() -> Vec<McpPreset> {
 
 pub fn list_servers(conn: &Connection) -> Result<Vec<McpServerRecord>> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, description, transport, command, args_json, url, enabled, require_confirm_dangerous, created_at_ms
+        "SELECT id, name, description, transport, command, args_json, url, enabled, require_confirm_dangerous, created_at_ms, extra_json
          FROM mcp_servers ORDER BY created_at_ms DESC",
     )?;
     let rows = stmt.query_map([], |r| {
         let args_str: String = r.get(5)?;
         let args: Vec<String> = serde_json::from_str(&args_str).unwrap_or_default();
+        let extra: Extra = serde_json::from_str(&r.get::<_, String>(10)?).unwrap_or_default();
         Ok(McpServerRecord {
+            env: extra.env,
+            headers: extra.headers,
+            sealed: extra.sealed,
             id: r.get(0)?,
             name: r.get(1)?,
             description: r.get(2)?,
@@ -672,10 +764,11 @@ pub fn list_servers(conn: &Connection) -> Result<Vec<McpServerRecord>> {
 
 pub fn upsert_server(conn: &Connection, rec: &McpServerRecord) -> Result<()> {
     let args_json = serde_json::to_string(&rec.args)?;
+    let extra = serde_json::to_string(&Extra { env: rec.env.clone(), headers: rec.headers.clone(), sealed: rec.sealed.clone() })?;
     conn.execute(
         "INSERT OR REPLACE INTO mcp_servers (
-            id, name, description, transport, command, args_json, url, enabled, require_confirm_dangerous, created_at_ms
-         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10)",
+            id, name, description, transport, command, args_json, url, enabled, require_confirm_dangerous, created_at_ms, extra_json
+         ) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
         params![
             rec.id,
             rec.name,
@@ -687,6 +780,7 @@ pub fn upsert_server(conn: &Connection, rec: &McpServerRecord) -> Result<()> {
             if rec.enabled { 1 } else { 0 },
             if rec.require_confirm_dangerous { 1 } else { 0 },
             rec.created_at_ms,
+            extra,
         ],
     )?;
     Ok(())
@@ -811,6 +905,7 @@ mod tests {
             enabled: true,
             require_confirm_dangerous: true,
             created_at_ms: 1,
+            ..Default::default()
         };
         upsert_server(&conn, &rec).unwrap();
         assert_eq!(list_servers(&conn).unwrap().len(), 1);
@@ -874,6 +969,7 @@ for line in sys.stdin:
             enabled: true,
             require_confirm_dangerous: true,
             created_at_ms: 1,
+            ..Default::default()
         };
         let pool = McpPool::default();
         let client = Client::new();

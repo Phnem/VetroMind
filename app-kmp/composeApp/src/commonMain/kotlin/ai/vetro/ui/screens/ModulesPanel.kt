@@ -50,10 +50,7 @@ internal fun NativeModulesSettingsSection(
     var ragQueryInput by remember { mutableStateOf("") }
     var ragHits by remember { mutableStateOf<List<RagSearchHit>>(emptyList()) }
 
-    var mcpPresets by remember { mutableStateOf<List<McpPreset>>(emptyList()) }
-    var mcpServers by remember { mutableStateOf<List<McpServerRecord>>(emptyList()) }
-    var discoveredByServer by remember { mutableStateOf<Map<String, List<McpDiscoveredTool>>>(emptyMap()) }
-    var pendingDangerCall by remember { mutableStateOf<Pair<McpServerRecord, McpDiscoveredTool>?>(null) }
+    var showMcp by remember { mutableStateOf(false) }
     var nativeTools by remember { mutableStateOf<List<NativeToolStatus>>(emptyList()) }
     var installingToolId by remember { mutableStateOf<String?>(null) }
     var skillsCount by remember { mutableStateOf(0) }
@@ -79,10 +76,6 @@ internal fun NativeModulesSettingsSection(
     ) {
         if (settings.moduleGraftEnabled) graftStatus = runCatching { client.graftStatus() }.getOrNull()
         if (settings.moduleRagEnabled) ragSources = runCatching { client.listRagSources() }.getOrDefault(emptyList())
-        if (settings.moduleMcpEnabled) {
-            mcpPresets = runCatching { client.listMcpPresets() }.getOrDefault(emptyList())
-            mcpServers = runCatching { client.listMcpServers() }.getOrDefault(emptyList())
-        }
         nativeTools = runCatching { client.listNativeBinaries() }.getOrDefault(emptyList())
         skillsCount = runCatching { client.listSkills().size }.getOrDefault(0)
         if (settings.moduleKvCacheEnabled) kvSnapshots = runCatching { client.listKvSnapshots() }.getOrDefault(emptyList())
@@ -287,89 +280,14 @@ internal fun NativeModulesSettingsSection(
                 }
             }
         }
-        if (settings.moduleMcpEnabled && local) {
-            Column(
-                modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Text("Быстрое добавление (ленивый запуск)", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    mcpPresets.forEach { p ->
-                        MotionOutlinedButton(onClick = {
-                            scope.launch {
-                                runCatching {
-                                    client.saveMcpServer(
-                                        McpServerRecord(
-                                            name = p.name,
-                                            description = p.description,
-                                            transport = p.transport,
-                                            command = p.command,
-                                            args = p.args,
-                                            enabled = true,
-                                            requireConfirmDangerous = true,
-                                        ),
-                                    )
-                                }.onSuccess {
-                                    mcpServers = client.listMcpServers()
-                                    onToast("MCP-сервер «${p.name}» добавлен")
-                                }.onFailure { onToast("Ошибка MCP: ${it.message}") }
-                            }
-                        }) { Text("+ ${p.name}", fontSize = 12.sp) }
-                    }
-                }
-                mcpServers.forEach { srv ->
-                    Column(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.card).padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text(srv.name, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text("${srv.transport}: ${srv.command} ${srv.args.joinToString(" ")}", color = colors.textMuted, fontSize = 11.sp)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                MotionOutlinedButton(onClick = {
-                                    scope.launch {
-                                        runCatching { client.discoverMcpTools(srv.id) }
-                                            .onSuccess { tools ->
-                                                discoveredByServer = discoveredByServer + (srv.id to tools)
-                                                onToast("Найдено инструментов MCP: ${tools.size}")
-                                            }
-                                            .onFailure { onToast("Ошибка опроса MCP: ${it.message}") }
-                                    }
-                                }) { Text("Инструменты", fontSize = 11.sp) }
-                                MotionTextButton(onClick = {
-                                    scope.launch {
-                                        runCatching { client.deleteMcpServer(srv.id) }
-                                        mcpServers = runCatching { client.listMcpServers() }.getOrDefault(mcpServers)
-                                    }
-                                }) { Text("Удалить", color = colors.onDanger, fontSize = 11.sp) }
-                            }
-                        }
-                        discoveredByServer[srv.id]?.forEach { t ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                Text(
-                                    (if (t.dangerous) "⚠ " else "• ") + "${t.name} — ${t.description.take(80)}",
-                                    color = if (t.dangerous) colors.onWarning else colors.textSecondary,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                MotionTextButton(onClick = {
-                                    if (t.dangerous) {
-                                        pendingDangerCall = srv to t
-                                    } else {
-                                        scope.launch {
-                                            runCatching { client.callMcpTool(srv.id, t.name, confirmedByUser = false) }
-                                                .onSuccess { onToast("MCP ${t.name}: выполнено за ${it.durationMs} мс") }
-                                                .onFailure { onToast("MCP ошибка: ${it.message}") }
-                                        }
-                                    }
-                                }) { Text("Вызвать", fontSize = 11.sp) }
-                            }
-                        }
-                    }
-                }
-            }
+        if (settings.moduleMcpEnabled) {
+            // The servers have one screen of their own, the same one the chat opens with /mcp.
+            ai.vetro.ui.components.VetroSecondaryButton(
+                if (voiceLang == "en") "MCP servers" else "Серверы MCP", { showMcp = true }, Modifier.fillMaxWidth())
+        }
+        if (showMcp) {
+            McpManager(client, local, settings.moduleMcpEnabled, voiceLang == "en",
+                enable = { onUpdateSettings(settings.copy(moduleMcpEnabled = true)) }, close = { showMcp = false })
         }
 
         HorizontalDivider(color = colors.divider)
@@ -458,36 +376,6 @@ internal fun NativeModulesSettingsSection(
     }
 
     // Явное подтверждение опасной MCP-операции
-    pendingDangerCall?.let { (srv, tool) ->
-        VetroAlertDialog(
-            onDismissRequest = { pendingDangerCall = null },
-            containerColor = colors.surfaceRaised,
-            title = { Text("Подтвердить опасный вызов MCP?", color = colors.textPrimary) },
-            text = {
-                Text(
-                    "Сервер: ${srv.name}\nИнструмент: ${tool.name}\n${tool.dangerReason ?: "Возможны побочные эффекты."}",
-                    color = colors.textSecondary,
-                    fontSize = 13.sp,
-                )
-            },
-            confirmButton = {
-                MotionButton(
-                    onClick = {
-                        pendingDangerCall = null
-                        scope.launch {
-                            runCatching { client.callMcpTool(srv.id, tool.name, confirmedByUser = true) }
-                                .onSuccess { onToast("MCP ${tool.name}: выполнено (${it.durationMs} мс)") }
-                                .onFailure { onToast("Ошибка MCP: ${it.message}") }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.dangerActionFill, contentColor = colors.onDangerAction),
-                ) { Text("Подтвердить выполнение") }
-            },
-            dismissButton = {
-                MotionTextButton(onClick = { pendingDangerCall = null }) { Text("Отмена") }
-            },
-        )
-    }
 }
 
 @Composable
