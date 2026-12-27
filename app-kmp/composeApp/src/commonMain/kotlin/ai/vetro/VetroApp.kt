@@ -832,6 +832,24 @@ private fun HostSession(
             return@VetroTheme
         }
 
+        if (hostConnected && profile.local) {
+            // A phone that pairs from Vetro Collection turns narration mode on, whichever of the QR codes it scanned.
+            LaunchedEffect(client) {
+                var known: Set<String>? = null
+                while (true) {
+                    runCatching { client.listPairedClients() }.getOrNull()?.let { clients ->
+                        val phones = clients.filter { !it.revoked && "vca" in it.scopes }.map { it.id }.toSet()
+                        if (known?.let { seen -> (phones - seen).isNotEmpty() } == true) {
+                            showQrModal = false
+                            showVca = true
+                        }
+                        known = phones
+                    }
+                    delay(3_000)
+                }
+            }
+        }
+
         if (hostConnected && showVca) {
             WithUpdateBanner { VcaScreen(client, strings.langCode == "en") { showVca = false } }
             return@VetroTheme
