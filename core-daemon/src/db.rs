@@ -1086,6 +1086,14 @@ impl Database {
         Ok(id)
     }
 
+    /// What the client asked to be allowed to do when it paired.
+    pub fn client_scopes(&self, id: &str) -> Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let json: String =
+            conn.query_row("SELECT scopes_json FROM paired_clients WHERE id = ?1", params![id], |r| r.get(0))?;
+        Ok(serde_json::from_str(&json)?)
+    }
+
     pub fn list_paired_clients(&self) -> Result<Vec<PairedClientRecord>> {
         let conn = self.conn.lock().unwrap();
         let mut stmt = conn.prepare(

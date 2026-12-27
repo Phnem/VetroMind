@@ -303,6 +303,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::agent::routes())
         .merge(crate::generation::routes())
         .merge(crate::sites::routes())
+        .merge(crate::vca::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
 }
@@ -417,14 +418,17 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
         .and_then(|v| v.strip_prefix("Bearer "))
         .map(str::trim)
         .filter(|t| !t.is_empty());
-    let known = token
+    let client = token
         .map(PairingManager::token_hash)
-        .and_then(|hash| st.db.authenticate_client(&hash).ok().flatten())
-        .is_some();
-    if known {
-        next.run(req).await
-    } else {
-        err_resp(StatusCode::UNAUTHORIZED, "Устройство не сопряжено с этим хостом. Отсканируйте QR-код на ПК")
+        .and_then(|hash| st.db.authenticate_client(&hash).ok().flatten());
+    let Some(client) = client else {
+        return err_resp(StatusCode::UNAUTHORIZED, "Устройство не сопряжено с этим хостом. Отсканируйте QR-код на ПК");
+    };
+    // A Vetro Collection phone paired to have books narrated, not to use this PC.
+    match st.db.client_scopes(&client) {
+        Ok(scopes) if !scopes.iter().any(|s| s == crate::vca::SCOPE) => next.run(req).await,
+        Ok(_) if path.starts_with("/api/v1/vca/") => next.run(req).await,
+        _ => err_resp(StatusCode::FORBIDDEN, "Это подключение открывает только озвучку книг"),
     }
 }
 

@@ -38,6 +38,7 @@ mod tool_binaries;
 mod trust;
 mod updater;
 mod voice;
+mod vca;
 mod runtime_updates;
 mod webfetch;
 mod workspaces;
@@ -161,6 +162,9 @@ async fn main() -> Result<()> {
     if settings.lan_remote_enabled {
         sync_lan_listener(&state, true).await;
     }
+
+    // Books a phone asked for before the daemon was last closed carry on.
+    vca::kick(state.clone());
 
     state.backends.scheduler.configure(
         settings.do_not_disturb,

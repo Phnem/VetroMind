@@ -47,6 +47,17 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 keyring = { version = "3", features = ["windows-native"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
+# Narrated books leave as Ogg Opus. Both are pure Rust, so no C toolchain or ffmpeg is needed.
+[dependencies.unsafe-libopus]
+version = "0.2"
+
+[dependencies.ogg]
+version = "0.9"
+
+# libopus is far too slow unoptimised, and the debug build ships a local host too.
+[profile.dev.package.unsafe-libopus]
+opt-level = 3
+
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
 
