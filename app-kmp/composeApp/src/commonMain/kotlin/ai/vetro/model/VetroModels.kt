@@ -529,6 +529,26 @@ data class PairedClientRecord(
     @SerialName("access_token") val accessToken: String? = null,
 )
 
+/** A book a Vetro Collection phone asked this PC to narrate. */
+@Serializable
+data class VcaJob(
+    val id: String,
+    val title: String,
+    val stage: String,
+    val error: String? = null,
+    val model: String? = null,
+    val device: String? = null,
+    @SerialName("total_chars") val totalChars: Long = 0,
+    @SerialName("done_chars") val doneChars: Long = 0,
+    @SerialName("download_done") val downloadDone: Long = 0,
+    @SerialName("download_total") val downloadTotal: Long = 0,
+    @SerialName("eta_seconds") val etaSeconds: Long? = null,
+    val chapters: List<VcaChapter> = emptyList(),
+)
+
+@Serializable
+data class VcaChapter(val title: String = "", val bytes: Long = 0)
+
 @Serializable
 data class NetworkDiagnosticItem(
     val route: String,

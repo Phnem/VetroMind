@@ -55,7 +55,7 @@ private enum class Proof { Idle, Running, Passed, Failed }
  * "configured": the host sends a request out through the Worker and answers it itself.
  */
 @Composable
-internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -> Unit) {
+internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onNarration: () -> Unit, onReady: () -> Unit) {
     val colors = LocalVetroColors.current
     val backdrop = rememberVetroBackdrop()
     val scope = rememberCoroutineScope()
@@ -147,6 +147,12 @@ internal fun RemoteSetupGate(client: VetroHostClient, en: Boolean, onReady: () -
                     else "Нужны все три пути: так телефон работает и дома, и на улице, и за любым роутером. " +
                         "Приложение откроется, как только каждый из них будет проверен.",
                     color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp,
+                )
+                // Narrating a book for Vetro Collection needs none of the routes below to be set up by hand.
+                VetroSecondaryButton(
+                    if (en) "Audiobooks for Vetro Collection" else "Озвучка книг для Vetro Collection",
+                    onNarration,
+                    Modifier.fillMaxWidth(), height = 42.dp,
                 )
 
                 val current = status

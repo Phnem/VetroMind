@@ -114,6 +114,7 @@ fun PairingQrDialog(
     backdrop: VetroBackdropState,
     onRegenerate: () -> Unit,
     onEnableLan: (() -> Unit)? = null,
+    onNarration: (() -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val colors = LocalVetroColors.current
@@ -342,6 +343,13 @@ fun PairingQrDialog(
                         }
                     },
                     modifier = Modifier.weight(1f),
+                )
+            }
+            if (onNarration != null) {
+                VetroSecondaryButton(
+                    text = if (strings.langCode == "en") "Audiobooks for Vetro Collection" else "Озвучка книг для Vetro Collection",
+                    onClick = onNarration,
+                    modifier = Modifier.fillMaxWidth(),
                 )
             }
         }

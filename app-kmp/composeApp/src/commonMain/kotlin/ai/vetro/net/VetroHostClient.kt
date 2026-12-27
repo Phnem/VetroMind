@@ -758,6 +758,10 @@ class VetroHostClient(
     suspend fun revokePairedClient(id: String) {
         client.delete("$baseUrl/api/v1/pairing/clients/$id")
     }
+    suspend fun vcaJobs(): List<VcaJob> = client.get("$baseUrl/api/v1/vca/jobs").checked().body()
+    suspend fun deleteVcaJob(id: String) {
+        client.delete("$baseUrl/api/v1/vca/jobs/$id").checked()
+    }
     suspend fun networkDiagnostics(): NetworkDiagnosticsReport =
         client.get("$baseUrl/api/v1/network/diagnostics").body()
     suspend fun updatesStatus(): List<ComponentUpdateStatus> =

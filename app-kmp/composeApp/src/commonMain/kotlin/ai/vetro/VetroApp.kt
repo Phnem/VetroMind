@@ -261,6 +261,7 @@ private fun HostSession(
 
     var activeSection by remember { mutableStateOf(NavSection.Chat) }
     var showMcpManager by remember { mutableStateOf(false) }
+    var showVca by remember { mutableStateOf(false) }
     var historyVisible by remember { mutableStateOf(false) }
     var showSearch by remember { mutableStateOf(false) }
     var settingsPage by remember { mutableIntStateOf(0) }
@@ -831,8 +832,15 @@ private fun HostSession(
             return@VetroTheme
         }
 
+        if (hostConnected && showVca) {
+            WithUpdateBanner { VcaScreen(client, strings.langCode == "en") { showVca = false } }
+            return@VetroTheme
+        }
+
         if (hostConnected && !remoteReady) {
-            WithUpdateBanner { RemoteSetupGate(client, strings.langCode == "en") { remoteReady = true } }
+            WithUpdateBanner {
+                RemoteSetupGate(client, strings.langCode == "en", onNarration = { showVca = true }) { remoteReady = true }
+            }
             return@VetroTheme
         }
 
@@ -1662,6 +1670,12 @@ private fun HostSession(
                                             statusToast = it.message
                                         }
                                 }
+                            }
+                        } else null,
+                        onNarration = if (profile.local) {
+                            {
+                                showQrModal = false
+                                showVca = true
                             }
                         } else null,
                         onDismiss = { showQrModal = false },
