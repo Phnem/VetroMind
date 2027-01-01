@@ -5,6 +5,12 @@ import kotlinx.serialization.Serializable
 
 internal const val LOCAL_HOST = "http://127.0.0.1:11435"
 
+/**
+ * The address of a device that went into the app without a computer. Nothing can listen there: an app may not take a
+ * port this low on a phone, and the request never leaves the device. So the app is simply without a link.
+ */
+internal const val NO_HOST = "http://127.0.0.1:1"
+
 @Serializable
 internal data class DeviceConnection(
     val role: String = "unset",
@@ -27,6 +33,7 @@ internal data class DeviceConnection(
 ) {
     val design get() = if (newDesign) VetroDesign.Next else VetroDesign.Classic
     val local get() = role == "inference_host"
+    val alone get() = role == "remote_client" && address == NO_HOST
     val endpoint get() = if (local) LOCAL_HOST else address
     val hasLanguage get() = language == "en" || language == "ru"
 
@@ -85,6 +92,8 @@ internal fun hostOrigin(raw: String): String? {
 internal fun hostFailureHint(origin: String, lang: String, cause: Throwable): String {
     if (cause is IllegalStateException && cause.message?.contains("Vetro") == true)
         return cause.message.orEmpty()
+    if (origin == NO_HOST) return if (lang == "en") "No computer is connected. Connect one in Settings."
+        else "Компьютер не подключён. Подключить его можно в настройках."
     val usb = origin == LOCAL_HOST && !isInferenceHostSupported()
     if (cause is IllegalStateException && cause.message?.contains("QR") == true)
         return if (lang == "en") "This device is not paired with the host. Scan the QR code shown on the PC."

@@ -155,6 +155,10 @@ internal fun VetroApp(host: LocalHost? = null) {
                         startNow = false
                         select(profile.copy(role = "remote_client", address = address, token = token, tunnel = tunnel, themeChosen = true))
                     },
+                    onEnterAlone = {
+                        startNow = false
+                        select(profile.copy(role = "remote_client", address = NO_HOST, token = "", tunnel = "", themeChosen = true))
+                    },
                 ) }
             }
         } else {
@@ -218,7 +222,10 @@ private fun HostSession(
     var hostError by remember { mutableStateOf<String?>(null) }
     var statusToast by remember { mutableStateOf<String?>(null) }
 
-    var settings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
+    // With no computer there is nothing to wait for: the app opens as it stands when the link is lost.
+    var settings by remember {
+        mutableStateOf(AppSettings(darkTheme = profile.darkTheme).let { if (profile.alone) it.copy(deviceRole = profile.role) else it })
+    }
     var hardware by remember { mutableStateOf<HardwareSnapshot?>(null) }
     var backends by remember { mutableStateOf<List<BackendStatus>>(emptyList()) }
     var secretStatuses by remember { mutableStateOf<List<SecretStatus>>(emptyList()) }
@@ -427,7 +434,7 @@ private fun HostSession(
 
     // A phone that was away comes back to the chat it left, not to a different screen: the link is restored
     // behind it, and what happened meanwhile slides in.
-    var hasScreen by remember(client) { mutableStateOf(false) }
+    var hasScreen by remember(client) { mutableStateOf(profile.alone) }
     var restoring by remember(client) { mutableStateOf(cache != null) }
     var showSaved by remember(client) { mutableStateOf(false) }
     var arrived by remember(client) { mutableStateOf(emptySet<String>()) }

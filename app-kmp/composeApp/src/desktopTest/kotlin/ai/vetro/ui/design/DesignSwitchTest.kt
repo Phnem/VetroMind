@@ -3,6 +3,8 @@ package ai.vetro.ui.design
 import ai.vetro.NavSection
 import ai.vetro.ui.i18n.LocalStrings
 import ai.vetro.ui.i18n.RuStrings
+import ai.vetro.ui.screens.HOLD_TO_ENTER_MS
+import ai.vetro.ui.screens.NextConnectStep
 import ai.vetro.ui.screens.NextStarters
 import ai.vetro.ui.theme.VetroTheme
 import androidx.compose.runtime.Composable
@@ -74,6 +76,23 @@ class DesignSwitchTest {
         assertEquals(draft, typed())
         assertEquals(before, place())
         assertContentEquals(classic, film.picture(), "The classic chat is not what it was before")
+    }
+
+    @Test
+    fun onlyAVeryLongPressOfScanGoesInAlone() {
+        val done = mutableListOf<String>()
+        design = VetroDesign.Next
+        film(844) {
+            NextConnectStep(false, false, false, {}, null, true, {}, {}, "", {}, false, null, {}, null, { done += "scan" }, null, { done += "alone" })
+        }.use { film ->
+            film.roll(60)
+            film.tap(RuStrings.scanQrAction, held = 1_500)
+            film.roll(5)
+            assertEquals(listOf("scan"), done, "A shorter press is still a click")
+            film.tap(RuStrings.scanQrAction, held = HOLD_TO_ENTER_MS + 400)
+            film.roll(5)
+            assertEquals(listOf("scan", "alone"), done, "The scanner must not open after the long press")
+        }
     }
 
     @Test

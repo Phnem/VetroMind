@@ -36,11 +36,13 @@ internal class Film(
         if (pace > 0) Thread.sleep(pace)
     }
 
-    /** Touches the control called [label] and lets go of it. */
-    fun tap(label: String) {
+    /** Touches the control called [label] and lets go of it, after [held] milliseconds of real time if they are given. */
+    fun tap(label: String, held: Long = 0) {
         val finger = scene.place(label)
         scene.sendPointerEvent(PointerEventType.Press, finger, timeMillis = time / 1_000_000, type = PointerType.Touch)
         roll(2)
+        val end = System.nanoTime() + held * 1_000_000
+        while (System.nanoTime() < end) { Thread.sleep(33); roll(1) }
         scene.sendPointerEvent(PointerEventType.Release, finger, timeMillis = time / 1_000_000, type = PointerType.Touch)
     }
 

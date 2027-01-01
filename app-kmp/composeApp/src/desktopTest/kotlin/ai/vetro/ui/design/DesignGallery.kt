@@ -253,7 +253,7 @@ fun fits(vram: Int, model: Int) = model <= vram - 1
         for ((name, step) in listOf("language" to OnboardingStep.Language, "theme" to OnboardingStep.Theme, "connect" to OnboardingStep.Connect))
             addAll(both("onboarding-$name") { _ ->
                 // The classic steps have always been drawn in the dark here; the new ones follow the theme of the picture.
-                VetroOnboardingFlow(step, "ru", !isNext || LocalVetroColors.current.isDark, onLanguagePicked = {}, onThemePicked = {}, onSelectInferenceHost = {}, onConnectRemoteClient = { _, _, _ -> })
+                VetroOnboardingFlow(step, "ru", !isNext || LocalVetroColors.current.isDark, onLanguagePicked = {}, onThemePicked = {}, onSelectInferenceHost = {}, onConnectRemoteClient = { _, _, _ -> }, onEnterAlone = {})
             })
         addAll(both("sheet") { phone ->
             Shell(phone, NavSection.System) {
@@ -268,7 +268,7 @@ fun fits(vram: Int, model: Int) = model <= vram - 1
         })
         add(GalleryCase("connect-phone", PW, PH, design = VetroDesign.Next) {
             NextOnboardingStage(OnboardingStep.Connect, LocalVetroColors.current.isDark, false, {}) {
-                NextConnectStep(false, false, false, {}, null, true, {}, {}, "192.168.1.42:11435", {}, false, "Компьютер не отвечает. Проверьте, что Vetro Mind на нём открыт.", {}, {}, {}, {})
+                NextConnectStep(false, false, false, {}, null, true, {}, {}, "192.168.1.42:11435", {}, false, "Компьютер не отвечает. Проверьте, что Vetro Mind на нём открыт.", {}, {}, {}, {}, {})
             }
         })
         add(GalleryCase("hub-phone", PW, 1100, design = VetroDesign.Next) {

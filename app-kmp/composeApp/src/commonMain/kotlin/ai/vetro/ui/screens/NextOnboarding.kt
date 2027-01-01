@@ -178,7 +178,7 @@ internal fun NextConnectStep(
     canBeHost: Boolean, host: Boolean, onHost: (Boolean) -> Unit,
     hardware: String?, autoStart: Boolean, onAutoStart: (Boolean) -> Unit, startHost: () -> Unit,
     address: String, onAddress: (String) -> Unit, busy: Boolean, error: String?,
-    connect: () -> Unit, connectUsb: (() -> Unit)?, scan: () -> Unit, paste: (() -> Unit)?,
+    connect: () -> Unit, connectUsb: (() -> Unit)?, scan: () -> Unit, paste: (() -> Unit)?, enterAlone: () -> Unit,
 ) {
     val strings = if (en) EnStrings else RuStrings
     val tones = LocalDesignTones.current
@@ -212,7 +212,7 @@ internal fun NextConnectStep(
                 }
             }
             MainButton(if (busy) { if (en) "Connecting…" else "Подключаюсь…" } else if (en) "Connect" else "Подключиться", !busy) { focus.clearFocus(); connect() }
-            NextButton(strings.scanQrAction, scan, Modifier.fillMaxWidth(), MindIcons.Scan, !busy, 48.dp, Weight.Quiet)
+            NextButton(strings.scanQrAction, scan, Modifier.fillMaxWidth().heldLong(!busy, enterAlone), MindIcons.Scan, !busy, 48.dp, Weight.Quiet)
         }
     }
 }

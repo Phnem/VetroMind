@@ -73,6 +73,15 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.BiasAlignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -107,6 +116,7 @@ fun VetroOnboardingFlow(
     onThemePicked: (Boolean) -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
     onConnectRemoteClient: (hostUrl: String, token: String, tunnel: String) -> Unit,
+    onEnterAlone: () -> Unit,
 ) {
     var step by remember { mutableStateOf(initialStep) }
     var chosenLang by remember { mutableStateOf(if (initialLanguage == "en") "en" else "ru") }
@@ -154,6 +164,7 @@ fun VetroOnboardingFlow(
                 onBack = { step = OnboardingStep.Theme },
                 onSelectInferenceHost = onSelectInferenceHost,
                 onConnectRemoteClient = onConnectRemoteClient,
+                onEnterAlone = onEnterAlone,
             )
         }
     } }
@@ -703,6 +714,7 @@ private fun ConnectHeroStep(
     onBack: () -> Unit,
     onSelectInferenceHost: (autoStart: Boolean) -> Unit,
     onConnectRemoteClient: (hostUrl: String, token: String, tunnel: String) -> Unit,
+    onEnterAlone: () -> Unit,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
     val canBeHost = isInferenceHostSupported()
@@ -804,7 +816,7 @@ private fun ConnectHeroStep(
             hardware?.let { pc -> "${pc.ramTotalMb / 1024} GB RAM · " + (pc.gpus.firstOrNull()?.let { "${it.name} (${it.vramTotalMb / 1024} GB)" } ?: "CPU") },
             autoStart, { autoStart = it }, { onSelectInferenceHost(autoStart) },
             hostUrlInput, { hostUrlInput = it; statusError = null }, pairingBusy, statusError, { connect(hostUrlInput, false) },
-            { connect("usb", false) }.takeIf { !canBeHost && !hostUrlInput.equals("usb", true) }, { showQrScanner = true }, pasteCode)
+            { connect("usb", false) }.takeIf { !canBeHost && !hostUrlInput.equals("usb", true) }, { showQrScanner = true }, pasteCode, onEnterAlone)
         if (showQrScanner) QrScannerOverlay(onScanned = { connect(it, true) }, onDismiss = { showQrScanner = false })
     }
 
@@ -821,7 +833,7 @@ private fun ConnectHeroStep(
                             .fillMaxHeight()
                             .padding(16.dp)
                             .clip(RoundedCornerShape(32.dp))
-                            .background(Color(0xFF124AA3)),
+                            .background(HeroDusk),
                     ) {
                         HeroArtworkLayer(heroBitmap, language, onBack)
                     }
@@ -860,34 +872,23 @@ private fun ConnectHeroStep(
                             onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                             onOpenQr = { showQrScanner = true },
+                            onEnterAlone = onEnterAlone,
                             onPasteCode = pasteCode,
                         )
                     }
                 }
             } else {
-                val artHeight = (maxHeight * .596f).coerceIn(300.dp, 760.dp)
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .verticalScroll(rememberScrollState()),
-                ) {
-                    val heroShape = RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(artHeight)
-                            .clip(heroShape)
-                            .background(Color(0xFF124AA3)),
-                    ) {
-                        HeroArtworkLayer(heroBitmap, language, onBack)
-                    }
-
+                val tall = maxHeight
+                val heroShape = RoundedCornerShape(bottomStart = 32.dp, bottomEnd = 32.dp)
+                HeroOverControls(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).heightIn(min = tall), hero = {
+                    Box(Modifier.fillMaxSize().clip(heroShape).background(HeroDusk)) { HeroArtworkLayer(heroBitmap, language, onBack) }
+                }, controls = {
                     ConnectControlsBlock(
                         modifier = Modifier
                             .fillMaxWidth()
                             .navigationBarsPadding()
                             .imePadding()
-                            .padding(horizontal = 28.dp, vertical = 24.dp),
+                            .padding(horizontal = 24.dp, vertical = 16.dp),
                         language = language,
                         isDark = isDark,
                         canBeHost = canBeHost,
@@ -912,9 +913,10 @@ private fun ConnectHeroStep(
                         onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                         onOpenQr = { showQrScanner = true },
+                        onEnterAlone = onEnterAlone,
                         onPasteCode = pasteCode,
                     )
-                }
+                })
             }
         }
 
@@ -927,52 +929,77 @@ private fun ConnectHeroStep(
     }
 }
 
+/** The colour of the picture's sky, for the moment before it is there and for the veil under the words. */
+private val HeroDusk = Color(0xFF2A3346)
+
+/** How long the scan button is held to go into the app with no computer. Nothing on the screen tells about it. */
+internal const val HOLD_TO_ENTER_MS = 10_000L
+
+/**
+ * A press of [HOLD_TO_ENTER_MS] does [act]; a shorter one stays an ordinary click. It only watches the finger and lets
+ * it wander, and takes the release after the long press for itself, so that the click does not follow.
+ */
+@Composable
+internal fun Modifier.heldLong(enabled: Boolean, act: () -> Unit): Modifier {
+    val now by rememberUpdatedState(act)
+    val haptic = LocalHapticFeedback.current
+    return if (!enabled) this else pointerInput(Unit) {
+        awaitEachGesture {
+            val finger = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial).id
+            val released = withTimeoutOrNull(HOLD_TO_ENTER_MS) {
+                while (awaitPointerEvent(PointerEventPass.Initial).changes.any { it.id == finger && it.pressed }) Unit
+                true
+            }
+            if (released == null) {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                now()
+                do {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    event.changes.forEach { it.consume() }
+                } while (event.changes.any { it.pressed })
+            }
+        }
+    }
+}
+
+/** The picture above, the controls below: it fills exactly what they leave, and only a screen too low for both is scrolled. */
+@Composable
+private fun HeroOverControls(modifier: Modifier, hero: @Composable () -> Unit, controls: @Composable () -> Unit) =
+    Layout({ Box { hero() }; Box { controls() } }, modifier) { parts, limits ->
+        val below = parts[1].measure(Constraints.fixedWidth(limits.maxWidth))
+        val rest = (limits.minHeight - below.height).coerceAtLeast(184.dp.roundToPx())
+        val above = parts[0].measure(Constraints.fixed(limits.maxWidth, rest))
+        layout(limits.maxWidth, rest + below.height) {
+            above.place(0, 0)
+            below.place(0, rest)
+        }
+    }
+
 @Composable
 private fun BoxScope.HeroArtworkLayer(
     heroBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     language: String,
     onBack: () -> Unit,
 ) {
-    val cobalt = Color(0xFF19499A)
-    BoxWithConstraints(Modifier.fillMaxSize().background(cobalt)) {
-        val compact = maxHeight < 425.dp
-        val headline = if (compact) 33 else if (maxWidth < 380.dp) 42 else 47
-        val left = if (compact) 24.dp else 30.dp
-        val top = if (compact) 56.dp else (maxHeight * .23f).coerceIn(94.dp, 168.dp)
-        val art = Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(if (compact) .61f else .57f)
-        if (heroBitmap != null) {
-            Image(bitmap = heroBitmap, contentDescription = null, contentScale = ContentScale.Crop,
-                alignment = Alignment.BottomCenter, modifier = art)
-            Box(art.background(Brush.verticalGradient(0f to cobalt, .235f to cobalt, .43f to Color.Transparent)))
+    BoxWithConstraints(Modifier.fillMaxSize().background(HeroDusk)) {
+        // The picture takes what the controls leave, so the words follow its height.
+        val headline = when {
+            maxHeight < 250.dp -> 26
+            maxHeight < 360.dp || maxWidth < 340.dp -> 34
+            maxHeight < 480.dp -> 42
+            else -> 47
         }
-        // Separate sky and illustration so the type remains live at any screen ratio.
-        Canvas(Modifier.fillMaxSize()) {
-            fun cloud(x: Float, y: Float, width: Float) {
-                val w = size.width * width
-                val base = Offset(size.width * x, size.height * y)
-                fun puff(cx: Float, r: Float) {
-                    drawArc(Color.White, 180f, 180f, true,
-                        base + Offset((cx-r)*w, -r*w), androidx.compose.ui.geometry.Size(2*r*w, 2*r*w))
-                }
-                puff(.18f, .18f)
-                puff(.47f, .32f)
-                puff(.8f, .2f)
-                drawRect(Color(0xFFD4EDF5), base - Offset(0f,w*.03f), androidx.compose.ui.geometry.Size(w,w*.03f))
-            }
-            if (!compact) {
-                cloud(-.08f,.21f,.26f)
-                cloud(.415f,.165f,.18f)
-                cloud(.69f,.28f,.38f)
-            }
-            cloud(.845f,.415f,.25f)
-        }
-        Column(Modifier.padding(start = left, end = 12.dp, top = top).widthIn(max = 340.dp)) {
+        if (heroBitmap != null) Image(bitmap = heroBitmap, contentDescription = null, contentScale = ContentScale.Crop,
+            // The house with the lit window stays in view at any ratio.
+            alignment = BiasAlignment(.4f, .72f), modifier = Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to HeroDusk.copy(.72f), .55f to HeroDusk.copy(.30f), .8f to Color.Transparent)))
+        Column(Modifier.statusBarsPadding().padding(start = 24.dp, end = 12.dp, top = 52.dp).widthIn(max = 340.dp)) {
             Text("VETRO MIND.\nLOCAL AI.\nPOWERED BY PC.", color = Color.White, fontFamily = heroFont(),
                 fontSize = headline.sp, lineHeight = (headline * .98f).sp, letterSpacing = .1.sp)
-            if (!compact) Text(
+            if (headline >= 42) Text(
                 if (language == "en") "Run open-source models on your PC. Control them from your phone."
                 else "Запускайте модели на компьютере и управляйте ими с телефона.",
-                color = Color.White.copy(.94f), fontSize = 12.sp, lineHeight = 15.sp,
+                color = Color.White, fontSize = 12.sp, lineHeight = 15.sp,
                 modifier = Modifier.padding(top = 5.dp).widthIn(max = 242.dp))
         }
         Box(Modifier.statusBarsPadding().padding(start = 12.dp, top = 2.dp).size(44.dp)
@@ -1011,13 +1038,14 @@ private fun ConnectControlsBlock(
     onConnectManual: () -> Unit,
     onConnectUsb: () -> Unit,
     onOpenQr: () -> Unit,
+    onEnterAlone: () -> Unit,
     onPasteCode: (() -> Unit)? = null,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
 
     Column(
         modifier = modifier,
-        verticalArrangement = spacedBy(14.dp),
+        verticalArrangement = spacedBy(12.dp),
     ) {
         if (canBeHost) {
             Row(
@@ -1103,24 +1131,10 @@ private fun ConnectControlsBlock(
                 }
             }
         } else {
-            // Exact Mockup #2 controls: label + capsule URL input + White Connect pill + "ИЛИ" + Dark Scan QR pill
-            Row(
-                horizontalArrangement = spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(MindIcons.Host, null, tint = textMuted, modifier = Modifier.size(16.dp))
-                Text(
-                    text = if (language == "en") "Inference Host Address" else "Адрес Inference Host",
-                    color = textMuted,
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.Medium,
-                )
-            }
-
             Text(
-                if (language == "en") "Waiting for the host. All setup is done on the PC: open \"Connect a device\" there, then scan its code or paste it here."
-                else "Ждём настройку на хосте. Всё настраивается на ПК: откройте там «Подключение устройства», затем отсканируйте код или вставьте его сюда.",
-                color = textMuted, fontSize = 13.sp, lineHeight = 19.sp,
+                if (language == "en") "Open \"Connect a device\" on the PC, then scan its code or paste it here."
+                else "Откройте на ПК «Подключение устройства», затем отсканируйте код или вставьте его сюда.",
+                color = textMuted, fontSize = 13.sp, lineHeight = 18.sp,
             )
             val focus = LocalFocusManager.current
             var focused by remember { mutableStateOf(false) }
@@ -1227,6 +1241,7 @@ private fun ConnectControlsBlock(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
+                    .heldLong(!pairingBusy, onEnterAlone)
                     .clip(CircleShape)
                     .background(secondaryFill, CircleShape)
                     .border(hairline, fieldRim, CircleShape)

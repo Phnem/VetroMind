@@ -83,7 +83,7 @@ class CollectionPreviewTest {
                                 onLanguagePicked = {},
                                 onThemePicked = {},
                                 onSelectInferenceHost = {},
-                                onConnectRemoteClient = { _, _, _ -> },
+                                onConnectRemoteClient = { _, _, _ -> }, onEnterAlone = {},
                             )
                             "onboard-theme-dark" -> ai.vetro.ui.screens.VetroOnboardingFlow(
                                 initialStep = ai.vetro.ui.screens.OnboardingStep.Theme,
@@ -92,7 +92,7 @@ class CollectionPreviewTest {
                                 onLanguagePicked = {},
                                 onThemePicked = {},
                                 onSelectInferenceHost = {},
-                                onConnectRemoteClient = { _, _, _ -> },
+                                onConnectRemoteClient = { _, _, _ -> }, onEnterAlone = {},
                             )
                             "onboard-theme-light" -> ai.vetro.ui.screens.VetroOnboardingFlow(
                                 initialStep = ai.vetro.ui.screens.OnboardingStep.Theme,
@@ -101,7 +101,7 @@ class CollectionPreviewTest {
                                 onLanguagePicked = {},
                                 onThemePicked = {},
                                 onSelectInferenceHost = {},
-                                onConnectRemoteClient = { _, _, _ -> },
+                                onConnectRemoteClient = { _, _, _ -> }, onEnterAlone = {},
                             )
                             "onboard-connect-mobile", "onboard-connect-desktop" -> ai.vetro.ui.screens.VetroOnboardingFlow(
                                 initialStep = ai.vetro.ui.screens.OnboardingStep.Connect,
@@ -110,7 +110,7 @@ class CollectionPreviewTest {
                                 onLanguagePicked = {},
                                 onThemePicked = {},
                                 onSelectInferenceHost = {},
-                                onConnectRemoteClient = { _, _, _ -> },
+                                onConnectRemoteClient = { _, _, _ -> }, onEnterAlone = {},
                             )
                             "qr-modal" -> VetroAtmosphericCanvas {
                                 val backdrop = rememberVetroBackdrop()
