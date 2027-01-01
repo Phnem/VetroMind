@@ -42,7 +42,8 @@ internal fun NextWelcome(top: Dp, bottom: Dp, title: String, text: String?, star
     Column(Modifier.fillMaxSize().dissolving(top = { with(density) { top.toPx() } }).verticalScroll(rememberScrollState())
         .padding(start = 16.dp, top = top, end = 16.dp, bottom = bottom).wrapContentWidth().widthIn(max = 756.dp).fillMaxWidth(),
         Arrangement.SpaceBetween) {
-        Column(Modifier.entering(0).fillMaxWidth().padding(horizontal = 8.dp), spacedBy(8.dp)) {
+        // The pill about the link to the PC (SyncPill) hangs under the header and may stay there: the question begins below it.
+        Column(Modifier.entering(0).fillMaxWidth().padding(start = 8.dp, top = 32.dp, end = 8.dp), spacedBy(8.dp)) {
             Text(title, color = tones.ink, fontSize = TextRole.Display.size, fontWeight = FontWeight.SemiBold)
             if (text != null) Text(text, color = tones.inkSoft, fontSize = TextRole.Body.size, maxLines = 4, overflow = TextOverflow.Ellipsis)
         }
