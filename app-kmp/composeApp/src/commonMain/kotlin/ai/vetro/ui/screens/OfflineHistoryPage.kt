@@ -1,5 +1,13 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.components.MindIcons
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.*
 import ai.vetro.ui.components.*
 import ai.vetro.ui.motion.vetroClickable
@@ -9,9 +17,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.lazy.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,11 +70,11 @@ internal fun OfflineHistoryPage(
     VetroAtmosphericCanvas {
         Box(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
         Column(Modifier.fillMaxSize().padding(horizontal = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            verticalArrangement = spacedBy(12.dp)) {
             Row(Modifier.padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selected != null) {
-                    VetroSecondaryButton(if (en) "Back" else "Назад", back)
-                    Spacer(Modifier.width(12.dp))
+                    if (isNext) Orb(MindIcons.Left, if (en) "Back" else "Назад", onClick = back) else VetroSecondaryButton(if (en) "Back" else "Назад", back)
+                    Spacer(Modifier.width(if (isNext) 16.dp else 12.dp))
                 }
                 Text(selected?.chat?.title ?: if (en) "Chat history" else "История чатов",
                     Modifier.weight(1f), color = colors.textPrimary, fontSize = 21.sp,
@@ -93,10 +99,10 @@ internal fun OfflineHistoryPage(
             if (current == null) {
                 SpringyOutlinedField(query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
                     placeholder = { Text(if (en) "Search chats and messages" else "Поиск по чатам и сообщениям") })
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 98.dp), state = listState, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 98.dp), state = listState, verticalArrangement = spacedBy(8.dp)) {
                     if (results.isEmpty()) item { Text(if (en) "No matches" else "Ничего не найдено", color = colors.textMuted) }
                     items(results) { hit ->
-                        Column(Modifier.fillMaxWidth().background(colors.card, shape)
+                        Column(Modifier.fillMaxWidth().cardFill(shape, colors.card)
                             .vetroClickable(shape) { selected = hit; onSelect(hit.chat.id) }.padding(16.dp)) {
                             hit.chat.project?.let { Text(it, color = colors.accentText, fontSize = 12.sp) }
                             Text(hit.chat.title, color = colors.textPrimary, fontWeight = FontWeight.Medium,
@@ -112,9 +118,9 @@ internal fun OfflineHistoryPage(
             } else {
                 val turns = remember(current) { current.chat.path(current.turn?.id) }
                 val state = rememberLazyListState(turns.indexOf(current.turn).coerceAtLeast(0))
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 98.dp), state = state, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(bottom = 98.dp), state = state, verticalArrangement = spacedBy(14.dp)) {
                     items(turns, key = { it.id }) { turn ->
-                        Column(Modifier.fillMaxWidth().background(if (current.turn == turn) colors.accentSoft else colors.card, shape).padding(16.dp)) {
+                        Column(Modifier.fillMaxWidth().cardFill(shape, if (current.turn == turn) colors.accentSoft else colors.card).padding(16.dp)) {
                             Text(if (turn.role == "user") (if (en) "You" else "Вы") else "Vetro Mind",
                                 color = colors.textMuted, fontSize = 12.sp)
                             SelectionContainer { Text(turn.text, color = colors.textPrimary, lineHeight = 22.sp) }
@@ -124,7 +130,7 @@ internal fun OfflineHistoryPage(
             }
         }
         Row(Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
-            .background(colors.surfaceElevated.copy(alpha = .97f), CircleShape).padding(6.dp),
+            .cardFill(CircleShape, colors.surfaceElevated.copy(alpha = .97f)).padding(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
             Text(if (en) "Offline" else "Офлайн", color = colors.textMuted, fontSize = 14.sp,
                 modifier = Modifier.padding(horizontal = 18.dp))

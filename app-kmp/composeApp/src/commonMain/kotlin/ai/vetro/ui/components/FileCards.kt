@@ -1,5 +1,11 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.*
 import ai.vetro.model.SpaceFile
 import ai.vetro.net.VetroHostClient
@@ -12,13 +18,10 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -188,7 +191,7 @@ internal fun LaunchCard(plan: VetroHostClient.LaunchPlan, close: () -> Unit, sta
                 modifier = Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(18.dp)).padding(16.dp))
         }
         Text("Они запустят и код из файлов проекта с правами вашей учётной записи. Запускайте, только если доверяете ему.", color = c.textSecondary, fontSize = 13.sp)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = spacedBy(10.dp)) {
             VetroPrimaryButton("Запустить", { start(); dismiss() }, Modifier.weight(1f))
             VetroSecondaryButton("Отмена", dismiss, Modifier.weight(1f), height = 44.dp)
         }
@@ -204,7 +207,7 @@ internal fun FileSheet(file: SpaceFile, actions: FileActions, close: () -> Unit)
         Column(Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(22.dp)).padding(5.dp)) {
             (listOf(FileMenuItem("Открыть", Icons.Outlined.Visibility) { actions.open(file) }) + actions.menu(file)).forEach { item ->
                 Row(Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(17.dp), hoverColor = c.fillHover, pressColor = c.fillPressed, pressedScale = .985f) { item.act(); dismiss() }
-                    .heightIn(min = 50.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                    .heightIn(min = 50.dp).padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(13.dp)) {
                     Icon(item.icon, null, Modifier.size(19.dp), tint = c.textSecondary)
                     Text(item.title, color = c.textPrimary, fontSize = 15.sp)
                 }
@@ -217,7 +220,7 @@ internal fun FileSheet(file: SpaceFile, actions: FileActions, close: () -> Unit)
 private fun FileTitle(file: SpaceFile) {
     val c = LocalVetroColors.current
     val kind = kindOf(file)
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
         Box(Modifier.size(42.dp).background(c.accentSoft, RoundedCornerShape(13.dp)), contentAlignment = Alignment.Center) { Icon(kind.icon, null, Modifier.size(20.dp), tint = c.accentText) }
         Column {
             Text(file.name, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
@@ -252,7 +255,9 @@ internal fun FilesCard(space: String, files: List<SpaceFile>) {
 private fun FileRow(file: SpaceFile, actions: FileActions) {
     Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.weight(1f).padding(end = 8.dp)) { FileTitle(file) }
-        VetroSecondaryButton(if (kindOf(file) == FileKind.Project) "Запустить" else "Открыть", { actions.open(file) }, enabled = !actions.busy)
+        // The name of the file needs the width more than the button does.
+        VetroSecondaryButton(if (kindOf(file) == FileKind.Project) "Запустить" else "Открыть", { actions.open(file) }, enabled = !actions.busy,
+            height = if (isNext) 32.dp else 38.dp)
         FileMenu(file, actions)
     }
 }
@@ -292,7 +297,7 @@ private fun SoundRow(file: SpaceFile, actions: FileActions) {
             else { sound = next; next.play(); playing = true }
         }
     }
-    Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+    Row(Modifier.fillMaxWidth().padding(start = 13.dp, end = 5.dp, top = 10.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
         VetroIconAction(if (playing) Icons.Outlined.Pause else Icons.Outlined.PlayArrow, if (playing) "Пауза" else "Слушать", ::toggle,
             Modifier.background(c.accentSoft, CircleShape), tint = c.accentText, size = 42.dp, iconSize = 22.dp, shape = CircleShape, enabled = !loading)
         Column(Modifier.weight(1f)) {

@@ -1,5 +1,11 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.ChatProject
 import ai.vetro.net.VetroHostClient
 import ai.vetro.pickProjectFolder
@@ -12,7 +18,6 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material3.*
@@ -35,10 +40,10 @@ internal fun ProjectButton(
     val en = vetroStrings().langCode == "en"
     val title = project?.name ?: if (en) "No project" else "Без проекта"
     val ink = if (project?.available == false) c.onDanger else c.textPrimary
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(14.dp)) {
         Row(Modifier.weight(1f, fill = false).vetroClickable(CircleShape, enabled = enabled, hoverColor = c.fillHover, onClick = click)
             .height(if (compact) 46.dp else 36.dp).padding(horizontal = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(MindIcons.Folder, null, Modifier.size(18.dp), tint = ink)
             AnimatedContent(title, modifier = Modifier.weight(1f, fill = false), label = "project") { text ->
                 Text(text, color = ink, fontSize = if (compact) 14.sp else 13.sp, fontWeight = FontWeight.Medium,
@@ -47,14 +52,14 @@ internal fun ProjectButton(
             Icon(MindIcons.Down, null, Modifier.size(13.dp), tint = c.textSecondary)
         }
         if (!compact) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(6.dp)) {
                 Icon(Icons.Outlined.Computer, null, Modifier.size(16.dp), tint = c.textSecondary)
                 Text(if (local) { if (en) "Local" else "Локально" } else { if (en) "Host" else "На хосте" },
                     color = c.textSecondary, fontSize = 13.sp)
             }
             project?.branch?.let { branch ->
                 Row(Modifier.widthIn(max = 150.dp), verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    horizontalArrangement = spacedBy(6.dp)) {
                     Icon(MindIcons.Branch, null, Modifier.size(16.dp), tint = c.textSecondary)
                     Text(branch, color = c.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
@@ -102,10 +107,10 @@ internal fun ProjectSheet(
         @Composable fun entry(icon: ImageVector, title: String, detail: String? = null, checked: Boolean = false,
                               enabled: Boolean = true, action: () -> Unit) {
             val shape = RoundedCornerShape(18.dp)
-            Row(Modifier.fillMaxWidth().background(if (checked) c.accentSoft else c.card, shape)
+            Row(Modifier.fillMaxWidth().cardFill(shape, if (checked) c.accentSoft else c.card)
                 .vetroClickable(shape, enabled = enabled, hoverColor = c.fillHover, onClick = action)
                 .heightIn(min = 50.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
                 Icon(icon, null, Modifier.size(21.dp), tint = if (checked) c.accentText else c.textPrimary)
                 Column(Modifier.weight(1f)) {
                     Text(title, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium,
@@ -116,7 +121,7 @@ internal fun ProjectSheet(
                 if (checked) Icon(MindIcons.Check, null, Modifier.size(17.dp), tint = c.accentText)
             }
         }
-        Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = spacedBy(8.dp)) {
             if (!creating) {
                 entry(MindIcons.Add, createLabel) { creating = true; error = null }
                 projects.forEach { p ->
@@ -146,7 +151,7 @@ internal fun ProjectSheet(
                         else "Агент и подключённые устройства получат доступ к файлам в этой папке.",
                         fontSize = 14.sp, color = c.textSecondary)
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = spacedBy(8.dp, Alignment.End)) {
                     VetroSecondaryButton(if (en) "Back" else "Назад", { creating = false; attach = null; error = null }, enabled = !busy)
                     VetroPrimaryButton(if (attach != null) { if (en) "Add" else "Добавить" } else if (en) "Create" else "Создать",
                         ::save, enabled = !busy && (attach != null || name.isNotBlank()))

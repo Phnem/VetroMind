@@ -48,8 +48,6 @@ pub struct AppSettings {
     pub auto_unload_minutes: u32,
     pub auto_start_host: bool,
     pub lan_remote_enabled: bool,
-    pub cloud_relay_enabled: bool,
-    pub cloud_relay_url: String,
 
     // --- Облачный GPU (док. 03, разделы 3-4; док. 04, раздел 3) ---
     pub cloud_default_time_limit_minutes: u32,
@@ -105,8 +103,6 @@ impl Default for AppSettings {
             auto_unload_minutes: 15,
             auto_start_host: false,
             lan_remote_enabled: false,
-            cloud_relay_enabled: false,
-            cloud_relay_url: String::new(),
             cloud_default_time_limit_minutes: 120,
             cloud_idle_shutdown_minutes: 3,
             cloud_warning_before_limit_minutes: 3,

@@ -1,5 +1,6 @@
 package ai.vetro
 
+import ai.vetro.ui.design.VetroDesign
 import kotlinx.serialization.Serializable
 
 internal const val LOCAL_HOST = "http://127.0.0.1:11435"
@@ -17,11 +18,14 @@ internal data class DeviceConnection(
     val themeChosen: Boolean = false,
     /** Access token from QR pairing (remote clients only). Kept in app-private storage. */
     val token: String = "",
-    /** Routes from the pairing QR (LAN, iroh, Cloudflare) as JSON for the native tunnel. Holds the relay key: app-private. */
+    /** Routes to the host as JSON for the native tunnel. Holds the bot token and key: app-private. */
     val tunnel: String = "",
     /** New messages may use files and commands on the host. */
     val agentMode: Boolean = false,
+    /** The new look, switched in Settings. This device's own choice, like the theme and the language. */
+    val newDesign: Boolean = false,
 ) {
+    val design get() = if (newDesign) VetroDesign.Next else VetroDesign.Classic
     val local get() = role == "inference_host"
     val endpoint get() = if (local) LOCAL_HOST else address
     val hasLanguage get() = language == "en" || language == "ru"
@@ -43,8 +47,14 @@ internal fun validHostAddress(address: String): Boolean {
 /** Address of a QR that carries no LAN route; the real traffic goes through the local tunnel proxy. */
 internal const val TUNNEL_ONLY_ADDRESS = "http://vetro.tunnel:1"
 
-/** Starts the native tunnel (LAN, iroh or Cloudflare, per connection) and returns its loopback port, or -1. */
+/** Starts the native tunnel (LAN or Telegram, per connection) and returns its loopback port, or -1. */
 internal expect fun startVetroTunnel(configJson: String): Int
+
+/** A public key to send when pairing, or null without the native tunnel. */
+internal expect fun newTunnelKey(): String?
+
+/** JSON with the routes under the new key and the access token, or null if the host's answer does not open. */
+internal expect fun finishTunnelPairing(config: String, hostPublic: String, sealedToken: String): String?
 
 internal fun DeviceConnection.liveEndpoint(): String {
     if (local || tunnel.isBlank()) return endpoint

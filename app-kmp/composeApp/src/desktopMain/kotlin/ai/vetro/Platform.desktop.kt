@@ -78,8 +78,26 @@ internal actual fun writeDeviceConnection(connection: DeviceConnection) {
     }
 }
 
-// The desktop app is the host or talks to a LAN address directly; the native tunnel ships with the Android app.
-internal actual fun startVetroTunnel(configJson: String): Int = -1
+// A desktop that is another computer's client goes through the same tunnel the phone uses.
+internal actual fun startVetroTunnel(configJson: String): Int =
+    if (ai.vetro.net.VetroTunnelNative.available) {
+        runCatching { ai.vetro.net.VetroTunnelNative.start(configJson) }.getOrDefault(-1)
+    } else -1
+
+internal actual fun speechFolder(): java.io.File? =
+    if (ai.vetro.net.VetroTunnelNative.available) java.io.File(connectionFile.parentFile, "speech") else null
+internal actual fun speechStart(dir: String, lang: String) = ai.vetro.net.VetroAsrNative.start(dir, lang)
+internal actual fun speechPush(pcm: ByteArray): String = ai.vetro.net.VetroAsrNative.push(pcm)
+internal actual fun speechFinish(): String? = ai.vetro.net.VetroAsrNative.finish()
+
+internal actual fun newTunnelKey(): String? =
+    if (ai.vetro.net.VetroTunnelNative.available) {
+        runCatching { ai.vetro.net.VetroTunnelNative.newKey() }.getOrNull()
+    } else null
+
+internal actual fun finishTunnelPairing(config: String, hostPublic: String, sealedToken: String): String? =
+    runCatching { ai.vetro.net.VetroTunnelNative.finishPairing(config, hostPublic, sealedToken) }
+        .getOrNull()?.takeIf { it.isNotBlank() }
 
 internal actual fun pickProjectFolder(): String? {
     val picker = javax.swing.JFileChooser().apply {

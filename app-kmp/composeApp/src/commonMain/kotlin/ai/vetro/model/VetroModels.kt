@@ -78,8 +78,6 @@ data class AppSettings(
     @SerialName("auto_unload_minutes") val autoUnloadMinutes: Int = 15,
     @SerialName("auto_start_host") val autoStartHost: Boolean = false,
     @SerialName("lan_remote_enabled") val lanRemoteEnabled: Boolean = false,
-    @SerialName("cloud_relay_enabled") val cloudRelayEnabled: Boolean = false,
-    @SerialName("cloud_relay_url") val cloudRelayUrl: String = "",
     @SerialName("cloud_default_time_limit_minutes") val cloudDefaultTimeLimitMinutes: Int = 120,
     @SerialName("cloud_idle_shutdown_minutes") val cloudIdleShutdownMinutes: Int = 3,
     @SerialName("cloud_warning_before_limit_minutes") val cloudWarningBeforeLimitMinutes: Int = 3,
@@ -106,29 +104,6 @@ data class AppSettings(
     @SerialName("agent_forget_enabled") val agentForgetEnabled: Boolean = true,
     @SerialName("agent_forget_excluded_models") val agentForgetExcludedModels: List<String> = emptyList(),
     @SerialName("auto_compact_percent") val autoCompactPercent: Int = 80,
-)
-
-@Serializable
-data class CloudflareStatus(
-    val connected: Boolean = false,
-    val url: String = "",
-    @SerialName("has_api_token") val hasApiToken: Boolean = false,
-    @SerialName("account_id") val accountId: String = "",
-)
-
-@Serializable
-data class RemoteRouteStatus(val ok: Boolean = false, val detail: String = "")
-
-/** What the host reports about its three ways in: the local network, iroh P2P and the user's Cloudflare relay. */
-@Serializable
-data class RemoteStatus(
-    val ready: Boolean = false,
-    val lan: RemoteRouteStatus = RemoteRouteStatus(),
-    val iroh: RemoteRouteStatus = RemoteRouteStatus(),
-    val cloudflare: RemoteRouteStatus = RemoteRouteStatus(),
-    @SerialName("iroh_endpoint_id") val irohEndpointId: String? = null,
-    @SerialName("cloudflare_url") val cloudflareUrl: String? = null,
-    @SerialName("cloudflare_oauth_available") val cloudflareOauthAvailable: Boolean = false,
 )
 
 @Serializable
@@ -511,7 +486,6 @@ data class PairingQrPayload(
     @SerialName("host_id") val hostId: String,
     @SerialName("host_name") val hostName: String,
     @SerialName("lan_url") val lanUrl: String,
-    @SerialName("relay_url") val relayUrl: String? = null,
     @SerialName("host_pubkey_fingerprint") val hostPubkeyFingerprint: String,
     @SerialName("one_time_token") val oneTimeToken: String,
     @SerialName("expires_at_ms") val expiresAtMs: Long = 0,
@@ -527,9 +501,30 @@ data class PairedClientRecord(
     val revoked: Boolean = false,
     /** Returned once, by the pairing call only. */
     @SerialName("access_token") val accessToken: String? = null,
+    /** Over Telegram the token comes sealed with a key agreed during this very call. */
+    @SerialName("tg_public_key") val tgPublicKey: String? = null,
+    @SerialName("tg_sealed_token") val tgSealedToken: String? = null,
 )
 
+@Serializable
+data class TelegramDevice(val slot: Int, val bot: String, val free: Boolean, val device: String? = null)
+
+/** The host's Telegram bots, as its own screen sees them. */
+@Serializable
+data class TelegramStatus(
+    val configured: Boolean = false,
+    val bot: String? = null,
+    val devices: List<TelegramDevice> = emptyList(),
+    val error: String = "",
+)
+
+@Serializable
+data class TelegramCode(val code: String, @SerialName("expires_at_ms") val expiresAtMs: Long)
+
 /** A book a Vetro Collection phone asked this PC to narrate. */
+@Serializable
+data class VcaCloudCode(val qr: String, @SerialName("expires_at_ms") val expiresAtMs: Long)
+
 @Serializable
 data class VcaJob(
     val id: String,
@@ -846,13 +841,6 @@ data class HostMediaMeta(
     val mime: String = "",
     val size: Long = 0,
     val source: String = "",
-)
-
-@Serializable
-data class RelayTicket(
-    @SerialName("upload_url") val uploadUrl: String,
-    val token: String,
-    @SerialName("max_bytes") val maxBytes: Long = 100L * 1024 * 1024,
 )
 
 // ---- Stage 7: Budgets & Deferred Timers ----

@@ -79,7 +79,8 @@ internal class ChatMedia(
 internal expect fun rememberChatMedia(
     insert: (String) -> Unit, notify: (String) -> Unit, attach: (PickedFile) -> Unit, start: () -> Unit,
 ): ChatMedia
-internal expect suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Boolean): ByteArray
+/** [onAudio] gets the raw 16 kHz mono 16-bit audio as it is recorded; the result is the whole of it as WAV. */
+internal expect suspend fun recordVoice(onLevel: (Float) -> Unit, onAudio: (ByteArray) -> Unit, stop: () -> Boolean): ByteArray
 
 // ---- Binary attachments: phone cache -> UUID -> host pulls over LAN -> relay -> direct upload ----
 
@@ -97,7 +98,7 @@ internal class PickedFile(
     val isImage get() = mime.startsWith("image/")
 }
 
-internal enum class DeliveryRoute { Local, Lan, Relay, Direct }
+internal enum class DeliveryRoute { Local, Lan, Direct }
 
 internal class MediaRef(val id: String, val name: String, val size: Long, val route: DeliveryRoute) {
     val marker get() = mediaMarker(id, name, size)
@@ -374,17 +375,16 @@ internal fun expandQuotesForLlm(content: String, history: List<ChatMessageRecord
     return sb.toString().trim()
 }
 
-private fun friendlyRelayFailure(cause: Throwable) = cause.message ?: "relay недоступен"
-
 /**
  * One tap for the user, three paths for the app:
  * 1. On the host's own machine the file goes straight to the loopback API.
  * 2. A phone starts a one-file server and tells the host only the UUID and its LAN addresses;
  *    the host pulls the bytes itself, so size is limited by phone storage and Wi-Fi speed.
- * 3. If the host cannot reach the phone, the file goes through the user's Cloudflare relay
- *    (100 MB on the free plan), and the host pulls it from there.
- * Direct upload to the host API is the last resort, because it works whenever chat works.
+ * 3. If the host cannot reach the phone, the file is uploaded to the host API through the tunnel, which works
+ *    whenever chat works.
  */
+private const val DIRECT_PULL_FROM = 20L * 1024 * 1024
+
 internal suspend fun deliverAttachment(
     client: ai.vetro.net.VetroHostClient, file: PickedFile, localHost: Boolean,
 ): MediaRef {
@@ -396,7 +396,9 @@ internal suspend fun deliverAttachment(
     }
     val token = newMediaId().replace("-", "")
     val failures = mutableListOf<String>()
-    startLanServer(file, id, token)?.let { server ->
+    // The tunnel already takes the LAN when it answers, so only a big file is worth a direct pull. Away from home
+    // the host would spend seconds on addresses it cannot reach before the upload even starts.
+    if (file.size > DIRECT_PULL_FROM) startLanServer(file, id, token)?.let { server ->
         try {
             client.mediaPull(id, file.name, file.mime, server.urls, token)
             return MediaRef(id, file.name, file.size, DeliveryRoute.Lan)
@@ -406,18 +408,6 @@ internal suspend fun deliverAttachment(
             failures += "LAN: ${e.message}"
         } finally {
             server.stop()
-        }
-    }
-    val ticket = client.relayTicket()
-    if (ticket != null && file.size <= ticket.maxBytes) {
-        try {
-            val url = client.uploadToRelay(ticket, file.name, file.mime, bytes())
-            client.mediaPull(id, file.name, file.mime, listOf(url), null)
-            return MediaRef(id, file.name, file.size, DeliveryRoute.Relay)
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            failures += "relay: ${friendlyRelayFailure(e)}"
         }
     }
     try {

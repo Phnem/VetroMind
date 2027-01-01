@@ -6,8 +6,8 @@
 //! The voice is the model's own: a first clip is generated and then handed back as the reference for every chunk,
 //! so one book keeps one voice.
 //!
-//! VETRO-TAIL[vca-app-cloud]: delivery away from home currently relies on the pairing routes (iroh, the user's own
-//! relay). A relay and a bucket owned by Vetro Collection would be added as one more route.
+//! A Vetro Collection phone sends its book through a one-time channel on the Collection relay (`vca_cloud.rs`);
+//! the HTTP routes here serve this PC's own window and phones paired the ordinary way.
 
 use crate::api::AppState;
 use crate::backends::{install, llamacpp};
@@ -288,7 +288,39 @@ fn job_id(book: &Book) -> String {
     hex::encode(&h.finalize()[..12])
 }
 
-fn create(data: &Path, book: &Book) -> Result<Job, (StatusCode, String)> {
+pub(crate) fn job(data: &Path, id: &str) -> Option<Job> {
+    read_job(&job_dir(data, id)?)
+}
+
+/// Stops the narration of a job, if it is the one running, and deletes everything it made.
+pub(crate) fn remove_job(data: &Path, id: &str) -> std::io::Result<()> {
+    let Some(dir) = job_dir(data, id) else {
+        return Err(std::io::ErrorKind::NotFound.into());
+    };
+    if let Some(flag) = CANCELLED.lock().unwrap().get(id) {
+        flag.store(true, Ordering::Relaxed);
+    }
+    let _lock = STORE.lock().unwrap();
+    match std::fs::remove_dir_all(dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+pub(crate) fn chapter_audio(data: &Path, id: &str, number: usize) -> Result<Vec<u8>> {
+    let dir = job_dir(data, id).context("bad job id")?;
+    Ok(std::fs::read(dir.join("chapters").join(format!("{number}.opus")))?)
+}
+
+/// What the narration does when a chapter is ready, without a model.
+#[cfg(test)]
+pub(crate) fn finish_chapter_for_test(data: &Path, id: &str, number: usize, audio: &[u8]) {
+    let dir = job_dir(data, id).unwrap();
+    std::fs::write(dir.join("chapters").join(format!("{number}.opus")), audio).unwrap();
+    update(data, id, |j| j.chapters[number].bytes = audio.len() as u64).unwrap();
+}
+
+pub(crate) fn create(data: &Path, book: &Book) -> Result<Job, (StatusCode, String)> {
     let total_chars = check(book).map_err(|m| (StatusCode::BAD_REQUEST, m.to_string()))?;
     let id = job_id(book);
     let io = |e: anyhow::Error| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
@@ -341,6 +373,7 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/api/v1/vca/jobs", post(post_job).get(get_jobs).layer(DefaultBodyLimit::max(BODY_LIMIT)))
         .route("/api/v1/vca/jobs/{id}", get(get_job).delete(delete_job))
         .route("/api/v1/vca/jobs/{id}/chapters/{index}", get(get_chapter))
+        .route("/api/v1/vca/cloud", post(crate::vca_cloud::post_code))
 }
 
 fn error(status: StatusCode, message: impl Into<String>) -> Response {
@@ -370,16 +403,11 @@ async fn get_job(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) 
 }
 
 async fn delete_job(State(st): State<Arc<AppState>>, UrlPath(id): UrlPath<String>) -> Response {
-    let Some(dir) = job_dir(&st.paths.data_dir, &id) else {
+    if job_dir(&st.paths.data_dir, &id).is_none() {
         return error(StatusCode::NOT_FOUND, "Задание не найдено");
-    };
-    if let Some(flag) = CANCELLED.lock().unwrap().get(&id) {
-        flag.store(true, Ordering::Relaxed);
     }
-    let _lock = STORE.lock().unwrap();
-    match std::fs::remove_dir_all(dir) {
+    match remove_job(&st.paths.data_dir, &id) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StatusCode::NO_CONTENT.into_response(),
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

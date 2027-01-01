@@ -1,5 +1,10 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.AgentRun
 import ai.vetro.model.AgentStep
 import ai.vetro.model.SpaceFile
@@ -17,12 +22,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -86,7 +88,7 @@ internal fun LiveSteps(run: AgentRun, think: String, writing: Boolean) {
             var turn by remember { mutableIntStateOf(0) }
             LaunchedEffect(run.id) { while (true) { kotlinx.coroutines.delay(9_000); turn++ } }
             val stage = run.status + steps.size
-            Column(Modifier.padding(top = if (steps.isEmpty()) 2.dp else 9.dp, start = 2.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.padding(top = if (steps.isEmpty()) 2.dp else 9.dp, start = 2.dp), verticalArrangement = spacedBy(8.dp)) {
                 val reading = run.usage.reading?.takeIf { run.status == "reading" && it > 0f }
                 ThinkingIndicator(thinkingPhrase(if (writing) "writing" else run.status, turn + steps.size), seed = run.id.hashCode() / 7 + stage.hashCode() / 3 + turn,
                     detail = reading?.let { "${(it * 100).toInt()}%" })
@@ -143,14 +145,14 @@ private fun StepRow(step: AgentStep, last: Boolean) {
         Column(Modifier.weight(1f).padding(start = 7.dp, bottom = 2.dp)) {
             Row(Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(12.dp), hoverColor = c.fillHover, pressColor = c.fillPressed, pressedScale = .99f,
                 enabled = more || step.path != null) { if (more) open = !open else sheet = true }
-                .heightIn(min = 36.dp).padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                .heightIn(min = 36.dp).padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
                 Text(step.title, color = if (failed) c.onDanger else if (step.status == "skip") c.textMuted else c.textPrimary, fontSize = 14.sp, lineHeight = 19.sp,
                     modifier = Modifier.weight(1f, fill = false), maxLines = if (open) 8 else 2, overflow = TextOverflow.Ellipsis)
                 if (step.ms >= 100 && step.status != "run") Text(formatDuration(step.ms), color = c.textMuted, fontSize = 12.sp)
                 if (more) Chevron(open)
             }
             Reveal(open) {
-                Column(Modifier.padding(start = 6.dp, bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(Modifier.padding(start = 6.dp, bottom = 8.dp), verticalArrangement = spacedBy(8.dp)) {
                     if (!step.diff.isNullOrBlank()) Box(Modifier.clip(RoundedCornerShape(14.dp)).background(c.codeBackground)) { DiffLines(step.diff, 200) }
                     if (step.detail.isNotBlank()) Text(step.detail.trim(), color = c.textSecondary, fontSize = 12.5.sp, lineHeight = 18.5.sp,
                         fontFamily = if (step.kind in setOf("command", "read", "list", "search")) FontFamily.Monospace else null,
@@ -191,7 +193,7 @@ internal fun StepsSummaryView(summary: StepsSummary) {
     Column {
         Row(Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover, pressColor = c.fillPressed, pressedScale = .985f, enabled = summary.steps.isNotEmpty()) { open = !open }
             .background(c.inset, CircleShape).heightIn(min = 34.dp).padding(horizontal = 12.dp, vertical = 5.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
             Text(title, color = c.textSecondary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
             Text(facts.joinToString("  ·  "), color = c.textMuted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
             if (summary.steps.isNotEmpty()) Chevron(open)

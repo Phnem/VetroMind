@@ -1,5 +1,10 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.ui.components.VetroPrimaryButton
@@ -22,12 +27,9 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Language
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -85,11 +87,11 @@ fun LanguageOnboardingScreen(
                     .vetroFrostedGlass(backdrop, cardShape, GlassSurfaceKind.Thick, colors.isDark)
                     .padding(28.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = spacedBy(20.dp),
             ) {
                 // Brand emblem + version
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -106,9 +108,9 @@ fun LanguageOnboardingScreen(
                             modifier = Modifier.size(22.dp),
                         )
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = spacedBy(2.dp)) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -133,10 +135,10 @@ fun LanguageOnboardingScreen(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = spacedBy(6.dp),
                 ) {
                     Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        horizontalArrangement = spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
@@ -163,7 +165,7 @@ fun LanguageOnboardingScreen(
 
                 Column(
                     modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = spacedBy(10.dp),
                 ) {
                     LanguageOptionCard(
                         code = "EN",
@@ -228,7 +230,7 @@ private fun LanguageOptionCard(
                 onClick = onClick,
             )
             .padding(horizontal = 16.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
@@ -245,7 +247,7 @@ private fun LanguageOptionCard(
                 fontWeight = FontWeight.Bold,
             )
         }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
             Text(subtitle, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
         }

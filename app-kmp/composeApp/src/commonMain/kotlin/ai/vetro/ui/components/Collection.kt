@@ -1,5 +1,17 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.ring
+import ai.vetro.ui.design.NextSegments
+import ai.vetro.ui.design.SwappingIcon
+import ai.vetro.ui.design.controlHeight
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.pressable
+import ai.vetro.ui.design.touch
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.NavSection
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.theme.LocalVetroColors
@@ -16,10 +28,7 @@ import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -62,6 +71,9 @@ internal fun Modifier.tap(enabled: Boolean = true, shape: Shape = CircleShape, o
     val pressed by interaction.collectIsPressedAsState()
     val hovered by interaction.collectIsHoveredAsState()
     val focused by interaction.collectIsFocusedAsState()
+    if (isNext) return touch(interaction).ring(interaction, shape)
+        .background(if (pressed && enabled) c.fillPressed else if (hovered && enabled) c.fillHover else Color.Transparent, shape)
+        .clickable(interaction, indication = null, enabled = enabled, role = Role.Button, onClick = onClick)
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled) 0.965f else 1f,
         animationSpec = if (pressed) MotionTokens.springPressIn() else MotionTokens.springPressRelease(),
@@ -93,6 +105,10 @@ internal fun Orb(
     val c = LocalVetroColors.current
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
+    if (isNext) return Box(modifier.size(size.dp.controlHeight())
+        .pressable(CircleShape, enabled, fill = if (primary && enabled) c.accent else c.control, onClick = onClick), Alignment.Center) {
+        SwappingIcon(icon, label, if (!enabled) c.textSecondary.copy(.6f) else if (primary) c.textOnAccent else c.textPrimary, 20.dp)
+    }
     Box(
         modifier
             .size(size.dp)
@@ -115,6 +131,7 @@ internal fun Orb(
 
 @Composable
 internal fun Segments(values: List<String>, index: Int, enabled: Boolean = true, onPick: (Int) -> Unit) {
+    if (isNext) return NextSegments(values.size, index, onPick, enabled = enabled) { values[it] }
     val c = LocalVetroColors.current
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
@@ -126,7 +143,7 @@ internal fun Segments(values: List<String>, index: Int, enabled: Boolean = true,
             .background(c.inset, outerShape)
             .border(hairline, c.rim, outerShape)
             .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         values.forEachIndexed { i, title ->
@@ -227,7 +244,7 @@ internal fun CollectionDock(current: NavSection, connected: Boolean, select: (Na
 @Composable
 internal fun ScreenTitle(title: String, subtitle: String? = null) {
     val c = LocalVetroColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+    Column(verticalArrangement = spacedBy(4.dp)) {
         Text(
             text = title,
             style = MaterialTheme.typography.headlineMedium,

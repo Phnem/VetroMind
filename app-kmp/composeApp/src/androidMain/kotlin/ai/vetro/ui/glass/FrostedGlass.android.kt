@@ -1,5 +1,11 @@
 package ai.vetro.ui.glass
 
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.frost
+import ai.vetro.ui.design.frostShadow
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.liveGlass
+import ai.vetro.ui.design.pane
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.background
@@ -156,6 +162,25 @@ actual fun Modifier.vetroFrostedGlass(
     kind: GlassSurfaceKind,
     isDark: Boolean,
 ): Modifier {
+    if (isNext) {
+        // Without the system's blur the surface shows the landscape out of focus instead, which needs none.
+        if (!SystemBlurAvailable) return this.frostShadow(shape, LocalDesignTones.current.frost(kind).shadows).pane(shape)
+        return liveGlass(shape, kind) { pane, frost ->
+            val radius = with(LocalDensity.current) { frost.blur.toPx() }
+            then(remember(backdrop, pane, frost, radius) {
+                Modifier.drawBackdrop(
+                    backdrop = backdrop.inner,
+                    shape = { pane },
+                    effects = {
+                        colorControls(contrast = frost.contrast, saturation = frost.saturation)
+                        blur(radius)
+                    },
+                    highlight = null,
+                    shadow = null,
+                )
+            })
+        }
+    }
     val material = remember(kind, isDark) { materialFor(kind, isDark) }
     val density = LocalDensity.current
     val blurPx = with(density) { material.blur.toPx() }

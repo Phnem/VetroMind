@@ -1,5 +1,10 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.PendingQuote
 import ai.vetro.copyPicture
 import ai.vetro.model.GenBlock
@@ -21,11 +26,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.PlayArrow
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,7 +133,7 @@ internal fun GenMediaCard(shot: GenShot) {
     val level by animateFloatAsState(overall ?: .08f, tween(700, easing = FastOutSlowInEasing), label = "genLevel")
     var confirming by remember { mutableStateOf(false) }
 
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = spacedBy(6.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = minOf(maxWidth, 560.dp, 460.dp * shot.aspect)
             Box(Modifier.width(width).aspectRatio(shot.aspect).clip(RoundedCornerShape(18.dp)).background(plate)) {

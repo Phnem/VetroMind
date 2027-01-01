@@ -49,7 +49,6 @@ class CollectionPreviewTest {
             hostId = "vetro-host-PC",
             hostName = "DESKTOP-VETRO",
             lanUrl = "http://192.168.1.42:11435",
-            relayUrl = null,
             hostPubkeyFingerprint = "9f4c2e8a1b7d3e6f0a5c8d2e",
             oneTimeToken = "demo_token_02_alpha",
             expiresAtMs = System.currentTimeMillis() + 280_000L,

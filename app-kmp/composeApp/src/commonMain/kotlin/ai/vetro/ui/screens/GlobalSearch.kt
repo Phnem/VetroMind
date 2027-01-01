@@ -1,5 +1,12 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.outline
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.NavSection
 import ai.vetro.model.ChatProject
 import ai.vetro.model.ChatSession
@@ -18,12 +25,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -146,7 +150,7 @@ internal fun GlobalSearchSheet(
                 color = colors.textMuted, fontSize = 13.sp, lineHeight = 18.sp)
             results.isEmpty() && !loading -> Text(if (en) "Nothing found" else "Ничего не найдено",
                 color = colors.textMuted, fontSize = 14.sp)
-            else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            else -> Column(verticalArrangement = spacedBy(8.dp)) {
                 results.forEach { result ->
                     ResultRow(result, needle, en) { onOpen(result.target); onClose() }
                 }
@@ -194,19 +198,19 @@ private fun ResultRow(result: SearchResult, needle: String, en: Boolean, click: 
         HitSource.Section -> if (en) "Section" else "Раздел"
     }
     Row(
-        Modifier.fillMaxWidth().background(c.card, shape).vetroClickable(shape = shape, onClick = click)
+        Modifier.fillMaxWidth().cardFill(shape, c.card).vetroClickable(shape = shape, onClick = click)
             .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp),
     ) {
         Icon(icon, null, tint = c.textSecondary, modifier = Modifier.size(21.dp))
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = spacedBy(3.dp)) {
             Text(result.title, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (result.detail.isNotBlank()) Text(marked(result.detail, needle, c.textPrimary), color = c.textMuted,
                 fontSize = 12.sp, maxLines = 3, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
         }
         Text(label, color = c.textSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,
-            modifier = Modifier.background(c.inset, CircleShape).border(1.dp, c.rim, CircleShape)
+            modifier = Modifier.background(c.inset, CircleShape).outline(1.dp, c.rim, CircleShape)
                 .padding(horizontal = 10.dp, vertical = 4.dp))
     }
 }

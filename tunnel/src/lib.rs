@@ -1,23 +1,19 @@
-//! Remote access for Vetro Mind: one QR, three ways home.
+//! Remote access for Vetro Mind.
 //!
-//! * LAN: plain TCP to the address on the host's network.
-//! * iroh: QUIC peer to peer by public key, hole punching with a relay fallback.
-//! * Cloudflare: a Worker in the owner's own account that pipes WebSockets, end to end encrypted with a key that only
-//!   the QR carries.
+//! * Telegram: two bots of the owner carry end to end encrypted packets; works from any network.
+//! * LAN: an optional shortcut, plain TCP to the address on the host's network.
 //!
-//! Every route ends in a byte stream that carries ordinary HTTP/1.1 to the host's API. The phone side runs a loopback
+//! Every route ends in a byte stream that carries ordinary HTTP/1.1 to the host's API. The client side runs a loopback
 //! proxy (`Tunnel`) so the app's HTTP client keeps talking to `127.0.0.1`; the host side serves each incoming stream
 //! with its own router (see `core-daemon`).
 
-#[cfg(target_os = "android")]
-mod android;
-pub mod cf;
+pub mod asr;
+mod bridge;
 pub mod config;
-pub mod crypt;
-pub mod iroh_link;
 pub mod proxy;
+pub mod tg;
 
-pub use config::{CfRoute, IrohRoute, TunnelConfig};
+pub use config::TunnelConfig;
 pub use proxy::{RouteKind, Tunnel, TunnelStatus};
 
 /// Anything a route hands back: an ordered, reliable, bidirectional byte stream.

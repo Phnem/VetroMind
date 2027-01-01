@@ -1,5 +1,18 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.tonalButtonColors
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.NextBadge
+import ai.vetro.ui.design.NextList
+import ai.vetro.ui.design.NextRow
+import ai.vetro.ui.design.RollingText
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionOutlinedButton
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionButton
@@ -15,7 +28,6 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.foundation.background
@@ -41,6 +53,18 @@ internal val cloudSources = listOf(
     CloudSource("colab", "colab_oauth_token", "Ваш Google Colab с автоостановкой", "OAuth-токен Google Colab"),
 )
 
+private val readyStates = listOf("Готово","Ключ добавлен","Подключено","Установлен")
+
+/** A service in the new design: a row of a list, its state at the end. */
+@Composable
+private fun ProviderRow(title: String, caption: String, status: String, onClick: (() -> Unit)?) {
+    val tones = LocalDesignTones.current
+    val ok = status in readyStates
+    NextRow(title, note = caption, icon = if (ok) MindIcons.Check else Icons.Outlined.Key, onClick = onClick, status = {
+        NextBadge(status, if (ok) tones.ink else tones.inkSoft, tones.idle, Modifier, dot = ok)
+    })
+}
+
 // Compose port of FixikGroupSurface, ProviderSettingsCard and VetroStatusLine.
 @Composable
 internal fun ProviderGroup(
@@ -50,13 +74,17 @@ internal fun ProviderGroup(
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val c = LocalVetroColors.current
+    if (isNext) return NextList {
+        ProviderRow(title, caption, status, onHeader)
+        if (content != null) Column(Modifier.fillMaxWidth().padding(16.dp), spacedBy(16.dp), content = content)
+    }
     val header = RoundedCornerShape(20.dp)
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth(),verticalArrangement=spacedBy(10.dp)) {
         Row(Modifier.fillMaxWidth().clip(header).background(c.card)
             .then(if (onHeader == null) Modifier else Modifier.vetroClickable(header, hoverColor = c.fillHover, onClick = onHeader))
             .heightIn(min=64.dp).padding(horizontal=18.dp,vertical=14.dp),
-            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            val ok = status in listOf("Готово","Ключ добавлен","Подключено","Установлен")
+            verticalAlignment=Alignment.CenterVertically,horizontalArrangement=spacedBy(12.dp)){
+            val ok = status in readyStates
             Box(Modifier.size(32.dp).background(if(ok)c.successSurface else c.control,RoundedCornerShape(22.dp)),
                 contentAlignment=Alignment.Center) {
                 Icon(if(ok) MindIcons.Check else Icons.Outlined.Key,null,Modifier.size(18.dp),tint=if(ok)c.onSuccess else c.textSecondary)
@@ -68,7 +96,7 @@ internal fun ProviderGroup(
             Text(status,modifier=Modifier.widthIn(max=90.dp),color=if(ok)c.onSuccess else c.textSecondary,fontWeight=FontWeight.Medium,fontSize=13.sp,lineHeight=17.sp)
         }
         if (content != null) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).padding(16.dp),
-            verticalArrangement=Arrangement.spacedBy(12.dp),content=content)
+            verticalArrangement=spacedBy(12.dp),content=content)
     }
 }
 
@@ -103,7 +131,7 @@ private fun CloudKeySheet(
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             placeholder = { Text(source.field, maxLines = 1) })
-        if (!local) ProviderStatusLine("В домашней сети ключ уходит на ПК без шифрования, через iroh и Cloudflare — в зашифрованном виде.")
+        if (!local) ProviderStatusLine("В домашней сети ключ уходит на ПК без шифрования, через Telegram — в зашифрованном виде.")
         problem?.let { Text(it, color = c.onDanger, fontSize = 13.sp) }
         VetroPrimaryButton("Сохранить", { send { client.setSecret(source.secret, value.trim()) } },
             Modifier.fillMaxWidth(), enabled = value.isNotBlank() && !busy)
@@ -117,7 +145,7 @@ private fun CloudKeySheet(
 internal fun ProviderStatusLine(message: String) {
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
-        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        horizontalArrangement = spacedBy(8.dp)) {
         Icon(MindIcons.Info, null, Modifier.size(16.dp), tint = c.textSecondary)
         Text(message, color = c.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
     }
@@ -229,8 +257,9 @@ internal fun CloudPanel(
         else -> keyStatus(provider)
     }
     // Nothing is rented from a phone: it sees every service and manages its key.
-    if (session == null && !local) Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        cloudSources.forEach { source ->
+    if (session == null && !local) Column(Modifier.fillMaxWidth(), verticalArrangement = spacedBy(10.dp)) {
+        if (isNext) NextList { cloudSources.forEach { ProviderRow(cloudName(it.id), it.about, keyStatus(it.id)) { keys = it.id } } }
+        else cloudSources.forEach { source ->
             ProviderGroup(cloudName(source.id), source.about, keyStatus(source.id), onHeader = { keys = source.id })
         }
         ProviderStatusLine("Нажмите на сервис, чтобы добавить или заменить ключ. Аренду запускают в Vetro AI на ПК.")
@@ -273,7 +302,10 @@ internal fun CloudPanel(
         when {
             session != null -> {
                 val remaining = ((session.expiresAtMs - now) / 1000).coerceAtLeast(0)
-                Text("${session.gpuName}   ·   ${usd(session.hourlyRateUsd)}/ч   ·   ${remaining / 60} мин ${remaining % 60} с",
+                if (isNext) Column {
+                    RollingText("${remaining / 60} мин ${(remaining % 60).toString().padStart(2, '0')} с")
+                    Text("до конца аренды · ${session.gpuName} · ${usd(session.hourlyRateUsd)}/ч", color = c.textSecondary, fontSize = 13.sp)
+                } else Text("${session.gpuName}   ·   ${usd(session.hourlyRateUsd)}/ч   ·   ${remaining / 60} мин ${remaining % 60} с",
                     color = c.textPrimary, fontWeight = FontWeight.Medium)
                 Text(session.externalId?.let { "Инстанс #$it" } ?: "Метка vetro-${session.id}",
                     color = c.textSecondary, fontSize = 12.sp)
@@ -292,7 +324,7 @@ internal fun CloudPanel(
                     alert?.warning3mActive == true -> "До лимита меньше трёх минут. Без продления генерация остановится."
                     else -> "После трёх минут простоя аренда завершится. Запросы к этой модели обрабатываются сторонним сервером."
                 })
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = spacedBy(8.dp)) {
                     if (ready) {
                         MotionButton(enabled = !busy && canChat && remaining > 0, onClick = { onChat(session) }) { Text("Новый чат") }
                         MotionOutlinedButton(enabled = !busy && remaining > 0 && session.timeLimitMinutes <= 1380,
@@ -305,11 +337,13 @@ internal fun CloudPanel(
             }
             !configured -> {
                 ProviderStatusLine("Добавьте API-ключ своего аккаунта $name.")
-                MotionOutlinedButton(onClick = { keys = provider }) { Text("Добавить ключ") }
+                if (isNext) VetroPrimaryButton("Добавить ключ", { keys = provider })
+                else MotionOutlinedButton(onClick = { keys = provider }) { Text("Добавить ключ") }
             }
             target == null -> {
                 ProviderStatusLine("Откройте файлы модели в каталоге и выберите Cloud GPU рядом с нужным GGUF.")
-                MotionOutlinedButton(onClick = onModels) { Text("Выбрать модель") }
+                if (isNext) VetroPrimaryButton("Выбрать модель", onModels)
+                else MotionOutlinedButton(onClick = onModels) { Text("Выбрать модель") }
             }
             else -> {
                 Text("Модель: $selected", color = c.textSecondary, fontSize = 13.sp)
@@ -320,7 +354,8 @@ internal fun CloudPanel(
                         minutes=durations[it]
                     }
                 }
-                MotionButton(modifier=Modifier.heightIn(min=46.dp),enabled = !busy, onClick = {
+                // Once there are offers, choosing one of them is what comes next.
+                MotionButton(modifier=Modifier.heightIn(min=46.dp),enabled = !busy, colors = tonalButtonColors(offers != null), onClick = {
                     offers = null
                     perform(false) { offers = client.cloudOffers(target.first, target.second, minutes, provider) }
                 }) {
@@ -358,7 +393,7 @@ internal fun CloudPanel(
     pending?.let { o ->
         VetroAlertDialog(onDismissRequest = { pending = null }, title = { Text("Подтвердить платную аренду?") },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = spacedBy(10.dp)) {
                     Text(selected.orEmpty())
                     Text("${if (runpod) "Runpod Secure Cloud" else "Vast.ai #${o.offerId}"} · ${o.gpuName} · ${o.vramTotalGb} ГБ VRAM · диск ${o.diskGb} ГБ")
                     BenchmarkLine(o)

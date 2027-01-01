@@ -1,5 +1,20 @@
 package ai.vetro.ui.screens
 
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.motion.MotionTokens
+import androidx.compose.animation.core.spring
+import ai.vetro.ui.design.step
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.NavSection
 import ai.vetro.PageBack
 import ai.vetro.model.AgentRunBrief
@@ -28,7 +43,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -73,15 +87,17 @@ internal fun historyRows(chats: List<ChatSession>): List<HistoryRow> = buildList
     }
 }
 
+@Composable
 private fun Modifier.branchLines(rails: List<Boolean>, ink: Color): Modifier {
     if (rails.isEmpty()) return this
-    val step = 22.dp
+    val step = 22.dp.step()
+    val shift = if (isNext) 8.dp else 0.dp
     return drawBehind {
         val width = 1.5.dp.toPx()
         val y = size.height / 2f
         val radius = 7.dp.toPx()
         rails.forEachIndexed { level, continues ->
-            val x = level * step.toPx() + 11.dp.toPx()
+            val x = (level + .5f) * step.toPx() + shift.toPx()
             if (continues) drawLine(ink, Offset(x, 0f), Offset(x, size.height), width)
             if (level == rails.lastIndex) {
                 val elbow = Path().apply {
@@ -134,6 +150,7 @@ internal fun ChatHistoryPage(
     val groups = remember(rows) { rows.groupBy { it.projectId } }
     val folders = projects.filter { p -> groups.containsKey(p.id) || (!pinned && p.name.contains(query.trim(), true)) }
     val search = if (en) "Search chats" else "Поиск по чатам"
+    val next = isNext
     val closeText = if (en) "Close" else "Закрыть"
     val focus = LocalFocusManager.current
     val resetSearch = { searching = false; query = ""; focus.clearFocus() }
@@ -146,10 +163,13 @@ internal fun ChatHistoryPage(
     }
     PageBack(visible && managing) { managing = false }
     PageBack(visible && searching, resetSearch)
+    // In the new design a row that can be pressed is a pill that reaches past its text by 16 dp on both sides.
+    val aside = if (next) Modifier.padding(horizontal = 8.dp) else Modifier
+    val inset = if (next) 16.dp else 10.dp
     HistorySurface(desktop) {
-        Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
-            Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxSize().padding(horizontal = if (next) 8.dp else 16.dp)) {
+            Row(aside.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = spacedBy(6.dp)) {
                 Text(if (en) "Chat history" else "История чатов", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 6.dp))
                 if (desktop && openMcp != null) VetroSecondaryButton("MCP", openMcp, height = 42.dp)
@@ -157,7 +177,9 @@ internal fun ChatHistoryPage(
                     Modifier.background(if (searching) c.accentSoft else c.card, CircleShape), size = 44.dp, shape = CircleShape)
                 VetroIconAction(MindIcons.Close, closeText, close, Modifier.background(c.card, CircleShape), size = 44.dp, shape = CircleShape)
             }
-            AnimatedVisibility(searching) {
+            AnimatedVisibility(searching, aside,
+                if (next) expandVertically(MotionTokens.present()) + fadeIn(MotionTokens.easeEnter()) else fadeIn() + expandVertically(),
+                if (next) shrinkVertically(MotionTokens.retire()) + fadeOut(MotionTokens.easeExit()) else fadeOut() + shrinkVertically()) {
                 SpringyOutlinedField(query, { query = it }, Modifier.fillMaxWidth().padding(top = 12.dp),
                     placeholder = { Text(search) }, singleLine = true)
             }
@@ -167,7 +189,7 @@ internal fun ChatHistoryPage(
                 openPipelines?.let { HistoryShortcut(NavSection.Pipelines.icon, strings.navPipelines, it) }
                 openMcp?.let { HistoryShortcut(Icons.Outlined.Extension, "MCP", it) }
             }
-            Row(Modifier.fillMaxWidth().padding(start = 6.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(aside.fillMaxWidth().padding(start = 6.dp, top = 12.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(when {
                     pinned -> if (en) "Pinned" else "Закреплённые"
                     folders.isNotEmpty() -> if (en) "Projects" else "Проекты"
@@ -182,7 +204,7 @@ internal fun ChatHistoryPage(
             LazyColumn(Modifier.fillMaxWidth().weight(1f), contentPadding = PaddingValues(bottom = 12.dp)) {
                 if (rows.isEmpty() && folders.isEmpty() && shelf.isEmpty()) item {
                     Text(if (chats.isEmpty()) strings.noChatsYet else if (en) "No matching chats" else "Чатов не найдено",
-                        Modifier.padding(12.dp), color = c.textMuted)
+                        Modifier.padding(if (next) 16.dp else 12.dp), color = c.textMuted)
                 }
                 fun LazyListScope.chatRows(list: List<ChatSession>, nested: Boolean) {
                     items(historyRows(list), key = { row -> row.branch?.let { "branch:" + it.id } ?: row.chat.id }) { row ->
@@ -199,7 +221,7 @@ internal fun ChatHistoryPage(
                                 if (chat.branches.isEmpty() || current || active != null) select(chat.id)
                                 else selectBranch(chat, branch?.id)
                             })
-                            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            .padding(start = inset, top = 5.dp, end = if (next) 8.dp else 0.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text((branch?.title ?: chat.title).ifBlank { strings.newChat },
                                     color = if (current || branch == null) c.textPrimary else c.textSecondary,
@@ -213,7 +235,7 @@ internal fun ChatHistoryPage(
                             if (branch == null && (managing || chat.pinned)) VetroIconAction(Icons.Outlined.PushPin, if (chat.pinned) {
                                 if (en) "Unpin" else "Открепить"
                             } else if (en) "Pin" else "Закрепить", { pin(chat) },
-                                tint = if (chat.pinned) c.accentText else c.textMuted.copy(alpha = .45f), size = 42.dp, iconSize = 17.dp)
+                                tint = if (chat.pinned) c.accentText else c.textMuted.copy(alpha = if (next) 1f else .45f), size = 42.dp, iconSize = 17.dp)
                             if (branch == null && managing) VetroIconAction(MindIcons.Trash, strings.deleteChat, { deleting = chat },
                                 tint = c.textMuted, size = 42.dp, iconSize = 17.dp)
                         }
@@ -222,11 +244,11 @@ internal fun ChatHistoryPage(
                 if (shelf.isNotEmpty()) {
                     val expanded = collapsed[PIPELINE_ROUTE] != true
                     item(PIPELINE_ROUTE) {
-                        val angle by animateFloatAsState(if (expanded) 90f else 0f, label = "pipelinesArrow")
+                        val angle by animateFloatAsState(if (expanded) 90f else 0f, if (next) MotionTokens.glide() else spring(), label = "pipelinesArrow")
                         Row(Modifier.fillMaxWidth().animateItem().vetroClickable(CircleShape, hoverColor = c.fillHover) {
                             collapsed[PIPELINE_ROUTE] = expanded
-                        }.heightIn(min = 48.dp).padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        }.heightIn(min = 48.dp).padding(horizontal = inset),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
                             Icon(NavSection.Pipelines.icon, null, Modifier.size(20.dp), tint = c.textPrimary)
                             Text(if (en) "My pipelines" else "Мои пайплайны", color = c.textPrimary, fontSize = 16.sp,
                                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
@@ -241,7 +263,7 @@ internal fun ChatHistoryPage(
                         Row(Modifier.animateItem().fillMaxWidth().padding(start = 28.dp).heightIn(min = 48.dp)
                             .background(if (current) c.fillSelected else Color.Transparent, shape)
                             .vetroClickable(shape = shape, onClick = { openPipeline(pipeline.id) })
-                            .padding(start = 10.dp, top = 5.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+                            .padding(start = inset, top = 5.dp, end = if (next) 8.dp else 0.dp, bottom = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(pipeline.name, color = c.textPrimary, fontSize = 15.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -259,13 +281,13 @@ internal fun ChatHistoryPage(
                     val expanded = collapsed[project.id] != true
                     val children = groups[project.id].orEmpty()
                     item("folder:" + project.id) {
-                        val angle by animateFloatAsState(if (expanded) 90f else 0f, label = "folderArrow")
+                        val angle by animateFloatAsState(if (expanded) 90f else 0f, if (next) MotionTokens.glide() else spring(), label = "folderArrow")
                         val ink = if (activeProject == project.id) c.accentText else c.textPrimary
-                        Row(Modifier.fillMaxWidth().animateItem(), verticalAlignment = Alignment.CenterVertically) {
+                        Row(Modifier.fillMaxWidth().animateItem().padding(end = if (next) 8.dp else 0.dp), verticalAlignment = Alignment.CenterVertically) {
                             Row(Modifier.weight(1f).vetroClickable(CircleShape, hoverColor = c.fillHover) {
                                 collapsed[project.id] = expanded
-                            }.heightIn(min = 48.dp).padding(horizontal = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            }.heightIn(min = 48.dp).padding(horizontal = inset),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
                                 Icon(MindIcons.Folder, null, Modifier.size(20.dp), tint = ink)
                                 Text(project.name, color = ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
@@ -281,12 +303,12 @@ internal fun ChatHistoryPage(
                 // Older hosts and temporarily unavailable catalog entries must not hide chats.
                 val loose = rows.filter { chat -> projects.none { it.id == chat.projectId } }
                 if (loose.isNotEmpty() && (folders.isNotEmpty() || shelf.isNotEmpty())) item("other") {
-                    Text(if (en) "Other chats" else "Другие чаты", Modifier.padding(start = 8.dp, top = 14.dp, bottom = 6.dp),
+                    Text(if (en) "Other chats" else "Другие чаты", Modifier.padding(start = if (next) 16.dp else 8.dp, top = 14.dp, bottom = 6.dp),
                         color = c.textSecondary, fontSize = 14.sp)
                 }
                 chatRows(loose, false)
             }
-            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(vertical = 14.dp),
+            Row(aside.fillMaxWidth().navigationBarsPadding().padding(vertical = 14.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                 if (!desktop) VetroIconAction(MindIcons.Tune, strings.settingsTitle, settings, Modifier.background(c.card, CircleShape),
                     size = 50.dp, iconSize = 23.dp, shape = CircleShape)
@@ -306,8 +328,8 @@ internal fun ChatHistoryPage(
 private fun HistoryShortcut(icon: ImageVector, label: String, open: () -> Unit) {
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().vetroClickable(CircleShape, hoverColor = c.fillHover, onClick = open)
-        .heightIn(min = 48.dp).padding(horizontal = 10.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        .heightIn(min = 48.dp).padding(horizontal = if (isNext) 16.dp else 10.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
         Icon(icon, null, Modifier.size(21.dp), tint = c.textSecondary)
         Text(label, color = c.textPrimary, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
@@ -316,6 +338,8 @@ private fun HistoryShortcut(icon: ImageVector, label: String, open: () -> Unit) 
 @Composable
 private fun HistorySurface(desktop: Boolean, content: @Composable () -> Unit) {
     if (!desktop) VetroAtmosphericCanvas(Modifier.fillMaxSize()) { Box(Modifier.fillMaxSize().safeDrawingPadding()) { content() } }
-    else Box(Modifier.fillMaxSize().clip(RoundedCornerShape(26.dp))
-        .background(if (LocalVetroColors.current.isDark) Color(0xFF1B2028) else Color.White.copy(.80f))) { content() }
+    else {
+        val shape = RoundedCornerShape(26.dp)
+        Box(Modifier.fillMaxSize().card(shape, if (isNext) LocalVetroColors.current.card else if (LocalVetroColors.current.isDark) Color(0xFF1B2028) else Color.White.copy(.80f))) { content() }
+    }
 }

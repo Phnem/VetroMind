@@ -51,14 +51,14 @@ pub(super) fn closed(method: &Method, path: &str) -> bool {
         // Adding an account takes its key; removing one throws the key away. Choosing models does neither.
         ["api", "v1", "providers"] => !read,
         ["api", "v1", "providers", _] => method == Method::DELETE,
-        ["api", "v1", "cloudflare", "oauth", ..] | ["api", "v1", "cloud", "colab", "oauth", ..] => true,
-        ["api", "v1", "cloudflare", ..] => !read,
+        ["api", "v1", "cloud", "colab", "oauth", ..] => true,
         // Renting spends money through the owner's saved key. Stopping a rental stays open.
         ["api", "v1", "cloud", "sessions"] => !read,
         ["api", "v1", "cloud", "sessions", _, "extend"] => true,
         ["api", "v1", "cloud", "colab", "start"] | ["api", "v1", "cloud", "tpu", "connect"] => true,
-        // Mints an upload ticket out of the relay's secret.
-        ["api", "v1", "media", "relay"] => true,
+        // Bot tokens and connection codes: whoever holds them reaches this host from anywhere.
+        ["api", "v1", "telegram", ..] => true,
+        ["api", "v1", "vca", "cloud"] => true,
         // Protected mode: its codes, devices, signatures and stored secrets.
         ["api", "v1", "trust", "sanitize"] => false,
         ["api", "v1", "trust", ..] => !read,
@@ -95,7 +95,7 @@ async fn describe(st: &Arc<AppState>) -> Response {
                 st.secrets.get(SECRET).filter(|k| PairingManager::token_hash(k) == c.digest)
             });
             let network = found.as_ref().is_some_and(|c| c.network);
-            let lan = if network { crate::remote::tunnel_config(st).await.lan } else { Vec::new() };
+            let lan = if network { crate::remote::tunnel_config(st).lan } else { Vec::new() };
             Json(json!({
                 "endpoint": format!("http://127.0.0.1:{}", st.bind_port),
                 "mcp": format!("http://127.0.0.1:{}{}", st.bind_port, super::agent_mcp::PATH),

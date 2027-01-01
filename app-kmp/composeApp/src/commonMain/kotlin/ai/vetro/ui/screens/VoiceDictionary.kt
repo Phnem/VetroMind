@@ -1,5 +1,12 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.importVoiceEntries
 import ai.vetro.model.voiceEntries
 import ai.vetro.net.VetroHostClient
@@ -11,10 +18,8 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MenuBook
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -100,7 +105,7 @@ internal fun DictionaryEditor(
         { importing = !importing; problem = null; pasted = "" },
         Modifier.fillMaxWidth(), enabled = !saving)
     AnimatedVisibility(importing) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(verticalArrangement = spacedBy(10.dp)) {
             Text(if (en) "Paste a list, TypeWhisper JSON, Handy custom_words or a Whisper Local hotwords list. Only the words you add are saved."
                 else "Вставьте список, JSON TypeWhisper, custom_words из Handy или список hotwords из Whisper Local. Сохраняются только добавленные слова.",
                 color = c.textSecondary, fontSize = 13.sp, lineHeight = 18.sp)
@@ -120,7 +125,7 @@ internal fun DictionaryEditor(
         }
     }
     val error = if (rows == null) invalid else problem
-    if (error != null) Text(error, color = c.danger, fontSize = 13.sp)
+    if (error != null) Text(error, color = c.danger.orNext { ink }, fontSize = 13.sp)
     val saveChanges: () -> Unit = {
         if (!saving && rows != null) {
             saving = true
@@ -135,7 +140,7 @@ internal fun DictionaryEditor(
     VetroPrimaryButton(if (saving) "…" else strings.save, saveChanges, Modifier.fillMaxWidth(),
         enabled = rows != null && !saving && !importing)
     Text(if (en) "Topic packs" else "Тематические наборы", color = c.textPrimary, fontSize = 18.sp)
-    Column(Modifier.fillMaxWidth().background(c.card, RoundedCornerShape(24.dp)).padding(4.dp)) {
+    Column(Modifier.fillMaxWidth().cardFill(RoundedCornerShape(24.dp), c.card).padding(if (isNext) 16.dp else 4.dp)) {
         for ((id, title) in topics) {
             val terms = current.catalog[id] ?: continue
             val chosen = id in packs
@@ -149,5 +154,5 @@ internal fun DictionaryEditor(
     Text(if (en) "Includes vocabulary adapted from TypeWhisper for Windows · GPLv3"
         else "Включены адаптированные наборы TypeWhisper for Windows · GPLv3", color = c.textMuted, fontSize = 12.sp)
     VetroPrimaryButton(if (saving) "…" else strings.save, saveChanges, Modifier.fillMaxWidth(),
-        enabled = rows != null && !saving && !importing)
+        enabled = rows != null && !saving && !importing, lead = false)
 }

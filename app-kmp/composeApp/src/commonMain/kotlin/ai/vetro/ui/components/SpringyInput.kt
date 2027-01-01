@@ -1,8 +1,16 @@
 package ai.vetro.ui.components
 
+import androidx.compose.runtime.CompositionLocalProvider
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.inDesign
+import ai.vetro.ui.design.TextRole
+import ai.vetro.ui.design.LocalOneLine
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.theme.LocalVetroColors
 import ai.vetro.ui.motion.MotionTokens
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.mutableFloatStateOf
@@ -20,7 +28,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -586,7 +593,10 @@ fun SpringyOutlinedField(
     val interaction = interactionSource ?: remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
     val onSurface = contentColor
-    val muted = mutedColor
+    val next = isNext
+    val muted = mutedColor.orNext { inkSoft }
+    // A label above the text has the size of a caption in the new design and .72 of the text in the classic one.
+    val shrink = if (next) 1f - TextRole.Caption.size.value / TextRole.Body.size.value else .28f
 
     val floatLabel = focused || value.isNotEmpty()
     val labelFloat = remember { Animatable(if (floatLabel) 1f else 0f) }
@@ -605,11 +615,11 @@ fun SpringyOutlinedField(
     }
 
     val restRim = onSurface.copy(alpha = 0.16f)
-    val bodyStyle = textStyle.copy(color = onSurface)
+    val bodyStyle = textStyle.inDesign().copy(color = onSurface)
     val hasLabel = label != null
     val rimFraction = rim.value.coerceIn(0f, 1f)
 
-    Column(modifier) {
+    CompositionLocalProvider(LocalOneLine provides (next && singleLine)) { Column(modifier) {
         Box(
             Modifier
                 .fillMaxWidth()
@@ -628,7 +638,7 @@ fun SpringyOutlinedField(
             Row(
                 Modifier.padding(horizontal = 16.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = spacedBy(10.dp),
             ) {
                 if (leadingIcon != null) leadingIcon()
                 Box(Modifier.weight(1f)) {
@@ -652,7 +662,7 @@ fun SpringyOutlinedField(
                         decorationBox = { inner ->
                             Box(Modifier.padding(top = if (hasLabel) 22.dp else 16.dp, bottom = if (hasLabel) 8.dp else 16.dp)) {
                                 if (placeholder != null && value.isEmpty() && (!hasLabel || labelFloat.value > 0.6f)) {
-                                    ProvideTextStyle(bodyStyle.copy(color = muted.copy(alpha = 0.7f))) { placeholder() }
+                                    ProvideTextStyle(bodyStyle.copy(color = if (next) muted else muted.copy(alpha = 0.7f))) { placeholder() }
                                 }
                                 inner()
                             }
@@ -664,12 +674,12 @@ fun SpringyOutlinedField(
                             Modifier.graphicsLayer {
                                 val f = labelFloat.value
                                 transformOrigin = TransformOrigin(0f, 0f)
-                                translationY = (16f - 10f * f).dp.toPx()
-                                scaleX = 1f - 0.28f * f
-                                scaleY = 1f - 0.28f * f
+                                translationY = (16f - (if (next) 12f else 10f) * f).dp.toPx()
+                                scaleX = 1f - shrink * f
+                                scaleY = 1f - shrink * f
                             },
                         ) {
-                            val labelColor = if (isError) BrandDeepRed else if (focused) BrandOrange else muted
+                            val labelColor = if (isError && !next) BrandDeepRed else if (focused || isError) BrandOrange else muted
                             ProvideTextStyle(bodyStyle.copy(color = labelColor)) { label() }
                         }
                     }
@@ -677,12 +687,12 @@ fun SpringyOutlinedField(
                 if (trailingIcon != null) trailingIcon()
             }
         }
-        if (supportingText != null) {
+        if (supportingText != null) CompositionLocalProvider(LocalOneLine provides false) {
             Box(Modifier.padding(start = 16.dp, top = 4.dp, end = 16.dp)) {
-                ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(color = if (isError) BrandDeepRed else muted)) {
+                ProvideTextStyle(MaterialTheme.typography.bodySmall.copy(color = if (!isError) muted else if (next) onSurface else BrandDeepRed)) {
                     supportingText()
                 }
             }
         }
-    }
+    } }
 }

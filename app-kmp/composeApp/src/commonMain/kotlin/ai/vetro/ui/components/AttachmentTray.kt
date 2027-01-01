@@ -1,5 +1,12 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.PendingAttachment
 import ai.vetro.formatFileSize
 import ai.vetro.ui.motion.vetroClickable
@@ -11,10 +18,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,7 +34,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-private val TileShape = RoundedCornerShape(18.dp)
+private val TileShape @Composable get() = RoundedCornerShape(18.dp)
 
 @Composable
 internal fun AttachmentTray(
@@ -41,17 +45,17 @@ internal fun AttachmentTray(
 ) {
     if (items.isEmpty()) return
     val colors = LocalVetroColors.current
-    val rim = colors.textPrimary.copy(alpha = .23f)
+    val rim = colors.textPrimary.copy(alpha = .23f).orNext { hairline }
     Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 11.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+        horizontalArrangement = spacedBy(11.dp)) {
         items.forEach { item ->
             androidx.compose.runtime.key(item.id) {
                 val photo = item.thumbnail
                 val error = item.error
-                val stroke = if (error != null) colors.onDanger else rim
+                val stroke = if (error != null) colors.onDanger.orNext { signal } else rim
                 val name = item.name
                 Box(Modifier.size(112.dp).clip(TileShape)
-                    .background(if (colors.isDark) Color(0xFF242424) else Color(0xFFF9F9F9))
+                    .background((if (colors.isDark) Color(0xFF242424) else Color(0xFFF9F9F9)).orNext { main[30] })
                     .border(1.dp, stroke, TileShape)
                     .semantics { contentDescription = "$name, " + formatFileSize(item.size, en) }) {
                     if (photo != null) {
@@ -64,17 +68,17 @@ internal fun AttachmentTray(
                                 lineHeight = 16.sp, maxLines = 1)
                             Spacer(Modifier.height(7.dp))
                             Text(name, color = colors.textPrimary, fontWeight = FontWeight.Medium,
-                                fontSize = 14.sp, lineHeight = 20.sp, maxLines = if (item.isReady) 3 else 2,
+                                fontSize = if (isNext) 13.sp else 14.sp, lineHeight = 20.sp, maxLines = if (item.isReady) 3 else 2,
                                 overflow = TextOverflow.Ellipsis)
                         }
                     }
                     if (error != null || item.isUploading) {
-                        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xDD191919))
+                        Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color(0xDD191919).orNext { page })
                             .padding(horizontal = 9.dp, vertical = 5.dp),
-                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                            if (item.isUploading) CircularProgressIndicator(Modifier.size(11.dp), color = Color.White, strokeWidth = 1.5.dp)
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(5.dp)) {
+                            if (item.isUploading) CircularProgressIndicator(Modifier.size(11.dp), color = Color.White.orNext { ink }, strokeWidth = 1.5.dp)
                             Text(if (error != null) (if (en) "Failed" else "Ошибка") else (if (en) "Uploading" else "Загрузка"),
-                                color = if (error != null) Color(0xFFFFB5A9) else Color.White, fontSize = 11.sp, maxLines = 1,
+                                color = if (error != null) Color(0xFFFFB5A9).orNext { signal } else Color.White.orNext { ink }, fontSize = 11.sp, maxLines = 1,
                                 modifier = Modifier.semantics { if (error != null) contentDescription = error })
                         }
                     }
@@ -89,9 +93,9 @@ internal fun AttachmentTray(
 internal fun ComposerRemove(label: String, onClick: () -> Unit, modifier: Modifier = Modifier) {
     Box(modifier.size(42.dp).semantics { contentDescription = label; role = Role.Button }
         .vetroClickable(shape = CircleShape, onClick = onClick), contentAlignment = Alignment.Center) {
-        Box(Modifier.size(28.dp).background(Color(0xFFF5F5F5), CircleShape)
-            .border(1.dp, Color.Black.copy(alpha = .07f), CircleShape), contentAlignment = Alignment.Center) {
-            Icon(MindIcons.Close, null, tint = Color(0xFF191919), modifier = Modifier.size(16.dp))
+        Box(Modifier.size(28.dp).background(Color(0xFFF5F5F5).orNext { page }, CircleShape)
+            .border(1.dp, Color.Black.copy(alpha = .07f).orNext { hairline }, CircleShape), contentAlignment = Alignment.Center) {
+            Icon(MindIcons.Close, null, tint = Color(0xFF191919).orNext { ink }, modifier = Modifier.size(16.dp))
         }
     }
 }

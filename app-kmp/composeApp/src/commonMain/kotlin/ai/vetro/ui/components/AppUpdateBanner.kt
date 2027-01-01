@@ -1,5 +1,13 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.AppMeta
 import ai.vetro.ui.glass.GlassSurfaceKind
 import ai.vetro.ui.glass.VetroBackdropState
@@ -23,13 +31,10 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.CircularProgressIndicator
+import ai.vetro.ui.design.LinearProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -74,8 +79,8 @@ fun AppUpdateFloatingBanner(
 
     AnimatedVisibility(
         visible = visible,
-        enter = slideInVertically(MotionTokens.notificationArrive()) { -it } + fadeIn(MotionTokens.easeEnter()),
-        exit = slideOutVertically(MotionTokens.springExit()) { -it } + fadeOut(MotionTokens.easeExit()),
+        enter = if (isNext) ai.vetro.plateArrives else slideInVertically(MotionTokens.notificationArrive()) { -it } + fadeIn(MotionTokens.easeEnter()),
+        exit = if (isNext) ai.vetro.plateLeaves else slideOutVertically(MotionTokens.springExit()) { -it } + fadeOut(MotionTokens.easeExit()),
         modifier = modifier,
     ) {
         val currentState = state
@@ -88,11 +93,11 @@ fun AppUpdateFloatingBanner(
                 .fillMaxWidth()
                 .vetroFrostedGlass(backdrop, plateShape, GlassSurfaceKind.Notification, colors.isDark)
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = spacedBy(10.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Box(
@@ -104,7 +109,7 @@ fun AppUpdateFloatingBanner(
                 ) {
                     Icon(Icons.Rounded.SystemUpdateAlt, null, tint = colors.accentText, modifier = Modifier.size(18.dp))
                 }
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
                     Text(
                         text = if (isEn) "Update ${rel.tag}" else "Обновление ${rel.tag}",
                         color = colors.textPrimary,
@@ -150,7 +155,7 @@ fun AppUpdateFloatingBanner(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                horizontalArrangement = spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when (currentState) {
@@ -225,7 +230,7 @@ fun AppUpdateRailButton(state: AppUpdateState, modifier: Modifier = Modifier) {
     Box(
         modifier = modifier
             .size(48.dp)
-            .background(colors.accent, CircleShape)
+            .background(colors.accent.orNext { active }, CircleShape)
             .vetroClickable(shape = CircleShape, onClick = { AppUpdateManager.toggleOffer() })
             .semantics { contentDescription = label },
         contentAlignment = Alignment.Center,
@@ -235,11 +240,11 @@ fun AppUpdateRailButton(state: AppUpdateState, modifier: Modifier = Modifier) {
                 progress = { state.fraction },
                 modifier = Modifier.size(40.dp),
                 strokeWidth = 2.dp,
-                color = colors.textOnAccent,
-                trackColor = colors.textOnAccent.copy(alpha = 0.25f),
+                color = colors.textOnAccent.orNext { ink },
+                trackColor = colors.textOnAccent.orNext { ink }.copy(alpha = 0.25f),
             )
         }
-        Icon(Icons.Rounded.SystemUpdateAlt, null, tint = colors.textOnAccent, modifier = Modifier.size(22.dp))
+        Icon(Icons.Rounded.SystemUpdateAlt, null, tint = colors.textOnAccent.orNext { ink }, modifier = Modifier.size(22.dp))
     }
 }
 
@@ -272,7 +277,7 @@ fun AppUpdateSettingsCard() {
     val isEn = vetroStrings().langCode == "en"
 
     VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = spacedBy(12.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -291,7 +296,7 @@ fun AppUpdateSettingsCard() {
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
                     Text(
                         text = AppMeta.NAME,
                         color = colors.textPrimary,
@@ -339,7 +344,7 @@ fun AppUpdateSettingsCard() {
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 when (val s = state) {

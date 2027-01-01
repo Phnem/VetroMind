@@ -1,5 +1,26 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.NextBadge
+import ai.vetro.ui.design.NextButton
+import ai.vetro.ui.design.NextDock
+import ai.vetro.ui.design.NextSegments
+import ai.vetro.ui.design.NextSwitch
+import ai.vetro.ui.design.SwappingIcon
+import ai.vetro.ui.design.Weight
+import ai.vetro.ui.design.controlHeight
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.pane
+import ai.vetro.ui.design.pressable
+import ai.vetro.ui.design.symbolSize
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.glass.GlassSurfaceKind
 import ai.vetro.ui.glass.VetroBackdropState
 import ai.vetro.ui.glass.vetroFrostedGlass
@@ -16,7 +37,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -42,6 +62,7 @@ import kotlin.math.roundToInt
  * A list that scrolls under a fixed header leaves along the curve of its cards, not along a straight cut.
  * [radius] is the radius of those cards: a larger one would trim the first card while the list is at rest.
  */
+@Composable
 fun Modifier.underHeader(radius: Dp = VetroRadii.Object): Modifier =
     clip(RoundedCornerShape(topStart = radius, topEnd = radius))
 
@@ -59,8 +80,9 @@ fun VetroSurfaceCard(
 ) {
     val colors = LocalVetroColors.current
     val density = LocalDensity.current
+    val next = isNext
     val hairline = with(density) { 1f.toDp() }
-    val shape = RoundedCornerShape(radius)
+    val shape = RoundedCornerShape(if (next && radius == VetroRadii.Object) VetroRadii.CardOuter else radius)
     val fill = containerColor ?: colors.card
     val highlight = remember(colors.isDark) {
         if (colors.isDark) {
@@ -79,11 +101,11 @@ fun VetroSurfaceCard(
     }
 
     Column(
-        modifier = modifier
+        modifier = (if (next) modifier.pane(shape, fill).clip(shape) else modifier
             .clip(shape)
             .background(fill, shape)
             .border(hairline, highlight, shape)
-            .border(hairline, colors.rim, shape)
+            .border(hairline, colors.rim, shape))
             .padding(contentPadding),
         content = content,
     )
@@ -97,7 +119,10 @@ fun VetroPrimaryButton(
     icon: ImageVector? = null,
     enabled: Boolean = true,
     height: Dp = 44.dp,
+    /** New design: a screen has one filled action. Buttons that repeat in a list pass false and stay in the background. */
+    lead: Boolean = true,
 ) {
+    if (isNext) return NextButton(text, onClick, modifier, icon, enabled, height, if (lead) Weight.Action else Weight.Tonal)
     val colors = LocalVetroColors.current
     val shape = CircleShape
     val bg by animateColorAsState(
@@ -121,7 +146,7 @@ fun VetroPrimaryButton(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
@@ -148,6 +173,7 @@ fun VetroSecondaryButton(
     enabled: Boolean = true,
     height: Dp = 38.dp,
 ) {
+    if (isNext) return NextButton(text, onClick, modifier, icon, enabled, height, Weight.Quiet)
     val colors = LocalVetroColors.current
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
@@ -170,7 +196,7 @@ fun VetroSecondaryButton(
         contentAlignment = Alignment.Center,
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            horizontalArrangement = spacedBy(7.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             if (icon != null) {
@@ -201,6 +227,9 @@ fun VetroIconAction(
     enabled: Boolean = true,
 ) {
     val colors = LocalVetroColors.current
+    if (isNext) return Box(modifier.size(size.controlHeight()).pressable(CircleShape, enabled, onClick = onClick), Alignment.Center) {
+        SwappingIcon(icon, contentDescription, (tint ?: colors.textPrimary).copy(alpha = if (enabled) 1f else .4f), iconSize.symbolSize())
+    }
     Box(
         modifier = modifier
             .size(size)
@@ -234,13 +263,14 @@ fun VetroStatusPill(
     modifier: Modifier = Modifier,
     leadingDot: Boolean = false,
 ) {
+    if (isNext) return NextBadge(label, color, backgroundColor, modifier, leadingDot)
     val shape = RoundedCornerShape(VetroRadii.Pill)
     Row(
         modifier = modifier
             .clip(shape)
             .background(backgroundColor, shape)
             .padding(horizontal = 10.dp, vertical = 4.dp),
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (leadingDot) {
@@ -268,6 +298,7 @@ fun <T> VetroSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    if (isNext) return NextSegments(items.size, items.indexOfFirst { it.first == selected }, { onSelect(items[it].first) }, modifier) { items[it].second }
     val colors = LocalVetroColors.current
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
@@ -280,7 +311,7 @@ fun <T> VetroSegmentedControl(
             .background(colors.inset, outerShape)
             .border(hairline, colors.rim, outerShape)
             .padding(4.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = spacedBy(4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         items.forEach { (value, label) ->
@@ -326,7 +357,7 @@ fun <T> VetroSegmentedControl(
 fun VetroSectionLabel(text: String, modifier: Modifier = Modifier) {
     val colors = LocalVetroColors.current
     Text(
-        text = text.uppercase(),
+        text = if (isNext) text else text.uppercase(),
         color = colors.textMuted,
         fontSize = 11.sp,
         fontWeight = FontWeight.SemiBold,
@@ -344,21 +375,29 @@ fun VetroSwitchRow(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalVetroColors.current
+    val next = isNext
+    val source = remember { MutableInteractionSource() }
+    val haptic = LocalHapticFeedback.current
     Row(
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(VetroRadii.Row))
-            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange)
+        modifier = (if (next) modifier.fillMaxWidth().heightIn(min = 56.dp)
+            .toggleable(checked, source, null, role = Role.Switch) {
+                haptic.performHapticFeedback(if (it) HapticFeedbackType.ToggleOn else HapticFeedbackType.ToggleOff)
+                onCheckedChange(it)
+            } else modifier.fillMaxWidth().clip(RoundedCornerShape(VetroRadii.Row))
+            .toggleable(value = checked, role = Role.Switch, onValueChange = onCheckedChange))
             // The 24dp corner clip above would shave the first letters off the title, so keep the text inside it.
-            .padding(horizontal = 12.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(horizontal = if (next) 0.dp else 12.dp, vertical = if (next) 0.dp else 8.dp),
+        horizontalArrangement = spacedBy(if (next) 16.dp else 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
             Text(title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             if (!subtitle.isNullOrBlank()) {
                 Text(subtitle, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp)
             }
         }
-        Switch(
+        if (next) NextSwitch(checked, source = source)
+        else Switch(
             checked = checked,
             onCheckedChange = null,
             colors = SwitchDefaults.colors(
@@ -438,6 +477,8 @@ fun <T> VetroFloatingCapsuleDock(
     /** Where the pages behind the dock are, as an item index; without it the pill springs to [selected]. */
     position: (() -> Float)? = null,
 ) {
+    if (isNext) return NextDock(items, selected, onSelect, backdrop, modifier, actionIcon, actionDescription, onActionClick,
+        description, onItemBounds, position)
     val colors = LocalVetroColors.current
     val capsuleShape = RoundedCornerShape(VetroRadii.DockCapsule)
     val pillShape = RoundedCornerShape(VetroRadii.DockActivePill)
@@ -454,7 +495,7 @@ fun <T> VetroFloatingCapsuleDock(
 
     Row(
         modifier = modifier,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(

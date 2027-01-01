@@ -1,5 +1,29 @@
 package ai.vetro
 
+import ai.vetro.ui.design.LocalDockBelow
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Detached
+import ai.vetro.ui.design.Scenery
+import ai.vetro.ui.design.Sight
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.ui.graphics.TransformOrigin
+import ai.vetro.ui.design.TitledPage
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.LandscapeCanvas
+import ai.vetro.ui.design.LocalScenery
+import ai.vetro.ui.design.LocalSceneryControl
+import ai.vetro.ui.design.LocalStage
+import ai.vetro.ui.design.LocalTravel
+import ai.vetro.ui.design.Travel
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.onStage
+import ai.vetro.ui.design.travels
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import androidx.compose.material.icons.outlined.Cloud
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.components.MindIcons
@@ -41,7 +65,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material.icons.rounded.*
@@ -111,7 +134,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                 !profile.themeChosen -> OnboardingStep.Theme
                 else -> OnboardingStep.Connect
             }
-            VetroTheme(darkTheme = profile.darkTheme) {
+            VetroTheme(darkTheme = profile.darkTheme, design = profile.design) {
                 WithUpdateBanner { VetroOnboardingFlow(
                     initialStep = initialStep,
                     initialLanguage = profile.language.ifEmpty { "ru" },
@@ -145,6 +168,7 @@ internal fun VetroApp(host: LocalHost? = null) {
                     onLanguageChange = { select(profile.copy(language = it)) },
                     onThemeCached = { select(profile.copy(darkTheme = it)) },
                     onAgentMode = { select(profile.copy(agentMode = it)) },
+                    onNewDesign = { select(profile.copy(newDesign = it)) },
                     onReset = {
                         startNow = false
                         select(profile.copy(role = "unset", address = LOCAL_HOST, token = "", tunnel = ""))
@@ -165,6 +189,7 @@ private fun HostSession(
     onLanguageChange: (String) -> Unit,
     onThemeCached: (Boolean) -> Unit,
     onAgentMode: (Boolean) -> Unit,
+    onNewDesign: (Boolean) -> Unit,
     onReset: () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -173,8 +198,6 @@ private fun HostSession(
     val library = remember(client) { ProviderLibrary(client, scope) }
     var remoteSettings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var connecting by remember { mutableStateOf(true) }
-    // The host does not open before LAN, iroh and Cloudflare all work. VETRO_SKIP_REMOTE_GATE=1 is for development only.
-    var remoteReady by remember { mutableStateOf(!profile.local || System.getenv("VETRO_SKIP_REMOTE_GATE") == "1") }
     val currentAutoStart by rememberUpdatedState(profile.autoStart)
 
     DisposableEffect(client) { onDispose { client.close() } }
@@ -194,8 +217,6 @@ private fun HostSession(
     }
     var hostError by remember { mutableStateOf<String?>(null) }
     var statusToast by remember { mutableStateOf<String?>(null) }
-    var cloudflare by remember { mutableStateOf<CloudflareStatus?>(null) }
-    var showCloudflare by remember { mutableStateOf(false) }
 
     var settings by remember { mutableStateOf(AppSettings(darkTheme = profile.darkTheme)) }
     var hardware by remember { mutableStateOf<HardwareSnapshot?>(null) }
@@ -229,9 +250,13 @@ private fun HostSession(
     var promptQueue by remember(client, selectedChatId) { mutableStateOf(PromptQueue()) }
     var queue by remember { mutableStateOf<InferenceQueue?>(null) }
     var isStreaming by remember { mutableStateOf(false) }
+    // Taps take effect on screen at once; this carries them to the PC afterwards.
+    val outbox = remember(client) { Outbox(scope) }
+    DisposableEffect(outbox) { onDispose { outbox.close() } }
     val runs = remember { RunSession(client, scope) }
     var activeRuns by remember { mutableStateOf<List<AgentRunBrief>>(emptyList()) }
     val drafts = remember(client.baseUrl) { ai.vetro.ui.screens.ChatDrafts() }
+    val waiting = remember(client) { androidx.compose.runtime.mutableStateListOf<ai.vetro.ui.screens.WaitingMessage>() }
     var engines by remember { mutableStateOf<Map<String, EngineChoice>>(emptyMap()) }
     var engineInstall by remember { mutableStateOf<EngineInstallStatus?>(null) }
     var engineSheet by remember { mutableStateOf<String?>(null) }
@@ -274,12 +299,34 @@ private fun HostSession(
         }
     }
 
-    fun openPairingQr() {
-        showQrModal = true
+    var showLanQr by remember { mutableStateOf(false) }
+
+    // The optional route for a device in the same network.
+    fun openLanQr() {
+        showQrModal = false
+        showLanQr = true
         qrLoading = true
         scope.launch {
             pairingQr = runCatching { client.createPairingQr() }.getOrNull()
             qrLoading = false
+        }
+    }
+
+    // Devices connect through Telegram, which is set up on the host itself.
+    fun openPairingQr() {
+        if (profile.local) showQrModal = true else openLanQr()
+    }
+
+    // A new host is taken straight to that setup.
+    LaunchedEffect(client) {
+        if (!profile.local) return@LaunchedEffect
+        repeat(30) {
+            val status = runCatching { client.telegramStatus() }.getOrNull()
+            if (status != null) {
+                if (!status.configured) showQrModal = true
+                return@LaunchedEffect
+            }
+            delay(1_000)
         }
     }
 
@@ -513,17 +560,6 @@ private fun HostSession(
         scope.launch { optional { projects = client.listProjects() } }
         scope.launch { optional { savedPipelines = client.listPipelines() } }
         scope.launch { optional { secretStatuses = client.secretsStatus() } }
-        scope.launch {
-            optional { cloudflare = client.cloudflareStatus() }
-            // Credentials typed on the start screen: deploy now that a host is answering, then forget them.
-            if (PendingCloudflare.isSet && profile.local) {
-                val (id, tok) = PendingCloudflare.accountId to PendingCloudflare.token
-                PendingCloudflare.clear()
-                runCatching { client.cloudflareDeploy(id, tok, rememberToken = false) }
-                    .onSuccess { statusToast = "Cloudflare relay: $it"; optional { cloudflare = client.cloudflareStatus() } }
-                    .onFailure { statusToast = it.message }
-            }
-        }
         scope.launch { optional { pairedClients = client.listPairedClients() } }
         scope.launch { optional { netDiagnostics = client.networkDiagnostics() } }
         scope.launch { optional { updates = client.updatesStatus() } }
@@ -700,6 +736,63 @@ private fun HostSession(
         }
     }
     val openChat: (String) -> Unit = { openConversation(it) }
+
+    /** Shows the message at once and hands it to the PC; [chat] need not be the one on screen. */
+    fun sendMessage(chat: String?, project: String?, model: String?, text: String, temp: Float, topP: Float, maxTok: Int) {
+        val here = chat == selectedChatId && project == selectedProjectId
+        val request = if (here) ++selectionVersion else selectionVersion
+        val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
+        val after = runs.live?.takeIf { it.chatId == chat }?.id
+        // The same id on every attempt: the host runs the message once.
+        val requestId = java.util.UUID.randomUUID().toString()
+        // The message is on screen before the PC hears of it.
+        val local = ChatMessageRecord("local-$requestId", chat.orEmpty(), "user", text,
+            createdAtMs = System.currentTimeMillis())
+        if (after == null) {
+            if (here) {
+                isStreaming = true
+                messages = messages + local
+            }
+        } else if (here) {
+            promptQueue = promptQueue.copy(items = promptQueue.items +
+                QueuedPrompt(requestId, text, model ?: "auto"))
+        }
+        val undo: (Exception) -> Unit = { e ->
+            statusToast = e.message ?: "Сообщение не отправлено"
+            messages = messages.filterNot { it.id == local.id }
+            queueRevision++
+            drafts.forChat(chat, project).let { draft ->
+                if (draft.text.value.isBlank() && draft.files.isEmpty() && draft.quote.value == null) draft.restore(text)
+                else draft.text.value = text + "\n" + draft.text.value
+            }
+            if (after == null && here) isStreaming = false
+        }
+        outbox.post(undo) {
+            if (after != null && chat != null) {
+                promptGate.withLock {
+                    client.enqueue(chat, project, after, text, model ?: "auto",
+                        profile.agentMode, temp, topP, maxTok.takeIf { it > 0 }, reasoning, requestId)
+                }
+                queueRevision++
+            } else {
+                val started = client.startRun(chat, text, model ?: "auto", profile.agentMode,
+                    false, temp, topP, maxTok.takeIf { it > 0 }, reasoning, projectId = project,
+                    requestId = requestId)
+                if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
+                if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
+                    selectedChatId = started.chat.id
+                    pipelineDraft = null
+                    val rows = messages.filterNot { it.id == local.id }
+                    val sent = started.message
+                    messages = if (sent == null || rows.any { it.id == sent.id }) rows else rows + sent
+                    runs.follow(started.runId, started.chat.id, ::runFinished)
+                } else {
+                    messages = messages.filterNot { it.id == local.id }
+                }
+                if (here) isStreaming = false
+            }
+        }
+    }
     fun openPipeline(id: String) {
         if (isStreaming || switchingBranch) {
             statusToast = if (strings.langCode == "en") "Stop the generation first" else "Сначала остановите генерацию"
@@ -734,9 +827,12 @@ private fun HostSession(
         }
     }
 
-    VetroTheme(darkTheme = settings.darkTheme) {
+    VetroTheme(darkTheme = settings.darkTheme, design = profile.design) {
         val colors = LocalVetroColors.current
         val backdrop = rememberVetroBackdrop()
+        val next = isNext
+        val scenery = LocalSceneryControl.current
+        HomeLight(scenery, hostConnected, isStreaming || pipelineRunning)
 
         // HostSession is reached only after onboarding. Never gate access to a paired
         // phone's private history on an HTTP request or on having cached rows already.
@@ -766,8 +862,8 @@ private fun HostSession(
 
         // Connecting / unreachable recovery screen
         if (settings.deviceRole == "unset") {
-            WithUpdateBanner { VetroAtmosphericCanvas {
-                Box(Modifier.fillMaxSize().vetroBackdropSource(backdrop))
+            WithUpdateBanner { VetroAtmosphericCanvas(scenic = false) {
+                Box(Modifier.fillMaxSize().vetroBackdropSource(backdrop)) { if (next) LandscapeCanvas(scenery, Modifier.fillMaxSize()) }
                 Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                     val shape = RoundedCornerShape(VetroRadii.CardOuter)
                     Column(
@@ -776,17 +872,17 @@ private fun HostSession(
                             .fillMaxWidth()
                             .vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Thick, colors.isDark)
                             .padding(28.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = spacedBy(14.dp),
                     ) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            horizontalArrangement = spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Box(
-                                modifier = Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.accent),
+                                modifier = Modifier.size(38.dp).clip(androidx.compose.foundation.shape.CircleShape).background(colors.accent.orNext { active }),
                                 contentAlignment = Alignment.Center,
                             ) {
-                                Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp))
+                                Icon(MindIcons.Spark, null, tint = colors.textOnAccent.orNext { ink }, modifier = Modifier.size(20.dp))
                             }
                             Column {
                                 Text(
@@ -814,7 +910,7 @@ private fun HostSession(
                                 color = colors.textSecondary,
                                 fontSize = 13.sp,
                             )
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Row(horizontalArrangement = spacedBy(10.dp)) {
                                 VetroPrimaryButton(
                                     text = if (host == null) strings.retryConnection else strings.startLocalHost,
                                     onClick = { scope.launch { connect(true) } },
@@ -832,34 +928,13 @@ private fun HostSession(
             return@VetroTheme
         }
 
-        if (hostConnected && profile.local) {
-            // A phone that pairs from Vetro Collection turns narration mode on, whichever of the QR codes it scanned.
-            LaunchedEffect(client) {
-                var known: Set<String>? = null
-                while (true) {
-                    runCatching { client.listPairedClients() }.getOrNull()?.let { clients ->
-                        val phones = clients.filter { !it.revoked && "vca" in it.scopes }.map { it.id }.toSet()
-                        if (known?.let { seen -> (phones - seen).isNotEmpty() } == true) {
-                            showQrModal = false
-                            showVca = true
-                        }
-                        known = phones
-                    }
-                    delay(3_000)
-                }
-            }
-        }
-
         if (hostConnected && showVca) {
-            WithUpdateBanner { VcaScreen(client, strings.langCode == "en") { showVca = false } }
-            return@VetroTheme
-        }
-
-        if (hostConnected && !remoteReady) {
-            WithUpdateBanner {
-                RemoteSetupGate(client, strings.langCode == "en", onNarration = { showVca = true }) { remoteReady = true }
+            val en = strings.langCode == "en"
+            VcaWindow(if (en) "Book narration" else "Озвучка книг", onClose = { showVca = false }) {
+                // A window of its own has a landscape of its own.
+                val around = remember { Scenery().apply { sight = { Sight(.90f, .34f, .12f) } } }
+                Detached { CompositionLocalProvider(LocalSceneryControl provides around) { VcaScreen(client, en) { showVca = false } } }
             }
-            return@VetroTheme
         }
 
         if (showMcpManager) {
@@ -891,13 +966,18 @@ private fun HostSession(
             if (historyVisible) runCatching { client.listPipelines() }.onSuccess { savedPipelines = it }
         }
         // Main Application Shell (Vetro Fixik Desktop Sidebar Dock / Vetro Collection Mobile Frosted Capsule Dock)
-        VetroAtmosphericCanvas {
+        VetroAtmosphericCanvas(scenic = false) {
             // The shell reaches under the system bars: every page draws to the screen edges and pads its own
             // content, so that a page being moved takes the space under the status bar with it.
-            BoxWithConstraints(Modifier.fillMaxSize()) {
+            val stage = LocalStage.current
+            BoxWithConstraints(Modifier.fillMaxSize().then(if (next && !isInferenceHostSupported()) Modifier.onStage(stage) else Modifier)) {
                 val isWideDesktop = isInferenceHostSupported()
                 val sectionPager = rememberSectionPagerState(activeSection, historyVisible)
                 val sectionPeel = remember { androidx.compose.animation.core.Animatable(0f) }
+                val sectionOver = remember { androidx.compose.animation.core.Animatable(if (activeSection in PhoneOverlays) 0f else 1f) }
+                val travels = remember { Travels() }
+                if (isWideDesktop) DesktopCamera(scenery, travels, messages.isNotEmpty() || runs.live != null, activeSection)
+                else PhoneCamera(scenery, travels, messages.isNotEmpty() || runs.live != null, activeSection, sectionPager, sectionPeel, sectionOver)
                 // What floats over the pages keeps clear of the system bars by itself.
                 val clearOfBars = if (isWideDesktop) Modifier else Modifier.safeDrawingPadding()
                 val warning = cloudSessions?.alerts?.firstOrNull { it.warning3mActive }
@@ -910,7 +990,7 @@ private fun HostSession(
                 WorkspaceBackground(isWideDesktop, Modifier.vetroBackdropSource(backdrop)) {
                 Row(Modifier.fillMaxSize()) {
                     if (isWideDesktop) {
-                            Spacer(Modifier.width(78.dp))
+                            Spacer(Modifier.width(if (next) 96.dp else 78.dp))
                     }
 
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -986,31 +1066,31 @@ private fun HostSession(
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()
                                 .then(if (strip) Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
                                 val editSession: (String, String?, Boolean?) -> Unit = { id, title, pin ->
-                                    scope.launch {
-                                        runCatching {
-                                            client.editChat(id, title, pin)
-                                            chats = client.listChats()
-                                        }.onFailure { statusToast = it.message }
+                                    chats = chats.map {
+                                        if (it.id == id) it.copy(title = title ?: it.title, pinned = pin ?: it.pinned) else it
+                                    }
+                                    outbox.post({ statusToast = it.message; scope.launch { runCatching { chats = client.listChats() } } }) {
+                                        client.editChat(id, title, pin)
+                                        chats = client.listChats()
                                     }
                                 }
                                 val createSession: () -> Unit = { switchProject(selectedProjectId, forceNew = true) }
                                 val deleteSession: (String) -> Unit = { id ->
-                                    scope.launch {
-                                        runCatching { client.deleteChat(id) }.onFailure {
-                                            statusToast = it.message
-                                            return@launch
-                                        }
-                                        chats = chats.filterNot { it.id == id }
-                                        if (selectedChatId == id) {
-                                            selectedChatId = null
-                                            pipelineDraft = null
-                                            messages = emptyList()
-                                        }
+                                    chats = chats.filterNot { it.id == id }
+                                    if (selectedChatId == id) {
+                                        selectedChatId = null
+                                        pipelineDraft = null
+                                        messages = emptyList()
+                                    }
+                                    outbox.post({ statusToast = it.message; scope.launch { runCatching { chats = client.listChats() } } }) {
+                                        client.deleteChat(id)
                                     }
                                 }
                                 val sectionContent: @Composable (NavSection) -> Unit = { section ->
                                     // Settings has pages of its own that slide, so each of them pads itself.
-                                    SectionSurface(isWideDesktop, section == NavSection.Chat, padded = section != NavSection.Settings) {
+                                    SectionSurface(isWideDesktop, section == NavSection.Chat, padded = section != NavSection.Settings, travel = travels.of(section),
+                                        title = section.localizedTitle(strings).takeIf { section == NavSection.System || section == NavSection.Cloud },
+                                        flush = section.flush) {
                                     when (section) {
                                         NavSection.Chat -> ChatScreen(
                                             apiSources = library.sources,
@@ -1077,19 +1157,17 @@ private fun HostSession(
                                             promptQueue = promptQueue,
                                             onQueueAction = { id ->
                                                 selectedChatId?.let { chat ->
-                                                    scope.launch {
-                                                        try {
-                                                            if (id == null) client.resumePrompts(chat) else client.removePrompt(chat, id)
-                                                            syncRuns()
-                                                        } catch (e: CancellationException) { throw e }
-                                                        catch (e: Exception) { statusToast = e.message }
-                                                        finally { queueRevision++ }
+                                                    if (id != null) promptQueue = promptQueue.copy(items = promptQueue.items.filterNot { it.id == id })
+                                                    outbox.post({ statusToast = it.message; queueRevision++ }) {
+                                                        if (id == null) client.resumePrompts(chat) else client.removePrompt(chat, id)
+                                                        syncRuns()
+                                                        queueRevision++
                                                     }
                                                 }
                                             },
                                             isStreaming = isStreaming,
                                             onStopGeneration = runs.live?.let { run ->
-                                                { scope.launch { runCatching { client.stopRun(run.id) }.onFailure { statusToast = it.message } } }
+                                                { outbox.post({ statusToast = it.message }) { client.stopRun(run.id) } }
                                             },
                                             run = runs.live?.takeIf { it.chatId == selectedChatId },
                                             runText = runs.text,
@@ -1137,14 +1215,13 @@ private fun HostSession(
                                             },
                                             onAnswer = { answer ->
                                                 runs.live?.id?.let { id ->
-                                                    scope.launch { runCatching { client.answerCard(id, answer) }.onFailure { statusToast = it.message } }
+                                                    outbox.post({ statusToast = it.message }) { client.answerCard(id, answer) }
                                                 }
                                             },
                                             onCheck = { id, index, checked ->
-                                                scope.launch {
-                                                    runCatching { client.checkItem(id, index, checked) }
-                                                        .onSuccess { text -> messages = messages.map { if (it.id == id) it.copy(content = text) else it } }
-                                                        .onFailure { statusToast = it.message }
+                                                outbox.post({ statusToast = it.message }) {
+                                                    val text = client.checkItem(id, index, checked)
+                                                    messages = messages.map { if (it.id == id) it.copy(content = text) else it }
                                                 }
                                             },
                                             onRefreshMessages = {
@@ -1162,44 +1239,30 @@ private fun HostSession(
                                             onHistoryBranch = openHistory,
                                             onDeleteChat = deleteSession,
                                             onSendMessage = { text, temp, topP, maxTok ->
-                                                val request = ++selectionVersion
+                                                sendMessage(selectedChatId, selectedProjectId, pipelineRoute() ?: selectedModelId,
+                                                    text, temp, topP, maxTok)
+                                            },
+                                            uploading = waiting,
+                                            uploadScope = scope,
+                                            onSendWhenUploaded = { later, temp, topP, maxTok ->
                                                 val model = pipelineRoute() ?: selectedModelId
-                                                val project = selectedProjectId
-                                                val reasoning = listOf(null, "low", "medium", "high")[efforts[model] ?: 0]
-                                                val chat = selectedChatId
-                                                val after = runs.live?.takeIf { it.chatId == chat }?.id
-                                                if (after == null) isStreaming = true
-                                                scope.launch {
-                                                    try {
-                                                        if (after != null && chat != null) {
-                                                            promptGate.withLock {
-                                                                client.enqueue(chat, project, after, text, model ?: "auto",
-                                                                    profile.agentMode, temp, topP, maxTok.takeIf { it > 0 }, reasoning)
-                                                            }
-                                                            queueRevision++
-                                                        } else {
-                                                            val started = client.startRun(chat, text, model ?: "auto", profile.agentMode,
-                                                                false, temp, topP, maxTok.takeIf { it > 0 }, reasoning, projectId = project)
-                                                            if (chats.none { it.id == started.chat.id }) chats = listOf(started.chat) + chats
-                                                            if (request == selectionVersion && selectedChatId == chat && selectedProjectId == project) {
-                                                                selectedChatId = started.chat.id
-                                                                pipelineDraft = null
-                                                                started.message?.let { msg -> if (messages.none { it.id == msg.id }) messages = messages + msg }
-                                                                runs.follow(started.runId, started.chat.id, ::runFinished)
-                                                            }
-                                                        }
-                                                    } catch (e: CancellationException) {
-                                                        throw e
-                                                    } catch (e: Exception) {
-                                                        statusToast = e.message ?: "Сообщение не отправлено"
-                                                        drafts.forChat(chat, project).let { draft ->
-                                                            if (draft.text.value.isBlank() && draft.files.isEmpty() && draft.quote.value == null) draft.restore(text)
-                                                            else draft.text.value = text + "\n" + draft.text.value
-                                                        }
-                                                    } finally {
-                                                        if (after == null) isStreaming = false
+                                                waiting.add(later)
+                                                later.job = scope.launch {
+                                                    val arrived = later.uploaded()
+                                                    waiting.remove(later)
+                                                    if (arrived) {
+                                                        sendMessage(later.chatId, later.projectId, model, later.outgoing(), temp, topP, maxTok)
+                                                    } else {
+                                                        later.giveBack(drafts.forChat(later.chatId, later.projectId))
+                                                        statusToast = if (strings.langCode == "en") "The file did not upload, the message was not sent"
+                                                            else "Файл не загрузился, сообщение не отправлено"
                                                     }
                                                 }
+                                            },
+                                            onCancelWaiting = { later ->
+                                                later.job?.cancel()
+                                                waiting.remove(later)
+                                                later.giveBack(drafts.forChat(later.chatId, later.projectId))
                                             },
                                             onInsertRendererDemo = {},
                                             localHost = profile.local,
@@ -1509,8 +1572,9 @@ private fun HostSession(
                                             currentLanguage = profile.language,
                                             onChangeLanguage = onLanguageChange,
                                             onOpenQrModal = { openPairingQr() },
-                                            cloudflare = cloudflare,
-                                            onOpenCloudflare = if (profile.local) ({ showCloudflare = true }) else null,
+                                            newDesign = profile.newDesign,
+                                            onNewDesign = onNewDesign,
+                                            hostConnected = hostConnected,
                                         )
                                     }
                                     }
@@ -1518,13 +1582,16 @@ private fun HostSession(
                                 if (isWideDesktop) {
                                     AnimatedContent(
                                         targetState = activeSection,
-                                        transitionSpec = { collectionTransition(targetState.ordinal > initialState.ordinal) },
+                                        transitionSpec = {
+                                            val forward = targetState.ordinal > initialState.ordinal
+                                            if (next) panoramaTransition(forward) else collectionTransition(forward)
+                                        },
                                         label = "sectionSwitch",
                                     ) { section -> sectionContent(section) }
                                 } else {
                                     SectionPager(
                                         activeSection, { activeSection = it }, historyVisible, { historyVisible = it },
-                                        history = {
+                                        history = { HistoryOnPanorama(travels.of(null)) {
                                             ChatHistoryPage(chats, selectedChatId, activeRuns,
                                                 openMcp = { showMcpManager = true },
                                                 close = { historyVisible = false },
@@ -1541,9 +1608,10 @@ private fun HostSession(
                                                 openCloud = { activeSection = NavSection.Cloud },
                                                 openPipelines = { activeSection = NavSection.Pipelines },
                                                 delete = deleteSession, visible = historyVisible)
-                                        },
+                                        } },
                                         pager = sectionPager,
                                         peel = sectionPeel,
+                                        over = sectionOver,
                                         content = sectionContent,
                                     )
                                 }
@@ -1571,6 +1639,8 @@ private fun HostSession(
                         active = activeSection, select = { activeSection = it }, newChat = newChat,
                         search = { showSearch = true },
                         pair = if (profile.local) ({ openPairingQr() }) else null,
+                        narration = if (profile.local) ({ showVca = true }) else null,
+                        backdrop = backdrop,
                     )
                     val update by AppUpdateManager.state.collectAsState()
                     AppUpdateRailButton(
@@ -1580,8 +1650,9 @@ private fun HostSession(
                 } else {
                     MobileNavigation(
                         activeSection, { historyVisible = false; activeSection = it }, { showSearch = true }, backdrop,
-                        Modifier.fillMaxSize().zIndex(VetroStack.Dock).underHistory {
-                            if (activeSection in PhoneOverlays) 0f else historyCover(sectionPager) * (1f - sectionPeel.value)
+                        Modifier.fillMaxSize().zIndex(VetroStack.Dock).let { at ->
+                            val cover = { if (activeSection in PhoneOverlays) 0f else historyCover(sectionPager) * (1f - sectionPeel.value) }
+                            if (next) at.divesUnderHistory(cover) else at.underHistory(cover)
                         },
                         position = {
                             val page = sectionPager.currentPage + sectionPager.currentPageOffsetFraction - 1f
@@ -1595,15 +1666,6 @@ private fun HostSession(
                         onInstall = { installEngine(it, id) }, onStart = { startLocalModel(id) }, onClose = { engineSheet = null })
                 }
 
-                if (showCloudflare) CloudflareRelaySheet(
-                    en = profile.language == "en",
-                    status = cloudflare,
-                    deploy = { id, tok, keep -> client.cloudflareDeploy(id, tok, keep).also { cloudflare = runCatching { client.cloudflareStatus() }.getOrNull() } },
-                    remove = { client.cloudflareRemove(); cloudflare = runCatching { client.cloudflareStatus() }.getOrNull() },
-                    onDone = { statusToast = it },
-                    onDismiss = { showCloudflare = false },
-                )
-
                 // 3) Floating Frosted Toast Plate (top-center)
                 AppUpdateFloatingBanner(
                     backdrop = backdrop,
@@ -1616,8 +1678,8 @@ private fun HostSession(
 
                 AnimatedVisibility(
                     visible = statusToast != null,
-                    enter = slideInVertically(MotionTokens.notificationArrive()) { -it } + fadeIn(MotionTokens.easeEnter()),
-                    exit = slideOutVertically(MotionTokens.springExit()) { -it } + fadeOut(MotionTokens.easeExit()),
+                    enter = if (next) plateArrives else slideInVertically(MotionTokens.notificationArrive()) { -it } + fadeIn(MotionTokens.easeEnter()),
+                    exit = if (next) plateLeaves else slideOutVertically(MotionTokens.springExit()) { -it } + fadeOut(MotionTokens.easeExit()),
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .then(clearOfBars)
@@ -1625,16 +1687,19 @@ private fun HostSession(
                         .zIndex(VetroStack.Toast),
                 ) {
                     val toastShape = RoundedCornerShape(VetroRadii.Menu)
+                    // In the new design the plate leaves with its words still on it.
+                    val said = remember { arrayOf("") }
+                    statusToast?.let { said[0] = it }
                     Row(
                         modifier = Modifier
                             .widthIn(max = 480.dp)
                             .vetroFrostedGlass(backdrop, toastShape, GlassSurfaceKind.Notification, colors.isDark)
                             .padding(horizontal = 16.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = statusToast.orEmpty(),
+                            text = if (next) said[0] else statusToast.orEmpty(),
                             color = colors.textPrimary,
                             fontSize = 13.sp,
                             maxLines = 2,
@@ -1670,19 +1735,28 @@ private fun HostSession(
 
                 // 4) Pairing QR Code Modal
                 if (showQrModal) {
+                    TelegramSetupDialog(
+                        client = client,
+                        backdrop = backdrop,
+                        onLan = { openLanQr() },
+                        onNarration = { showQrModal = false; showVca = true },
+                        onDismiss = { showQrModal = false },
+                    )
+                }
+                if (showLanQr) {
                     PairingQrDialog(
                         payload = pairingQr,
                         loading = qrLoading,
                         lanEnabled = settings.lanRemoteEnabled,
                         backdrop = backdrop,
-                        onRegenerate = { openPairingQr() },
+                        onRegenerate = { openLanQr() },
                         onEnableLan = if (profile.local && !settings.lanRemoteEnabled) {
                             {
                                 val next = settings.copy(lanRemoteEnabled = true)
                                 settings = next
                                 scope.launch {
                                     runCatching { client.saveSettings(next) }
-                                        .onSuccess { remoteSettings = it; openPairingQr() }
+                                        .onSuccess { remoteSettings = it; openLanQr() }
                                         .onFailure {
                                             settings = settings.copy(lanRemoteEnabled = false)
                                             statusToast = it.message
@@ -1692,11 +1766,11 @@ private fun HostSession(
                         } else null,
                         onNarration = if (profile.local) {
                             {
-                                showQrModal = false
+                                showLanQr = false
                                 showVca = true
                             }
                         } else null,
-                        onDismiss = { showQrModal = false },
+                        onDismiss = { showLanQr = false },
                     )
                 }
             }
@@ -1705,22 +1779,48 @@ private fun HostSession(
 }
 
 @Composable
-internal fun SectionSurface(desktop: Boolean, chat: Boolean, padded: Boolean = true, content: @Composable () -> Unit) {
-    if (!desktop) {
-        VetroAtmosphericCanvas(Modifier.fillMaxSize()) {
-            if (padded) Box(Modifier.fillMaxSize().safeDrawingPadding()) { content() } else content()
+internal fun SectionSurface(
+    desktop: Boolean, chat: Boolean, padded: Boolean = true,
+    /** New design: learns how far the section has been scrolled, and the landscape goes along. */
+    travel: Travel? = null,
+    /** New design: stays at the top in a small copy when the section's large title has been scrolled away. */
+    title: String? = null,
+    /** New design: see [NavSection.flush]. */
+    flush: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val next = isNext
+    val scrolls = Modifier.travels(travel.takeIf { next })
+    CompositionLocalProvider(LocalTravel provides travel, LocalDockBelow provides (flush && !desktop)) { if (!desktop) {
+        VetroAtmosphericCanvas(Modifier.fillMaxSize().then(scrolls)) {
+            if (padded) TitledPage(title, Modifier.safeDrawingPadding(), content = content) else content()
         }
-        return
-    }
+    } else {
     val base = if (LocalVetroColors.current.isDark) Color(0xFF13161B) else Color.White
     // The chat draws its own message surface below the header, so the header stays on the workspace background.
-    Box(Modifier.fillMaxSize().padding(top = 10.dp, end = 14.dp, bottom = 14.dp)
-        .clip(RoundedCornerShape(28.dp)).background(if (chat) Color.Transparent else base)) { content() }
+    Box(Modifier.fillMaxSize().padding(top = 10.dp, end = 14.dp, bottom = if (next && flush) 0.dp else 14.dp).then(scrolls)
+        .then(if (next) Modifier else Modifier.clip(RoundedCornerShape(28.dp)).background(if (chat) Color.Transparent else base))) { TitledPage(title, content = content) }
+    } }
+}
+
+/** Notices drop out of the upper edge of the screen and swell from a drop to a plate. */
+internal val plateArrives = scaleIn(MotionTokens.present(), .6f, TransformOrigin(.5f, 0f)) + slideInVertically(MotionTokens.present()) { -it * 3 / 2 } + fadeIn(MotionTokens.easeEnter())
+internal val plateLeaves = scaleOut(MotionTokens.retire(), .8f, TransformOrigin(.5f, 0f)) + slideOutVertically(MotionTokens.retire()) { -it * 3 / 2 } + fadeOut(MotionTokens.easeExit())
+
+/** The history of chats is the leftmost page of the panorama; scrolling it moves the landscape like on every other page. */
+@Composable
+private fun HistoryOnPanorama(travel: Travel, content: @Composable () -> Unit) {
+    val own = travel.takeIf { isNext }
+    CompositionLocalProvider(LocalTravel provides own) { Box(Modifier.fillMaxSize().travels(own)) { content() } }
 }
 
 @Composable
 internal fun WorkspaceBackground(desktop: Boolean, modifier: Modifier = Modifier, content: @Composable BoxScope.() -> Unit) {
-    if (!desktop) return VetroAtmosphericCanvas(modifier, content)
+    if (!desktop) return VetroAtmosphericCanvas(modifier, content = content)
     val tones = ai.vetro.ui.theme.workspaceTones(LocalVetroColors.current.isDark)
-    Box(modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(tones)), content = content)
+    val scenery = if (isNext) LocalSceneryControl.current else null
+    Box(if (scenery != null) modifier.fillMaxSize() else modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(tones))) {
+        if (scenery != null) LandscapeCanvas(scenery, Modifier.fillMaxSize())
+        CompositionLocalProvider(LocalScenery provides scenery) { content() }
+    }
 }

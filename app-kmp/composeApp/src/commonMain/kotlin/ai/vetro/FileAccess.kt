@@ -25,7 +25,12 @@ internal expect fun copyPicture(file: File, mime: String): Boolean
 
 /** A page over the whole screen, system bars included. [canvas] is the colour of the page, [dark] tells the tone of the system icons. */
 @Composable
-internal expect fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit)
+internal expect fun FullScreenDialog(
+    canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit,
+    /** True for a page that brings its own dimming and its own way in and out. */
+    bare: Boolean = false,
+    content: @Composable () -> Unit,
+)
 
 /** A private folder other programs may read from when the app hands them a file. Old copies are removed. */
 internal expect fun sharedCache(): File

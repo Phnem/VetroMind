@@ -101,8 +101,9 @@ internal actual fun copyPicture(file: File, mime: String): Boolean = runCatching
 }.isSuccess
 
 @Composable
-internal actual fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit) =
-    androidx.compose.ui.window.Dialog(close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+internal actual fun FullScreenDialog(
+    canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, bare: Boolean, content: @Composable () -> Unit,
+) = androidx.compose.ui.window.Dialog(close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         val view = androidx.compose.ui.platform.LocalView.current
         androidx.compose.runtime.SideEffect {
             val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window ?: return@SideEffect
@@ -110,6 +111,7 @@ internal actual fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color,
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
             window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(canvas.toArgb()))
             @Suppress("DEPRECATION") run { window.statusBarColor = 0; window.navigationBarColor = 0 }
+            if (bare) { window.setDimAmount(0f); window.setWindowAnimations(0) }
             if (Build.VERSION.SDK_INT >= 28) window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = if (Build.VERSION.SDK_INT >= 30) android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
                 else android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES

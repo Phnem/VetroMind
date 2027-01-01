@@ -167,47 +167,6 @@ class VetroHostClient(
         }.checked()
     }
 
-    @Serializable
-    private data class CloudflareDeployBody(
-        @SerialName("account_id") val accountId: String,
-        @SerialName("api_token") val apiToken: String,
-        @SerialName("remember_token") val rememberToken: Boolean,
-    )
-
-    suspend fun cloudflareStatus(): CloudflareStatus = client.get("$baseUrl/api/v1/cloudflare/relay").checked().body()
-
-    /** Deploys the relay Worker to the user's own Cloudflare account and returns its workers.dev address. */
-    suspend fun cloudflareDeploy(accountId: String, apiToken: String, rememberToken: Boolean): String {
-        val response = client.post("$baseUrl/api/v1/cloudflare/relay/deploy") {
-            timeout { requestTimeoutMillis = 90_000 }
-            contentType(ContentType.Application.Json)
-            setBody(CloudflareDeployBody(accountId.trim(), apiToken.trim(), rememberToken))
-        }.checked()
-        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content.orEmpty()
-    }
-
-    suspend fun remoteStatus(): RemoteStatus = client.get("$baseUrl/api/v1/remote/status") {
-        timeout { requestTimeoutMillis = 8_000 }
-    }.checked().body()
-
-    /** Goes out through the user's Worker and back in through the host: proves the whole Cloudflare path. */
-    suspend fun remoteSelftest() {
-        client.post("$baseUrl/api/v1/remote/selftest") { timeout { requestTimeoutMillis = 60_000 } }.checked()
-    }
-
-    /** The Cloudflare sign-in page to open in the browser; the host receives the answer on its loopback port. */
-    suspend fun cloudflareOauthStart(): String {
-        val response = client.post("$baseUrl/api/v1/cloudflare/oauth/start") {
-            contentType(ContentType.Application.Json)
-            setBody("{}")
-        }.checked()
-        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content.orEmpty()
-    }
-
-    suspend fun cloudflareRemove() {
-        client.delete("$baseUrl/api/v1/cloudflare/relay") { timeout { requestTimeoutMillis = 60_000 } }.checked()
-    }
-
     suspend fun deleteSecret(key: String) {
         client.delete("$baseUrl/api/v1/secrets/$key").checked()
     }
@@ -754,10 +713,30 @@ class VetroHostClient(
 
     // ---- Pairing, Diagnostics & Updates ----
     suspend fun createPairingQr(): PairingQrPayload = client.post("$baseUrl/api/v1/pairing/qr").body()
+
+    suspend fun telegramStatus(): ai.vetro.model.TelegramStatus =
+        client.get("$baseUrl/api/v1/telegram").checked().body()
+
+    suspend fun telegramSetHost(token: String) {
+        client.post("$baseUrl/api/v1/telegram/host") {
+            contentType(ContentType.Application.Json)
+            setBody(mapOf("token" to token))
+        }.checked()
+    }
+
+    /** The link that opens Telegram's "create a bot" window for one more device. */
+    suspend fun telegramAddDevice(): String =
+        client.post("$baseUrl/api/v1/telegram/devices").checked().body<Map<String, String>>().getValue("url")
+
+    suspend fun telegramCode(): ai.vetro.model.TelegramCode =
+        client.post("$baseUrl/api/v1/telegram/code").checked().body()
     suspend fun listPairedClients(): List<PairedClientRecord> = client.get("$baseUrl/api/v1/pairing/clients").body()
     suspend fun revokePairedClient(id: String) {
         client.delete("$baseUrl/api/v1/pairing/clients/$id")
     }
+    /** The one-time code Vetro Collection scans; the host alone gives it. */
+    suspend fun vcaCloudCode(): VcaCloudCode = client.post("$baseUrl/api/v1/vca/cloud").checked().body()
+
     suspend fun vcaJobs(): List<VcaJob> = client.get("$baseUrl/api/v1/vca/jobs").checked().body()
     suspend fun deleteVcaJob(id: String) {
         client.delete("$baseUrl/api/v1/vca/jobs/$id").checked()
@@ -1007,7 +986,7 @@ class VetroHostClient(
     @Serializable
     private data class PullBody(val id: String, val name: String, val mime: String?, val urls: List<String>, val token: String?)
 
-    /** The host fetches the file itself from the given addresses (phone LAN URLs or a relay URL). */
+    /** The host fetches the file itself from the phone's LAN URLs. */
     suspend fun mediaPull(id: String, name: String, mime: String?, urls: List<String>, token: String?): HostMediaMeta =
         client.post("$baseUrl/api/v1/media/pull") {
             timeout { requestTimeoutMillis = 660_000 }
@@ -1023,24 +1002,6 @@ class VetroHostClient(
             contentType(ContentType.Application.OctetStream)
             setBody(bytes)
         }.checked().body()
-
-    suspend fun relayTicket(): RelayTicket? =
-        runCatching { client.post("$baseUrl/api/v1/media/relay").checked().body<RelayTicket>() }.getOrNull()
-
-    /** Uploads to the user's Cloudflare relay. Returns the one-time download URL. */
-    suspend fun uploadToRelay(ticket: RelayTicket, name: String, mime: String?, bytes: ByteArray): String {
-        val response = client.post(ticket.uploadUrl) {
-            timeout { requestTimeoutMillis = 660_000 }
-            header("x-vetro-ticket", ticket.token)
-            header("x-name", name)
-            header("x-mime", mime ?: "application/octet-stream")
-            contentType(ContentType.Application.OctetStream)
-            setBody(bytes)
-        }
-        if (response.status.value >= 400) error("Relay: HTTP ${response.status.value}")
-        return json.parseToJsonElement(response.bodyAsText()).jsonObject["url"]?.jsonPrimitive?.content
-            ?: error("Relay: нет адреса загрузки")
-    }
 
     suspend fun voiceStatus(): VoiceStatus = client.get("$baseUrl/api/v1/voice/status").body()
 

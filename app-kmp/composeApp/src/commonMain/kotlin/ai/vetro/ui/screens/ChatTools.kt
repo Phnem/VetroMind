@@ -1,5 +1,15 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.NextList
+import ai.vetro.ui.design.NextRow
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.NextSheet
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionButton
 import ai.vetro.ui.components.MindIcons
@@ -16,7 +26,6 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -48,8 +57,20 @@ internal val LocalSheetDismiss = staticCompositionLocalOf<() -> Unit> { {} }
  * [close] runs once the exit animation has finished, so the caller can drop its state then.
  */
 @Composable
-internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Composable () -> Unit)? = null, content:@Composable ColumnScope.()->Unit) {
+internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Composable () -> Unit)? = null, alert: Boolean = false, content:@Composable ColumnScope.()->Unit) {
     val c=LocalVetroColors.current
+    if (isNext) return NextSheet(close, alert, header = { dismiss ->
+        Row(Modifier.fillMaxWidth().padding(start = 24.dp, end = if (alert) 24.dp else 16.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
+            else Text(title, Modifier.weight(1f), c.textPrimary, style = MaterialTheme.typography.headlineSmall)
+            if (!alert) Orb(MindIcons.Close, "Закрыть", size = 44, onClick = dismiss)
+        }
+    }) { dismiss ->
+        CompositionLocalProvider(LocalSheetDismiss provides dismiss) {
+            Column(Modifier.padding(start = 24.dp, end = 24.dp, bottom = 24.dp).animateContentSize(MotionTokens.present()),
+                verticalArrangement = spacedBy(16.dp), content = content)
+        }
+    }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val hairline = with(density) { 1f.toDp() }
     val visible = remember { MutableTransitionState(false).apply { targetState = true } }
@@ -104,7 +125,7 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
                             .padding(start = 20.dp, end = 20.dp, bottom = 22.dp)
                             // Whatever appears or folds away inside moves the sheet's edge instead of jumping it.
                             .animateContentSize(MotionTokens.springSurface()),
-                            verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                            verticalArrangement=spacedBy(14.dp)) {
                             Row(verticalAlignment=Alignment.CenterVertically) {
                                 if (titleContent != null) Box(Modifier.weight(1f)) { titleContent() }
                                 else Text(title,style=MaterialTheme.typography.headlineSmall,modifier=Modifier.weight(1f),color=c.textPrimary)
@@ -125,15 +146,19 @@ internal fun CollectionSheet(title:String, close:()->Unit, titleContent:(@Compos
  */
 @Composable
 internal fun <T> SheetLevels(level: T, depth: (T) -> Int, content: @Composable ColumnScope.(T) -> Unit) {
+    val next = isNext
     androidx.compose.animation.AnimatedContent(level, transitionSpec = {
         val side = if (depth(targetState) >= depth(initialState)) 1 else -1
-        (androidx.compose.animation.slideInHorizontally(MotionTokens.sheetPresent()) { side * it / 3 } +
+        if (next) (androidx.compose.animation.slideInHorizontally(MotionTokens.push()) { side * it } + androidx.compose.animation.fadeIn(MotionTokens.easeEnter())) togetherWith
+            (androidx.compose.animation.slideOutHorizontally(MotionTokens.push()) { -side * it / 3 } + androidx.compose.animation.fadeOut(MotionTokens.easeExit(160))) using
+            androidx.compose.animation.SizeTransform(clip = false) { _, _ -> MotionTokens.present() }
+        else (androidx.compose.animation.slideInHorizontally(MotionTokens.sheetPresent()) { side * it / 3 } +
             androidx.compose.animation.fadeIn(MotionTokens.easeEnter())) togetherWith
             (androidx.compose.animation.slideOutHorizontally(MotionTokens.springExit()) { -side * it / 3 } +
                 androidx.compose.animation.fadeOut(MotionTokens.easeExit())) using
             androidx.compose.animation.SizeTransform(clip = false) { _, _ -> MotionTokens.springSurface() }
     }, label = "sheetLevel") { shown ->
-        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(14.dp)) { content(shown) }
+        Column(Modifier.fillMaxWidth(), verticalArrangement = spacedBy(14.dp)) { content(shown) }
     }
 }
 
@@ -151,11 +176,11 @@ internal fun VetroAlertDialog(
         androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.titleLarge.copy(color = LocalVetroColors.current.textPrimary)) {
             title?.invoke()
         }
-    }) {
+    }, alert = true) {
         androidx.compose.material3.ProvideTextStyle(MaterialTheme.typography.bodyMedium.copy(color = LocalVetroColors.current.textSecondary)) {
             text?.invoke()
         }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = spacedBy(8.dp, Alignment.End),
             verticalAlignment = Alignment.CenterVertically) {
             dismissButton?.invoke()
             confirmButton()
@@ -163,28 +188,31 @@ internal fun VetroAlertDialog(
     }
 }
 
+private fun about(kind: ToolKind) = when (kind) {
+    ToolKind.Search -> "Приватный поиск через SearXNG"
+    ToolKind.Index -> "Локальный текст, без интернета"
+    ToolKind.Browser -> "Клики и проверка вёрстки"
+    ToolKind.Python -> "Обработка данных в песочнице"
+    ToolKind.Bash -> "Команды в изолированном Linux"
+}
+
 @Composable
 internal fun ToolChoices(select:(ToolKind)->Unit) {
     val c=LocalVetroColors.current
     val events by recentTools.collectAsState()
     var history by remember {mutableStateOf(false)}
-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(10.dp)) {
+    if (isNext) NextList { ToolKind.entries.forEach { kind -> NextRow(kind.label, note = about(kind), icon = kind.symbol, arrow = true, onClick = { select(kind) }) } }
+    else Column(Modifier.fillMaxWidth(),verticalArrangement=spacedBy(10.dp)) {
         ToolKind.entries.forEach { kind ->
             Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(c.card).tap(shape=RoundedCornerShape(20.dp)){ select(kind) }
                 .heightIn(min=64.dp).padding(horizontal=18.dp,vertical=14.dp),
-                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
+                verticalAlignment=Alignment.CenterVertically,horizontalArrangement=spacedBy(12.dp)){
                 Box(Modifier.size(42.dp).background(c.accentDecorative.copy(.12f),RoundedCornerShape(14.dp)),contentAlignment=Alignment.Center){
                     Icon(kind.symbol,null,Modifier.size(22.dp),tint=c.accentText)
                 }
                 Column(Modifier.weight(1f)) {
                     Text(kind.label,style=MaterialTheme.typography.titleMedium,color=c.textPrimary)
-                    Text(when(kind){
-                        ToolKind.Search->"Приватный поиск через SearXNG"
-                        ToolKind.Index->"Локальный текст, без интернета"
-                        ToolKind.Browser->"Клики и проверка вёрстки"
-                        ToolKind.Python->"Обработка данных в песочнице"
-                        ToolKind.Bash->"Команды в изолированном Linux"
-                    },color=c.textSecondary,fontSize=13.sp,lineHeight=18.sp)
+                    Text(about(kind),color=c.textSecondary,fontSize=13.sp,lineHeight=18.sp)
                 }
                 Icon(MindIcons.Right,null,tint=c.textMuted)
             }
@@ -290,7 +318,7 @@ internal fun ToolSheet(kind:ToolKind, initial:String, generate:(suspend (String)
                 }) { Text("Сохранить · $name",color=c.accentText) }
             }
             Text("В чат можно добавить только текст. Для отправки модели вставьте результат в черновик.",fontSize=13.sp,color=c.textSecondary)
-            FlowRow(horizontalArrangement=Arrangement.spacedBy(8.dp)){
+            FlowRow(horizontalArrangement=spacedBy(8.dp)){
                 MotionButton(enabled=!busy,onClick={start{save(summary);close()}}){Text("Добавить в чат")}
                 MotionTextButton(onClick={insert(summary.take(12000));close()}){Text("В черновик",color=c.accentText)}
                 MotionTextButton(onClick={result=null;message=""}){Text("К вводу",color=c.textSecondary)}

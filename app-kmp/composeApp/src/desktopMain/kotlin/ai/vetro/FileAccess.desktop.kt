@@ -50,8 +50,11 @@ internal actual fun copyPicture(file: File, mime: String): Boolean = runCatching
 }.isSuccess
 
 @Composable
-internal actual fun FullScreenDialog(canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, content: @Composable () -> Unit) =
-    androidx.compose.ui.window.Dialog(close, androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false), content)
+internal actual fun FullScreenDialog(
+    canvas: androidx.compose.ui.graphics.Color, dark: Boolean, close: () -> Unit, bare: Boolean, content: @Composable () -> Unit,
+) = androidx.compose.ui.window.Dialog(close, if (bare) androidx.compose.ui.window.DialogProperties(
+    usePlatformDefaultWidth = false, scrimColor = androidx.compose.ui.graphics.Color.Transparent)
+    else androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false), content)
 
 internal actual val shareTitle = "Копировать файл"
 

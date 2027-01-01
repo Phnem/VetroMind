@@ -1,5 +1,10 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.tonalButtonColors
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionOutlinedButton
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionButton
@@ -10,7 +15,6 @@ import ai.vetro.ui.components.Segments
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -95,7 +99,7 @@ internal fun ColabPanel(
                 else -> "Тариф AI Pro активен только пока открыто соединение с хостом. При обрыве связи Watchdog погасит машину и проверит 0 активных инстансов."
             },
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(8.dp)) {
             if (session.status in listOf("running", "warning_3m")) {
                 MotionButton(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) {
                     Text("Новый чат")
@@ -121,9 +125,9 @@ internal fun ColabPanel(
 
     if (!configured) {
         ProviderStatusLine("Войдите через Google OAuth (токены сохраняются в системном Keychain/Credential Manager) либо добавьте OAuth-токен Colab.")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(8.dp)) {
             MotionButton(
-                enabled = !busy,
+                enabled = !busy, colors = tonalButtonColors(oauthStart != null),
                 onClick = { probe { oauthStart = client.colabStartOAuth() } },
             ) {
                 Text("Войти через Google OAuth")
@@ -139,7 +143,7 @@ internal fun ColabPanel(
                     .clip(RoundedCornerShape(22.dp))
                     .background(colors.control)
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
                 Text(flow.instructions, color = colors.textSecondary, fontSize = 12.sp)
                 Text(flow.authUrl, color = colors.accentText, fontFamily = FontFamily.Monospace, fontSize = 11.sp, maxLines = 3)
@@ -202,7 +206,7 @@ internal fun ColabPanel(
                 .clip(RoundedCornerShape(22.dp))
                 .background(colors.control)
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = spacedBy(4.dp),
         ) {
             Text(
                 "${rec.gpuName} (${rec.vramGb} ГБ VRAM) · ~${rec.estimatedUnitsPerHour} units/ч",
@@ -230,7 +234,7 @@ internal fun ColabPanel(
 
     ProviderStatusLine("AI Pro работает без фонового режима (только при активном соединении). 200 единиц зависят от страны и недоступны на семейных/пробных подписках.")
 
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = spacedBy(8.dp)) {
         MotionButton(
             enabled = !busy && modelInput.isNotBlank(),
             onClick = {

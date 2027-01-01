@@ -1,5 +1,12 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.outline
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.MiniAppRunOutput
 import ai.vetro.model.RenderedA2UiCard
 import ai.vetro.ui.theme.LocalVetroColors
@@ -7,9 +14,7 @@ import ai.vetro.ui.theme.VetroRadii
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -38,10 +43,10 @@ fun MiniAppA2UiCard(
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(colors.surfaceRaised, shape)
-            .border(1.dp, colors.accentDecorative.copy(alpha = 0.35f), shape)
+            .cardFill(shape, colors.surfaceRaised.orNext { pane })
+            .outline(1.dp, colors.accentDecorative.copy(alpha = 0.35f), shape)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = spacedBy(10.dp),
     ) {
         val card: RenderedA2UiCard? = result.a2ui
         Row(
@@ -49,7 +54,7 @@ fun MiniAppA2UiCard(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
                 Text(
                     card?.title ?: result.appId,
                     color = colors.textPrimary,
@@ -74,7 +79,7 @@ fun MiniAppA2UiCard(
                     .clip(RoundedCornerShape(VetroRadii.Row))
                     .background(colors.inset)
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = spacedBy(6.dp),
             ) {
                 card.fields.forEach { pair ->
                     val label = pair.getOrNull(0).orEmpty()
@@ -98,7 +103,7 @@ fun MiniAppA2UiCard(
 
         if (card != null && card.tableRows.isNotEmpty()) {
             HorizontalDivider(color = colors.separator)
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = spacedBy(4.dp)) {
                 card.tableRows.take(50).forEach { elem ->
                     val obj = elem as? JsonObject ?: return@forEach
                     val summary = obj.entries.joinToString(" · ") { (k, v) ->

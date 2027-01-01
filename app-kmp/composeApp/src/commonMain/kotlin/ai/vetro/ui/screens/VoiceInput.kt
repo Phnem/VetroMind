@@ -1,5 +1,12 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.DesignTones
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.net.VetroHostClient
 import ai.vetro.net.VetroHostClient.VoicePack
 import ai.vetro.ui.components.*
@@ -10,6 +17,7 @@ import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -52,7 +60,7 @@ internal fun VoicePackSheet(client: VetroHostClient, initial: VoicePack, enable:
             catch (_: Exception) { notify(failed); dismiss() }
         }
         Column(Modifier.fillMaxWidth().animateContentSize(MotionTokens.springSurface()),
-            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            verticalArrangement = spacedBy(12.dp)) {
             if (pack.active) {
                 val fraction = if (pack.status == "warming") 1f else
                     (pack.downloaded.toFloat() / pack.total.coerceAtLeast(1)).coerceIn(0f, .999f)
@@ -64,7 +72,7 @@ internal fun VoicePackSheet(client: VetroHostClient, initial: VoicePack, enable:
                     Text((100 * fraction).toInt().toString() + "%", color = c.textPrimary)
                 }
                 Box(Modifier.fillMaxWidth().height(7.dp).background(c.control, CircleShape)) {
-                    Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(c.accent, CircleShape))
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(progress).background(c.accent.orNext { main[80] }, CircleShape))
                 }
                 if (pack.total > 0 && pack.status != "warming") {
                     val mb = if (en) "MB" else "МБ"
@@ -111,31 +119,49 @@ internal fun VoicePackSheet(client: VetroHostClient, initial: VoicePack, enable:
 }
 
 @Composable
-internal fun VoiceRecordingPanel(level: () -> Float, processing: Boolean, finish: () -> Unit, cancel: () -> Unit) {
+internal fun VoiceRecordingPanel(level: () -> Float, processing: Boolean, finish: () -> Unit, cancel: () -> Unit,
+    heard: String = "", lang: String? = null, notify: (String) -> Unit = {}) {
     val en = vetroStrings().langCode == "en"
     val c = LocalVetroColors.current
     var seconds by remember { mutableIntStateOf(0) }
     LaunchedEffect(processing) {
         while (!processing && seconds < 40) { delay(1000); seconds++ }
     }
-    Box(Modifier.fillMaxWidth().height(148.dp).background(if (c.isDark) Color(0xF51C1C1F) else Color(0xE6FAFAFC))) {
-        VoiceWave(level, processing, c.isDark)
-        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    // The new design has larger lines: the panel grows with the words instead of squeezing its buttons.
+    Box(Modifier.fillMaxWidth().then(if (isNext) Modifier.heightIn(min = 144.dp) else Modifier.height(148.dp)).background((if (c.isDark) Color(0xF51C1C1F) else Color(0xE6FAFAFC)).orNext { Color.Transparent })) {
+        VoiceWave(level, processing, c.isDark, LocalDesignTones.current.takeIf { isNext }, if (isNext) Modifier.matchParentSize() else Modifier.fillMaxSize())
+        Column(Modifier.padding(12.dp), verticalArrangement = spacedBy(14.dp)) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                 androidx.compose.animation.Crossfade(processing, Modifier.weight(1f), label = "dictationLabel") { thinking ->
                     Text(if (thinking) { if (en) "Thinking…" else "Обрабатываю…" }
-                        else if (en) "Listening…" else "Слушаю…", color = c.textSecondary, fontSize = 16.sp)
+                        else if (en) "Listening…" else "Слушаю…", color = c.textSecondary.orNext { ink }, fontSize = 16.sp)
                 }
-                Text("0:" + seconds.toString().padStart(2, '0') + " / 0:40", color = c.textMuted, fontSize = 12.sp)
+                Text("0:" + seconds.toString().padStart(2, '0') + " / 0:40", color = c.textMuted.orNext { ink }, fontSize = 12.sp)
             }
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+            // The newest words stay visible: the start of a long phrase is cut off.
+            if (heard.isNotEmpty()) Text(if (heard.length > 90) "…" + heard.takeLast(90) else heard,
+                color = c.textPrimary, fontSize = 15.sp, maxLines = 2, modifier = Modifier.padding(horizontal = 8.dp))
+            else if (lang != null && ai.vetro.OnDeviceSpeech.canOffer(lang)) Text(
+                if (en) "Show words as you speak: download ${ai.vetro.OnDeviceSpeech.DOWNLOAD_MB} MB"
+                else "Слова на экране, пока говорите: скачать ${ai.vetro.OnDeviceSpeech.DOWNLOAD_MB} МБ",
+                color = c.textSecondary.orNext { ink }, fontSize = 14.sp,
+                modifier = Modifier.clickable {
+                    ai.vetro.OnDeviceSpeech.download { error ->
+                        notify(if (error == null) { if (en) "Speech model downloaded" else "Модель речи скачана" }
+                            else if (en) "Could not download the speech model" else "Не удалось скачать модель речи")
+                    }
+                }.padding(horizontal = 8.dp, vertical = 4.dp))
+            else if (ai.vetro.OnDeviceSpeech.downloading) Text(
+                if (en) "Downloading the speech model…" else "Скачиваю модель речи…",
+                color = c.textMuted.orNext { ink }, fontSize = 13.sp, modifier = Modifier.padding(horizontal = 8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = spacedBy(8.dp, Alignment.End),
                 verticalAlignment = Alignment.CenterVertically) {
                 if (!processing) {
                     VetroIconAction(Icons.Outlined.Mic, if (en) "Finish dictation" else "Завершить диктовку", finish,
                         Modifier.background(c.actionFill, CircleShape), tint = c.onActionFill, size = 46.dp, iconSize = 24.dp, shape = CircleShape)
                 }
                 VetroIconAction(Icons.Outlined.Close, if (en) "Discard recording" else "Отменить диктовку", cancel,
-                    Modifier.background(c.card, CircleShape), size = 46.dp, iconSize = 22.dp, shape = CircleShape)
+                    Modifier.background(c.card.orNext { idle }, CircleShape), size = 46.dp, iconSize = 22.dp, shape = CircleShape)
             }
         }
     }
@@ -145,7 +171,9 @@ private val spectrum = listOf(Color(0xFF4FF7C0), Color(0xFF4ACFFD), Color(0xFF83
     Color(0xFFEC68DF), Color(0xFFFF7167), Color(0xFFFFCA65))
 
 @Composable
-private fun VoiceWave(level: () -> Float, processing: Boolean, dark: Boolean) {
+private fun VoiceWave(level: () -> Float, processing: Boolean, dark: Boolean, tones: DesignTones?, modifier: Modifier) {
+    // The new design has one light in the whole picture: the wave warms up in the middle, like the window of the house.
+    val spectrum = remember(tones) { if (tones == null) spectrum else listOf(60, 80, 90).map { tones.main[it] } + tones.accent[90] + listOf(90, 60).map { tones.main[it] } }
     val samples = remember { FloatArray(32) }
     var phase by remember { mutableFloatStateOf(0f) }
     val trail by animateFloatAsState(if (processing) 1f else 0f, MotionTokens.springSurface(), label = "dictationTrail")
@@ -166,7 +194,7 @@ private fun VoiceWave(level: () -> Float, processing: Boolean, dark: Boolean) {
             phase += dt
         }
     }
-    Canvas(Modifier.fillMaxSize()) {
+    Canvas(modifier) {
         val t = phase
         val step = 3.6.dp.toPx()
         val width = size.width
@@ -202,7 +230,7 @@ private fun VoiceWave(level: () -> Float, processing: Boolean, dark: Boolean) {
                 drawCircle(tint.copy(alpha = energy * (sparkle - .84f) * 3.5f), step*.16f,
                     Offset(x, bottom-height))
             }
-            val bright = if (dark) Color.White else Color(0xFF124061)
+            val bright = tones?.ink ?: if (dark) Color.White else Color(0xFF124061)
             for (row in 0..ceil(rows).toInt()) {
                 val y = row/rows
                 val alpha = (1f-y).coerceIn(0f,1f) * (.25f+.75f*energy) * (1f-tail+tail*exp(-d*d))

@@ -1,10 +1,8 @@
-//! The phone's loopback proxy. The app's HTTP client talks to `127.0.0.1:<port>`; for every connection the proxy picks
-//! the best working route to the host (LAN, then iroh, then Cloudflare), remembers what worked and falls back when it
-//! stops working.
+//! The client's loopback proxy. The app's HTTP client talks to `127.0.0.1:<port>`; for every connection the proxy picks
+//! a route to the host (LAN when it works, Telegram otherwise), remembers what failed and falls back.
 
 use crate::config::TunnelConfig;
-use crate::iroh_link::{IrohClient, Options};
-use crate::{cf, install_crypto_provider, Stream};
+use crate::{install_crypto_provider, tg, Stream};
 use anyhow::{anyhow, bail, Result};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -19,14 +17,16 @@ use tokio::task::JoinHandle;
 #[serde(rename_all = "snake_case")]
 pub enum RouteKind {
     Lan,
-    Iroh,
-    Cloudflare,
+    Telegram,
 }
 
-const ALL: [RouteKind; 3] = [RouteKind::Lan, RouteKind::Iroh, RouteKind::Cloudflare];
+/// In the order they are tried.
+const ALL: [RouteKind; 2] = [RouteKind::Lan, RouteKind::Telegram];
 const NONE: u8 = u8::MAX;
 /// A route that just failed is tried last for this long, so a dead LAN address does not delay every request.
 const COOLDOWN: Duration = Duration::from_secs(20);
+/// Telegram always opens, so the LAN is retried more rarely while Telegram can carry the traffic.
+const COOLDOWN_WITH_TELEGRAM: Duration = Duration::from_secs(120);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct RouteState {
@@ -44,11 +44,10 @@ pub struct TunnelStatus {
 
 struct Shared {
     cfg: TunnelConfig,
-    opts: Options,
-    iroh: Mutex<Option<Arc<IrohClient>>>,
+    telegram: Mutex<Option<tg::Connector>>,
     last_ok: AtomicU8,
-    failed_at: Mutex<[Option<Instant>; 3]>,
-    errors: Mutex<[Option<String>; 3]>,
+    failed_at: Mutex<[Option<Instant>; 2]>,
+    errors: Mutex<[Option<String>; 2]>,
 }
 
 pub struct Tunnel {
@@ -58,20 +57,19 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    pub async fn start(cfg: TunnelConfig, opts: Options) -> Result<Tunnel> {
+    pub async fn start(cfg: TunnelConfig) -> Result<Tunnel> {
         install_crypto_provider();
-        if cfg.lan.is_empty() && cfg.iroh.is_none() && cfg.cf.is_none() {
-            bail!("the QR carries no route to the host");
+        if cfg.lan.is_empty() && cfg.tg.is_none() {
+            bail!("the code carries no route to the host");
         }
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let port = listener.local_addr()?.port();
         let shared = Arc::new(Shared {
             cfg,
-            opts,
-            iroh: Mutex::new(None),
+            telegram: Mutex::new(None),
             last_ok: AtomicU8::new(NONE),
-            failed_at: Mutex::new([None; 3]),
-            errors: Mutex::new([None, None, None]),
+            failed_at: Mutex::new([None; 2]),
+            errors: Mutex::new([None, None]),
         });
         let loop_shared = shared.clone();
         let task = tokio::spawn(async move {
@@ -120,21 +118,17 @@ impl Shared {
     fn configured(&self, kind: RouteKind) -> bool {
         match kind {
             RouteKind::Lan => !self.cfg.lan.is_empty(),
-            RouteKind::Iroh => self.cfg.iroh.is_some(),
-            RouteKind::Cloudflare => self.cfg.cf.is_some(),
+            RouteKind::Telegram => self.cfg.tg.is_some(),
         }
     }
 
     async fn open(&self) -> Result<Box<dyn Stream>> {
-        let last = self.last_ok.load(Ordering::Relaxed);
         let now = Instant::now();
         let failed = *self.failed_at.lock().await;
-        // Last good route first, recently failed routes last, everything else in the natural order.
+        let cooldown = if self.cfg.tg.is_some() { COOLDOWN_WITH_TELEGRAM } else { COOLDOWN };
         let mut order: Vec<usize> = (0..ALL.len()).filter(|i| self.configured(ALL[*i])).collect();
-        order.sort_by_key(|i| {
-            let cooling = failed[*i].is_some_and(|t| now.duration_since(t) < COOLDOWN);
-            (cooling, *i != last as usize, *i)
-        });
+        // A recently failed route goes last; the stable sort keeps the LAN first otherwise.
+        order.sort_by_key(|i| failed[*i].is_some_and(|t| now.duration_since(t) < cooldown));
         let mut problems = Vec::new();
         for i in order {
             match self.try_route(ALL[i]).await {
@@ -174,22 +168,16 @@ impl Shared {
                 }
                 Err(last)
             }
-            RouteKind::Iroh => {
-                let route = self.cfg.iroh.as_ref().ok_or_else(|| anyhow!("no iroh route"))?;
-                let client = {
-                    let mut slot = self.iroh.lock().await;
+            RouteKind::Telegram => {
+                let route = self.cfg.tg.as_ref().ok_or_else(|| anyhow!("no Telegram route"))?;
+                let link = {
+                    let mut slot = self.telegram.lock().await;
                     if slot.is_none() {
-                        *slot = Some(Arc::new(IrohClient::new(route, self.opts.clone()).await?));
+                        *slot = Some(tg::connect(route)?);
                     }
                     slot.as_ref().unwrap().clone()
                 };
-                tokio::time::timeout(Duration::from_secs(12), client.open())
-                    .await
-                    .map_err(|_| anyhow!("iroh connection timed out"))?
-            }
-            RouteKind::Cloudflare => {
-                let route = self.cfg.cf.as_ref().ok_or_else(|| anyhow!("no relay route"))?;
-                Ok(Box::new(cf::connect_stream(route).await?))
+                Ok(Box::new(link.open().await?))
             }
         }
     }

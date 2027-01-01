@@ -1,12 +1,18 @@
 package ai.vetro.qr
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.screens.NextLinkSheet
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ImageSearch
@@ -80,6 +86,26 @@ actual fun QrScannerOverlay(
     var uriText by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
+    val openPicture = {
+        val decoded = pickAndDecodeQrImage()
+        if (decoded == null) {
+            errorMsg = strings.qrNotFoundInImage
+        } else if (parsePairingInput(decoded) == null) {
+            errorMsg = strings.qrInvalidCode
+        } else {
+            onScanned(decoded)
+        }
+    }
+    val connectByLink = {
+        if (parsePairingInput(uriText) != null) onScanned(uriText)
+        else errorMsg = strings.qrInvalidCode
+    }
+
+    if (isNext) return NextLinkSheet(
+        strings.qrScannerTitle, null, strings.loadQrImageAction, Icons.Rounded.ImageSearch, openPicture,
+        uriText, { uriText = it; errorMsg = null }, errorMsg, connectByLink, onDismiss,
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -96,7 +122,7 @@ actual fun QrScannerOverlay(
                 .border(1.dp, colors.rim, RoundedCornerShape(24.dp))
                 .clickable(enabled = false) {}
                 .padding(24.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = spacedBy(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -104,7 +130,7 @@ actual fun QrScannerOverlay(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Rounded.QrCodeScanner, null, tint = colors.accentText)
@@ -121,16 +147,7 @@ actual fun QrScannerOverlay(
             }
 
             OutlinedButton(
-                onClick = {
-                    val decoded = pickAndDecodeQrImage()
-                    if (decoded == null) {
-                        errorMsg = strings.qrNotFoundInImage
-                    } else if (parsePairingInput(decoded) == null) {
-                        errorMsg = strings.qrInvalidCode
-                    } else {
-                        onScanned(decoded)
-                    }
-                },
+                onClick = openPicture,
                 modifier = Modifier.fillMaxWidth().height(46.dp),
                 shape = androidx.compose.foundation.shape.CircleShape,
             ) {
@@ -164,10 +181,7 @@ actual fun QrScannerOverlay(
                 }
                 Spacer(Modifier.width(8.dp))
                 Button(
-                    onClick = {
-                        if (parsePairingInput(uriText) != null) onScanned(uriText)
-                        else errorMsg = strings.qrInvalidCode
-                    },
+                    onClick = connectByLink,
                     enabled = uriText.isNotBlank(),
                     shape = androidx.compose.foundation.shape.CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = colors.accent),

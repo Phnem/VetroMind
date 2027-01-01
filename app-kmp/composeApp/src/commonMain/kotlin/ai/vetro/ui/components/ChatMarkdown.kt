@@ -1,5 +1,9 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.FilesBlock
 import ai.vetro.model.GenBlock
 import ai.vetro.model.SpaceFile
@@ -9,9 +13,7 @@ import ai.vetro.ui.theme.VetroColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -299,7 +301,7 @@ fun VetroMessageRenderer(markdown: String, modifier: Modifier = Modifier, stream
         }
     }
     CompositionLocalProvider(LocalLinkOpener provides opener) {
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(modifier, verticalArrangement = spacedBy(12.dp)) {
             val mark = LocalSearchMark.current
             val found = remember(blocks, mark) { mark?.let { m -> blocks.indexOfFirst { it.says(m.needle) } } ?: -1 }
             blocks.forEachIndexed { index, block ->
@@ -372,10 +374,10 @@ private fun ListView(block: ListBlock) {
     val actions = LocalChatActions.current
     val message = LocalMessage.current
     val checks = block.items.count { it.check != null }
-    Column(verticalArrangement = Arrangement.spacedBy(if (checks > 0) 2.dp else 6.dp)) {
+    Column(verticalArrangement = spacedBy(if (checks > 0) 2.dp else 6.dp)) {
         if (checks > 1) {
             val done = block.items.count { it.check != null && it.checked }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+            Row(horizontalArrangement = spacedBy(10.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
                 modifier = Modifier.padding(bottom = 4.dp)) {
                 ProgressTrack(done.toFloat() / checks, Modifier.weight(1f, fill = false).width(150.dp))
                 Text("$done из $checks", color = colors.textMuted, fontSize = 12.sp)
@@ -386,7 +388,7 @@ private fun ListView(block: ListBlock) {
             if (index != null) CheckRow(
                 checked = item.checked, text = item.text, modifier = Modifier.padding(start = (item.depth * 18).dp), fades = true,
                 onChange = message.id?.let { id -> { value -> actions.check(id, index, value) } },
-            ) else Row(Modifier.padding(start = (item.depth * 18).dp), horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+            ) else Row(Modifier.padding(start = (item.depth * 18).dp), horizontalArrangement = spacedBy(9.dp)) {
                 if (item.marker == "•") Box(Modifier.padding(top = 9.dp).size(5.dp).background(colors.textMuted, CircleShape))
                 else Text(item.marker, color = colors.textSecondary, fontSize = 15.sp, lineHeight = 22.5.sp)
                 InlineText(item.text, Modifier.weight(1f, fill = false))

@@ -1,5 +1,9 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.SideBySide
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.components.*
@@ -9,8 +13,7 @@ import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +61,7 @@ internal fun LocalMcpSettings(client: VetroHostClient, onToast: (String) -> Unit
         onToast(if (en) "Copied" else "Скопировано")
     }
     VetroSurfaceCard(Modifier.fillMaxWidth().animateContentSize()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = spacedBy(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(if (en) "Local MCP" else "Локальный MCP", Modifier.weight(1f),
                     fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
@@ -72,7 +75,7 @@ internal fun LocalMcpSettings(client: VetroHostClient, onToast: (String) -> Unit
                 color = c.textSecondary, fontSize = 14.sp)
             if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             error?.let {
-                Text(it, color = c.danger)
+                Text(it, color = c.danger.orNext { ink })
                 MotionTextButton({ update(client::localMcp) }) { Text(if (en) "Retry" else "Повторить") }
             }
             state?.let { config ->
@@ -85,15 +88,15 @@ internal fun LocalMcpSettings(client: VetroHostClient, onToast: (String) -> Unit
                         else "Задайте переменную VETRO_MCP_KEY в терминале. Выполните команду в папке проекта и перезапустите Claude Code в том же терминале.",
                         color = c.textSecondary, fontSize = 13.sp)
                     VetroPrimaryButton(if (en) "Copy Claude Code command" else "Команда для Claude Code",
-                        { copy(claudeMcpCommand(config.endpoint)) }, Modifier.fillMaxWidth(), MindIcons.Copy)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        { copy(claudeMcpCommand(config.endpoint)) }, Modifier.fillMaxWidth(), MindIcons.Copy, lead = false)
+                    SideBySide(Arrangement.SpaceBetween, Modifier.fillMaxWidth()) {
                         MotionOutlinedButton({ revoke = false }, enabled = !busy) { Text(if (en) "Rotate key" else "Заменить ключ") }
-                        MotionTextButton({ revoke = true }, enabled = !busy) { Text(if (en) "Revoke" else "Отозвать", color = c.danger) }
+                        MotionTextButton({ revoke = true }, enabled = !busy) { Text(if (en) "Revoke" else "Отозвать", color = c.danger.orNext { ink }) }
                     }
                 } else {
                     VetroPrimaryButton(if (en) "Create key" else "Создать ключ", {
                         update(client::issueMcpKey)
-                    }, Modifier.fillMaxWidth(), MindIcons.Add, enabled = !busy)
+                    }, Modifier.fillMaxWidth(), MindIcons.Add, enabled = !busy, lead = false)
                 }
             }
         }

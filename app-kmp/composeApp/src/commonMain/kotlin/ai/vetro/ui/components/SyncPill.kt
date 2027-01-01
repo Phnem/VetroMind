@@ -1,5 +1,10 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.theme.LocalVetroColors
@@ -8,9 +13,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -33,10 +36,10 @@ internal fun SyncPill(state: LinkState?, en: Boolean, retry: () -> Unit, openSav
         exit = fadeOut(tween(160)) + slideOutVertically(MotionTokens.springExit()) { -it },
     ) {
         Row(
-            Modifier.clip(CircleShape).background(colors.surfaceElevated.copy(alpha = .97f))
+            Modifier.card(CircleShape, colors.surfaceElevated.copy(alpha = .97f))
                 .heightIn(min = 36.dp).padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = spacedBy(8.dp),
         ) {
             when (state ?: last) {
                 LinkState.Syncing -> {

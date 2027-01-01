@@ -193,9 +193,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/jobs/{id}", delete(cancel_job))
         .route("/api/v1/search", get(search_everything))
         .route("/api/v1/media/pull", post(media_pull))
-        .route("/api/v1/media/relay", post(media_relay_ticket))
-        .route("/api/v1/cloudflare/relay", get(cloudflare_status).delete(cloudflare_remove))
-        .route("/api/v1/cloudflare/relay/deploy", post(cloudflare_deploy))
         .route("/api/v1/media/{id}", get(media_get).put(media_put))
         .route("/api/v1/projects", get(crate::projects::list).post(crate::projects::create))
         .route("/api/v1/projects/attach", post(crate::projects::attach))
@@ -280,11 +277,6 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/pairing/clients", get(list_paired_clients))
         .route("/api/v1/pairing/clients/{id}", delete(revoke_paired_client))
         .route("/api/v1/network/diagnostics", get(network_diagnostics))
-        // Remote access: iroh P2P + Cloudflare relay + LAN, set up on the host before the app opens
-        .route("/api/v1/remote/status", get(remote_status))
-        .route("/api/v1/remote/selftest", post(remote_selftest))
-        .route("/api/v1/cloudflare/oauth/start", post(cloudflare_oauth_start))
-        .route("/api/v1/cloudflare/oauth/callback", get(cloudflare_oauth_callback))
         .route("/api/v1/host/stop", post(stop_host))
         // Unified Update System (Vetro Collection principles)
         .route("/api/v1/updates/status", get(updates_status))
@@ -304,6 +296,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::generation::routes())
         .merge(crate::sites::routes())
         .merge(crate::vca::routes())
+        .merge(crate::telegram::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)
 }
@@ -330,7 +323,7 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
     if matches!(path.as_str(), "/api/v1/health" | "/api/v1/pairing/complete") {
         return next.run(req).await;
     }
-    // A tunnel or reverse proxy (cloudflared, nginx) terminates on 127.0.0.1, so a loopback peer address alone
+    // A reverse proxy (cloudflared, nginx) terminates on 127.0.0.1, so a loopback peer address alone
     // proves nothing: such requests announce themselves with forwarding headers and must carry a paired token.
     let local = req
         .extensions()
@@ -371,11 +364,8 @@ async fn require_client(State(st): State<Arc<AppState>>, req: Request, next: Nex
             return err_resp(StatusCode::FORBIDDEN, "Хост не открывает собственный API по чужой просьбе");
         }
         // A browser on this computer, the agent's own included, names itself with these headers on every request,
-        // redirects too. Only the page Cloudflare sends the user back to is meant for one. Plain programs send
-        // neither (Node's fetch sends Sec-Fetch-Mode alone).
-        if path != "/api/v1/cloudflare/oauth/callback"
-            && (req.headers().contains_key("sec-fetch-site") || req.headers().contains_key("sec-fetch-dest"))
-        {
+        // redirects too. Plain programs send neither (Node's fetch sends Sec-Fetch-Mode alone).
+        if req.headers().contains_key("sec-fetch-site") || req.headers().contains_key("sec-fetch-dest") {
             return err_resp(StatusCode::FORBIDDEN, "Запрос из браузера или с чужим адресом отклонён");
         }
         // The desktop app and the USB tunnel are not browsers: they send no Origin and address the host
@@ -466,11 +456,6 @@ async fn get_settings(State(st): State<Arc<AppState>>) -> Response {
 
 async fn put_settings(State(st): State<Arc<AppState>>, Json(mut settings): Json<AppSettings>) -> Response {
     let before = st.db.load_settings().unwrap_or_default();
-    // The relay is owned by the /cloudflare endpoints. A client sends back the whole settings object it read earlier,
-    // and a copy read before the relay was deployed would otherwise erase it. It also keeps a paired phone from
-    // pointing the host's relay token somewhere else.
-    settings.cloud_relay_enabled = before.cloud_relay_enabled;
-    settings.cloud_relay_url = before.cloud_relay_url.clone();
     // Owned by /disks: a client that saves settings it read earlier must not move the downloads back.
     settings.download_disk = before.download_disk.clone();
     match st.db.save_settings(&settings) {
@@ -498,19 +483,12 @@ struct PutSecretBody {
 /// Keys that make up the host's own identity and remote-access setup. A paired phone may use the host but must not
 /// be able to swap these out.
 const HOST_ONLY_SECRETS: &[&str] = &[
-    "relay_auth_token",
-    "relay_e2e_key",
-    "iroh_secret_key",
-    "cloudflare_api_token",
-    "cloudflare_account_id",
-    "cloudflare_oauth_client_id",
-    "cloudflare_oauth_refresh",
     "mcp_vault_key",
     "agent_api_key",
 ];
 
 fn host_only_secret_refusal(key: &str, addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {
-    if !HOST_ONLY_SECRETS.contains(&key) {
+    if !HOST_ONLY_SECRETS.contains(&key) && !key.starts_with("tg_") {
         return None;
     }
     let proxied = ["cf-connecting-ip", "x-forwarded-for", "forwarded"].iter().any(|h| headers.contains_key(*h));
@@ -546,9 +524,6 @@ async fn put_secret(
     };
     match st.secrets.set(&key, &body.value) {
         Ok(()) => {
-            if key == "relay_auth_token" {
-                crate::remote::restart_cf(&st).await;
-            }
             Json(serde_json::json!({ "ok": true, "key": key })).into_response()
         }
         Err(e) => err_resp(StatusCode::BAD_REQUEST, e.to_string()),
@@ -1382,20 +1357,17 @@ struct MediaPullBody {
     name: String,
     #[serde(default)]
     mime: Option<String>,
-    /// Candidate addresses in the order they should be tried: the phone's LAN URLs, then the relay.
+    /// Candidate addresses in the order they should be tried: the phone's LAN URLs.
     urls: Vec<String>,
     /// One-time secret the phone expects in `X-Vetro-Token`.
     #[serde(default)]
     token: Option<String>,
 }
 
-async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullBody>) -> Response {
+async fn media_pull(Json(body): Json<MediaPullBody>) -> Response {
     if !crate::media::valid_id(&body.id) || body.urls.is_empty() || body.urls.len() > 8 {
         return err_resp(StatusCode::BAD_REQUEST, "Проверьте идентификатор и адреса вложения");
     }
-    let settings = st.db.load_settings().unwrap_or_default();
-    let relay = (settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty())
-        .then(|| settings.cloud_relay_url.clone());
     let client = match Client::builder()
         .connect_timeout(std::time::Duration::from_secs(4))
         .timeout(std::time::Duration::from_secs(600))
@@ -1411,11 +1383,10 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
             failures.push("неверный адрес".to_string());
             continue;
         };
-        if !crate::media::allowed_pull_url(&url, &body.id, relay.as_deref()) {
+        if !crate::media::allowed_pull_url(&url, &body.id) {
             failures.push("адрес не разрешён".to_string());
             continue;
         }
-        let via = if url.scheme() == "https" { "relay" } else { "lan" };
         let mut request = client.get(url.clone());
         if let Some(token) = &body.token {
             request = request.header("X-Vetro-Token", token);
@@ -1436,7 +1407,7 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
             &body.id,
             &body.name,
             body.mime.as_deref(),
-            via,
+            "lan",
             response.bytes_stream(),
         )
         .await
@@ -1446,22 +1417,6 @@ async fn media_pull(State(st): State<Arc<AppState>>, Json(body): Json<MediaPullB
         };
     }
     err_resp(StatusCode::BAD_GATEWAY, format!("Не удалось забрать файл: {}", failures.join("; ")))
-}
-
-/// A paired client has no access to the host keychain, so the host hands out the relay address and a
-/// five-minute signed upload ticket (never the relay secret) when the direct path to the phone failed.
-async fn media_relay_ticket(State(st): State<Arc<AppState>>) -> Response {
-    let settings = st.db.load_settings().unwrap_or_default();
-    let token = st.secrets.get("relay_auth_token").filter(|t| !t.is_empty());
-    match (settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty(), token) {
-        (true, Some(token)) => Json(serde_json::json!({
-            "upload_url": format!("{}/media", settings.cloud_relay_url.trim_end_matches('/')),
-            "token": crate::media::mint_relay_ticket(&token, crate::media::MAX_BYTES),
-            "max_bytes": crate::media::MAX_BYTES,
-        }))
-        .into_response(),
-        _ => err_resp(StatusCode::NOT_FOUND, "Облачный relay не настроен на хосте"),
-    }
 }
 
 #[derive(Deserialize)]
@@ -2738,8 +2693,8 @@ async fn create_pairing_qr(State(st): State<Arc<AppState>>) -> impl IntoResponse
     if settings.lan_remote_enabled {
         sync_lan_listener(&st, true).await;
     }
-    let tunnel = crate::remote::tunnel_config(&st).await;
-    Json(st.pairing.generate_qr(st.bind_port, &settings, tunnel))
+    let tunnel = crate::remote::tunnel_config(&st);
+    Json(st.pairing.generate_qr(st.bind_port, tunnel))
 }
 
 #[derive(Deserialize)]
@@ -2754,6 +2709,7 @@ struct CompletePairingBody {
 
 async fn complete_pairing(
     State(st): State<Arc<AppState>>,
+    telegram: Option<axum::Extension<crate::telegram::TgDevice>>,
     Json(body): Json<CompletePairingBody>,
 ) -> Response {
     if !st.pairing.consume_token(&body.one_time_token) {
@@ -2781,9 +2737,21 @@ async fn complete_pairing(
     let (access_token, token_hash) = PairingManager::new_access_token();
     match st.db.insert_paired_client(&client).and_then(|_| st.db.set_client_token_hash(&client.id, &token_hash)) {
         Ok(()) => {
+            let mut rekeyed = None;
+            if let Some(axum::Extension(device)) = telegram {
+                crate::telegram::bind(&st, device.0, &client.id);
+                rekeyed = crate::telegram::rekey(&st, device.0, &client.public_key_b64);
+            }
             // The token is shown exactly once, in this response.
             let mut out = serde_json::to_value(&client).unwrap_or_default();
-            out["access_token"] = access_token.into();
+            match rekeyed {
+                // This answer still travels under the key of the connection code, so the token is sealed with the new one.
+                Some((host_public, key)) => {
+                    out["tg_public_key"] = host_public.into();
+                    out["tg_sealed_token"] = vetro_tunnel::tg::seal_text(&key, &access_token).into();
+                }
+                None => out["access_token"] = access_token.into(),
+            }
             Json(out).into_response()
         }
         Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -2868,115 +2836,6 @@ async fn handle_ws(mut socket: WebSocket, st: Arc<AppState>) {
                 break;
             }
         }
-    }
-}
-
-// ---------------------------------------------------------------------------------------------
-// Cloudflare relay (bring-your-own account)
-// ---------------------------------------------------------------------------------------------
-
-fn this_machine_only(addr: &SocketAddr, headers: &axum::http::HeaderMap) -> Option<Response> {
-    let proxied = ["cf-connecting-ip", "x-forwarded-for", "forwarded"].iter().any(|h| headers.contains_key(*h));
-    if proxied || !addr.ip().to_canonical().is_loopback() {
-        return Some(err_resp(StatusCode::FORBIDDEN, "Cloudflare подключается только на самом хосте"));
-    }
-    None
-}
-
-async fn cloudflare_status(State(st): State<Arc<AppState>>) -> Response {
-    let settings = st.db.load_settings().unwrap_or_default();
-    Json(serde_json::json!({
-        "connected": settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty() && st.secrets.get("relay_auth_token").is_some(),
-        "url": settings.cloud_relay_url,
-        "has_api_token": st.secrets.get("cloudflare_api_token").is_some(),
-        "account_id": st.secrets.get("cloudflare_account_id").unwrap_or_default(),
-    }))
-    .into_response()
-}
-
-#[derive(Deserialize)]
-struct CloudflareDeployBody {
-    #[serde(default)]
-    account_id: Option<String>,
-    #[serde(default)]
-    api_token: Option<String>,
-    #[serde(default)]
-    worker_name: Option<String>,
-    /// Keep the token in the host keychain for a later redeploy or removal.
-    #[serde(default)]
-    remember_token: bool,
-}
-
-async fn cloudflare_deploy(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-    Json(body): Json<CloudflareDeployBody>,
-) -> Response {
-    if let Some(refusal) = this_machine_only(&addr, &headers) {
-        return refusal;
-    }
-    let account = body.account_id.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-        .or_else(|| st.secrets.get("cloudflare_account_id"));
-    let token = body.api_token.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-        .or_else(|| st.secrets.get("cloudflare_api_token"));
-    let (Some(account), Some(token)) = (account, token) else {
-        return err_resp(StatusCode::BAD_REQUEST, "Укажите Account ID и API-токен Cloudflare");
-    };
-    let worker = body.worker_name.filter(|v| !v.trim().is_empty()).unwrap_or_else(|| crate::cloudflare::DEFAULT_WORKER_NAME.into());
-    let reuse = st.secrets.get("relay_auth_token");
-    match crate::cloudflare::deploy(&st.http, &account, &token, &worker, reuse).await {
-        Ok(done) => {
-            let saved = (|| -> anyhow::Result<()> {
-                st.secrets.set("relay_auth_token", &done.relay_secret)?;
-                st.secrets.set("cloudflare_account_id", &account)?;
-                if body.remember_token {
-                    st.secrets.set("cloudflare_api_token", &token)?;
-                }
-                let mut settings = st.db.load_settings()?;
-                settings.cloud_relay_enabled = true;
-                settings.cloud_relay_url = done.url.clone();
-                st.db.save_settings(&settings)
-            })();
-            crate::remote::restart_cf(&st).await;
-            match saved {
-                Ok(()) => Json(serde_json::json!({ "url": done.url, "redeployed": done.redeployed })).into_response(),
-                Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, format!("Worker развёрнут, но настройки не сохранены: {e}")),
-            }
-        }
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
-async fn cloudflare_remove(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    if let Some(refusal) = this_machine_only(&addr, &headers) {
-        return refusal;
-    }
-    // Remote removal needs the token again; without it only the local link is cut.
-    let remote = match (st.secrets.get("cloudflare_account_id"), st.secrets.get("cloudflare_api_token")) {
-        (Some(account), Some(token)) => {
-            Some(crate::cloudflare::remove(&st.http, &account, &token, crate::cloudflare::DEFAULT_WORKER_NAME).await)
-        }
-        _ => None,
-    };
-    let _ = st.secrets.delete("relay_auth_token");
-    let _ = st.secrets.delete("cloudflare_api_token");
-    let _ = st.secrets.delete("cloudflare_account_id");
-    if let Ok(mut settings) = st.db.load_settings() {
-        settings.cloud_relay_enabled = false;
-        settings.cloud_relay_url.clear();
-        let _ = st.db.save_settings(&settings);
-    }
-    let _ = st.secrets.delete("cloudflare_oauth_refresh");
-    crate::remote::restart_cf(&st).await;
-    match remote {
-        Some(Err(e)) => err_resp(StatusCode::BAD_GATEWAY, format!("Связь удалена на хосте, но Worker в Cloudflare остался: {e}")),
-        Some(Ok(())) => Json(serde_json::json!({ "removed_remote": true })).into_response(),
-        None => Json(serde_json::json!({ "removed_remote": false })).into_response(),
     }
 }
 
@@ -3278,126 +3137,4 @@ async fn model_launch_plan(State(st): State<Arc<AppState>>, Path(id): Path<Strin
         "plan": plan,
     }))
     .into_response()
-}
-
-
-// ---------------------------------------------------------------------------------------------
-// Remote access gate (LAN + iroh + Cloudflare) and Cloudflare OAuth
-// ---------------------------------------------------------------------------------------------
-
-async fn remote_status(State(st): State<Arc<AppState>>) -> Response {
-    Json(crate::remote::status(&st).await).into_response()
-}
-
-async fn remote_selftest(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    if let Some(refusal) = this_machine_only(&addr, &headers) {
-        return refusal;
-    }
-    match crate::remote::selftest_cf(&st).await {
-        Ok(url) => Json(serde_json::json!({ "ok": true, "url": url })).into_response(),
-        Err(e) => err_resp(StatusCode::BAD_GATEWAY, e.to_string()),
-    }
-}
-
-#[derive(Deserialize, Default)]
-struct OauthStartBody {
-    #[serde(default)]
-    account_id: Option<String>,
-}
-
-async fn cloudflare_oauth_start(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-    body: Option<Json<OauthStartBody>>,
-) -> Response {
-    if let Some(refusal) = this_machine_only(&addr, &headers) {
-        return refusal;
-    }
-    let Some(client) = crate::cf_oauth::client_id(&st) else {
-        return err_resp(
-            StatusCode::PRECONDITION_FAILED,
-            "В этой сборке нет OAuth-клиента Cloudflare. Подключите Cloudflare по API-токену (кнопка ниже)",
-        );
-    };
-    let account = body
-        .and_then(|Json(b)| b.account_id)
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty());
-    let redirect = format!("http://127.0.0.1:{}/api/v1/cloudflare/oauth/callback", st.bind_port);
-    match crate::cf_oauth::begin(&client, &redirect, account) {
-        Ok(url) => Json(serde_json::json!({ "url": url, "redirect_uri": redirect })).into_response(),
-        Err(e) => err_resp(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
-    }
-}
-
-#[derive(Deserialize)]
-struct OauthCallbackQuery {
-    code: Option<String>,
-    state: Option<String>,
-    error: Option<String>,
-    error_description: Option<String>,
-}
-
-fn oauth_page(ok: bool, message: &str) -> Response {
-    let (title, tone) = if ok { ("Cloudflare подключён", "#2e7d32") } else { ("Не получилось подключить Cloudflare", "#c62828") };
-    let escaped = message.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
-    let html = format!(
-        "<!doctype html><meta charset=utf-8><title>Vetro Mind</title><body style=\"font-family:system-ui;background:#111;color:#eee;display:grid;place-items:center;height:100vh;margin:0\"><div style=\"max-width:30em;text-align:center\"><h2 style=\"color:{tone}\">{title}</h2><p>{escaped}</p><p style=\"opacity:.6\">Это окно можно закрыть и вернуться в Vetro Mind.</p></div>"
-    );
-    (
-        if ok { StatusCode::OK } else { StatusCode::BAD_REQUEST },
-        [(header::CONTENT_TYPE, "text/html; charset=utf-8"), (header::CACHE_CONTROL, "no-store")],
-        html,
-    )
-        .into_response()
-}
-
-async fn cloudflare_oauth_callback(
-    State(st): State<Arc<AppState>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
-    headers: axum::http::HeaderMap,
-    Query(q): Query<OauthCallbackQuery>,
-) -> Response {
-    if let Some(refusal) = this_machine_only(&addr, &headers) {
-        return refusal;
-    }
-    if let Some(error) = q.error {
-        return oauth_page(false, &format!("Cloudflare отклонил вход: {}", q.error_description.unwrap_or(error)));
-    }
-    let (Some(code), Some(state_param)) = (q.code, q.state) else {
-        return oauth_page(false, "В ответе Cloudflare нет кода авторизации");
-    };
-    let outcome = async {
-        let pending = crate::cf_oauth::take_pending(&state_param)?;
-        let tokens = crate::cf_oauth::exchange(&st.http, &pending, &code).await?;
-        let account = match pending.account_id.clone() {
-            Some(id) => id,
-            None => crate::cf_oauth::discover_account(&st.http, &tokens.access).await?,
-        };
-        let reuse = st.secrets.get("relay_auth_token");
-        let done = crate::cloudflare::deploy(&st.http, &account, &tokens.access, crate::cloudflare::DEFAULT_WORKER_NAME, reuse).await?;
-        st.secrets.set("relay_auth_token", &done.relay_secret)?;
-        st.secrets.set("cloudflare_account_id", &account)?;
-        if let Some(refresh) = &tokens.refresh {
-            st.secrets.set("cloudflare_oauth_refresh", refresh)?;
-        }
-        let mut settings = st.db.load_settings()?;
-        settings.cloud_relay_enabled = true;
-        settings.cloud_relay_url = done.url.clone();
-        st.db.save_settings(&settings)?;
-        anyhow::Ok(done.url)
-    }
-    .await;
-    match outcome {
-        Ok(url) => {
-            crate::remote::restart_cf(&st).await;
-            oauth_page(true, &format!("Relay развёрнут в вашем аккаунте: {url}"))
-        }
-        Err(e) => oauth_page(false, &e.to_string()),
-    }
 }

@@ -24,7 +24,6 @@ fn the_key_opens_everything_but_what_holds_takes_or_spends_keys() {
         (Method::POST, "/api/v1/providers/1/refresh"),
         (Method::GET, "/api/v1/cloud/sessions"),
         (Method::DELETE, "/api/v1/cloud/sessions/s"),
-        (Method::GET, "/api/v1/cloudflare/relay"),
         (Method::GET, "/api/v1/trust/status"),
         (Method::POST, "/api/v1/trust/sanitize"),
     ] {
@@ -46,10 +45,7 @@ fn the_key_opens_everything_but_what_holds_takes_or_spends_keys() {
         (Method::POST, "/api/v1/cloud/colab/start"),
         (Method::POST, "/api/v1/cloud/tpu/connect"),
         (Method::POST, "/api/v1/cloud/colab/oauth/start"),
-        (Method::DELETE, "/api/v1/cloudflare/relay"),
-        (Method::POST, "/api/v1/cloudflare/relay/deploy"),
-        (Method::GET, "/api/v1/cloudflare/oauth/callback"),
-        (Method::POST, "/api/v1/media/relay"),
+        (Method::POST, "/api/v1/telegram/host"),
         (Method::POST, "/api/v1/trust/secret-store"),
         (Method::POST, "/api/v1/trust/dotenv"),
         (Method::POST, "/api/v1/trust/enrollment-code"),
@@ -132,10 +128,8 @@ async fn the_key_is_host_managed_and_off_the_network_until_switched_on() {
     for header in ["sec-fetch-site", "sec-fetch-dest"] {
         assert_eq!(status(c.get(&manage).header(header, "none")).await, 403, "{header}");
     }
-    // Node's fetch sends the mode alone and stays a program; Cloudflare's way back is meant for a browser.
+    // Node's fetch sends the mode alone and stays a program.
     assert_eq!(status(c.get(url("/api/v1/chats")).header("sec-fetch-mode", "cors")).await, 200);
-    let back = url("/api/v1/cloudflare/oauth/callback");
-    assert_ne!(status(c.get(back).header("sec-fetch-site", "cross-site")).await, 403);
 
     let rotated: Value = c.post(&manage).send().await.unwrap().json().await.unwrap();
     let next = rotated["key"].as_str().unwrap().to_string();

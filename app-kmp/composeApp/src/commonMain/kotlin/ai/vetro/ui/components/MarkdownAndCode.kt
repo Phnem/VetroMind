@@ -1,5 +1,12 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.NextMenuItem
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.saveTextFile
 import ai.vetro.ui.motion.MotionTokens
@@ -11,7 +18,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Visibility
@@ -191,13 +197,14 @@ fun VetroCodeBlockCard(infoLang: String?, code: String, closed: Boolean = true) 
         Row(Modifier.fillMaxWidth().background(c.inset).padding(start = 6.dp, end = 4.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
             Box {
                 Row(Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover, pressColor = c.fillPressed) { menu = true }.heightIn(min = 34.dp).padding(horizontal = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(4.dp)) {
                     Text(CodeLanguageDetector.displayName(lang), color = c.textSecondary, fontSize = 12.5.sp, fontWeight = FontWeight.Medium)
                     Icon(MindIcons.Down, "Выбрать язык", Modifier.size(11.dp), tint = c.textMuted)
                 }
                 VetroMenu(menu, { menu = false }, Modifier.heightIn(max = 340.dp)) {
                     CodeLanguageDetector.supportedLanguages.forEach { id ->
-                        DropdownMenuItem({ Text(CodeLanguageDetector.displayName(id), color = if (id == lang) c.accentText else c.textPrimary) }, { chosen = id; menu = false })
+                        if (isNext) NextMenuItem(CodeLanguageDetector.displayName(id), null, { chosen = id; menu = false }, lit = id == lang)
+                        else DropdownMenuItem({ Text(CodeLanguageDetector.displayName(id), color = if (id == lang) c.accentText else c.textPrimary) }, { chosen = id; menu = false })
                     }
                 }
             }

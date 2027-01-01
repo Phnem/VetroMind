@@ -143,7 +143,7 @@ internal actual fun rememberChatMedia(
 }
 
 @Suppress("MissingPermission")
-internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
+internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, onAudio: (ByteArray) -> Unit, stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
     val channel = AudioFormat.CHANNEL_IN_MONO
     val encoding = AudioFormat.ENCODING_PCM_16BIT
     val size = AudioRecord.getMinBufferSize(16000, channel, encoding).coerceAtLeast(8192)
@@ -160,6 +160,7 @@ internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Bo
             check(n > 0) { "Запись прервана" }
             data.write(buffer, 0, n)
             onLevel(pcmLevel(buffer, n))
+            onAudio(buffer.copyOf(n))
         }
         wav(data.toByteArray())
     } finally {

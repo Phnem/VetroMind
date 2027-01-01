@@ -69,7 +69,7 @@ internal actual fun rememberChatMedia(
     if (saveTextFile(name, text)) notify("Документ сохранён")
 }, microphone = start)
 
-internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
+internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, onAudio: (ByteArray) -> Unit, stop: () -> Boolean): ByteArray = withContext(Dispatchers.IO) {
     val format = AudioFormat(16000f, 16, 1, true, false)
     val mic = AudioSystem.getTargetDataLine(format)
     try {
@@ -83,6 +83,7 @@ internal actual suspend fun recordVoice(onLevel: (Float) -> Unit, stop: () -> Bo
             check(n > 0) { "Запись прервана" }
             data.write(buffer, 0, n)
             onLevel(pcmLevel(buffer, n))
+            onAudio(buffer.copyOf(n))
         }
         wav(data.toByteArray())
     } finally {

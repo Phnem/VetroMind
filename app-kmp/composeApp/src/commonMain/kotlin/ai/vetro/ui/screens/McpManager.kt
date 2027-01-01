@@ -1,5 +1,18 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.SideBySide
+import ai.vetro.ui.design.NextSwitch
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.components.*
@@ -10,7 +23,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -166,9 +178,9 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
         }
         SheetLevels(level, depth = { it.ordinal }) { shown ->
             @Composable fun back(title: String, to: McpLevel) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
                     VetroIconAction(MindIcons.Left, if (en) "Back" else "Назад", { level = to },
-                        Modifier.background(colors.card, CircleShape), size = 40.dp, shape = CircleShape)
+                        Modifier.background(colors.card.orNext { idle }, CircleShape), size = 40.dp, shape = CircleShape)
                     Text(title, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -187,25 +199,29 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
                             else -> status?.state ?: if (tools != null) "active" else "stopped"
                         }
                         val expanded = opened == server.id
-                        Column(Modifier.fillMaxWidth().background(colors.card, RoundedCornerShape(22.dp)).padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(Modifier.fillMaxWidth().cardFill(RoundedCornerShape(22.dp), colors.card).padding(16.dp),
+                            verticalArrangement = spacedBy(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
+                                Column(Modifier.weight(1f), verticalArrangement = spacedBy(6.dp)) {
                                     Text(server.name, color = colors.textPrimary, fontWeight = FontWeight.SemiBold,
                                         maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     StatusPill(state, en)
                                 }
-                                Switch(
+                                val flip: (Boolean) -> Unit = { on ->
+                                    perform {
+                                        val saved = client.saveMcpServer(server.copy(enabled = on))
+                                        servers = servers.map { if (it.id == server.id) saved else it }
+                                        discovered = discovered - server.id
+                                        refreshStatuses()
+                                        if (on) scope.launch { check(saved.id) }
+                                    }
+                                }
+                                if (isNext) {
+                                    val touch = remember { MutableInteractionSource() }
+                                    NextSwitch(server.enabled, Modifier.toggleable(server.enabled, touch, null, local && !busy, Role.Switch, flip), local && !busy, touch)
+                                } else Switch(
                                     checked = server.enabled, enabled = local && !busy,
-                                    onCheckedChange = { on ->
-                                        perform {
-                                            val saved = client.saveMcpServer(server.copy(enabled = on))
-                                            servers = servers.map { if (it.id == server.id) saved else it }
-                                            discovered = discovered - server.id
-                                            refreshStatuses()
-                                            if (on) scope.launch { check(saved.id) }
-                                        }
-                                    },
+                                    onCheckedChange = flip,
                                     colors = SwitchDefaults.colors(
                                         checkedThumbColor = Color.White, checkedTrackColor = colors.switchTrackOn,
                                         uncheckedThumbColor = Color.White, uncheckedTrackColor = colors.switchTrackOff,
@@ -221,9 +237,9 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
                             }
                             Text((if (server.transport == "http") "URL · " else "stdio · ") + address(server),
                                 color = colors.textMuted, fontSize = 12.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(horizontalArrangement = spacedBy(6.dp), verticalArrangement = spacedBy(6.dp)) {
                                 val count = status?.tools ?: tools?.size
-                                if (server.enabled && count != null) ModelPill((if (en) "Tools " else "Инструменты ") + count, accent = true)
+                                if (server.enabled && count != null) ModelPill((if (en) "Tools " else "Инструменты ") + count, accent = !isNext)
                                 status?.tokens?.takeIf { server.enabled }?.let {
                                     ModelPill("≈ " + (if (it >= 1000) "${it / 1000}.${it % 1000 / 100}K" else "$it") + (if (en) " tokens" else " токенов"))
                                 }
@@ -242,7 +258,7 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
                             if (local) {
                                 if (removing == server.id) {
                                     Text(if (en) "Remove this server and its keys?" else "Удалить сервер и его ключи?", color = colors.textPrimary)
-                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    SideBySide(spacedBy(6.dp)) {
                                         VetroSecondaryButton(if (en) "Remove" else "Удалить", { perform {
                                             client.deleteMcpServer(server.id)
                                             servers = servers.filterNot { it.id == server.id }
@@ -250,7 +266,7 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
                                         } }, enabled = !busy)
                                         VetroSecondaryButton(if (en) "Cancel" else "Отмена", { removing = null }, enabled = !busy)
                                     }
-                                } else Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                } else SideBySide(spacedBy(6.dp)) {
                                     VetroSecondaryButton(
                                         if (expanded) (if (en) "Hide tools" else "Скрыть инструменты") else (if (en) "Tools" else "Инструменты"),
                                         {
@@ -322,7 +338,7 @@ internal fun McpManager(client: VetroHostClient, local: Boolean, enabled: Boolea
                     val offered = presets.filterNot { it.id == "preset-freefall" && servers.any { s -> s.name == "Freefall" } }
                     if (offered.isNotEmpty()) {
                         Text(if (en) "Catalog" else "Каталог", color = colors.textPrimary, fontWeight = FontWeight.SemiBold)
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = spacedBy(6.dp)) {
                             offered.forEach { preset ->
                                 VetroSecondaryButton(preset.name, {
                                     name = preset.name
@@ -370,7 +386,7 @@ private fun StatusPill(state: String, en: Boolean) {
         else -> Triple(c.warningSurface, c.onWarning, if (en) "Stopped" else "Остановлен")
     }
     Row(Modifier.clip(CircleShape).background(surface).padding(horizontal = 10.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(6.dp)) {
         Box(Modifier.size(7.dp).background(ink, CircleShape))
         Text(label, color = ink, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
     }

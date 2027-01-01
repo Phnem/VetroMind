@@ -40,8 +40,25 @@ internal actual fun writeDeviceConnection(connection: DeviceConnection) {
 internal actual fun startVetroTunnel(configJson: String): Int {
     val context = AndroidPlatformHolder.appContext?.get()?.applicationContext ?: return -1
     return if (ai.vetro.net.VetroTunnelNative.available) {
-        runCatching { ai.vetro.net.VetroTunnelNative.start(context, configJson) }.getOrDefault(-1)
+        runCatching { ai.vetro.net.VetroTunnelNative.start(configJson) }.getOrDefault(-1)
     } else -1
 }
+
+internal actual fun speechFolder(): java.io.File? =
+    if (ai.vetro.net.VetroTunnelNative.available) {
+        AndroidPlatformHolder.appContext?.get()?.filesDir?.resolve("speech")
+    } else null
+internal actual fun speechStart(dir: String, lang: String) = ai.vetro.net.VetroAsrNative.start(dir, lang)
+internal actual fun speechPush(pcm: ByteArray): String = ai.vetro.net.VetroAsrNative.push(pcm)
+internal actual fun speechFinish(): String? = ai.vetro.net.VetroAsrNative.finish()
+
+internal actual fun newTunnelKey(): String? =
+    if (ai.vetro.net.VetroTunnelNative.available) {
+        runCatching { ai.vetro.net.VetroTunnelNative.newKey() }.getOrNull()
+    } else null
+
+internal actual fun finishTunnelPairing(config: String, hostPublic: String, sealedToken: String): String? =
+    runCatching { ai.vetro.net.VetroTunnelNative.finishPairing(config, hostPublic, sealedToken) }
+        .getOrNull()?.takeIf { it.isNotBlank() }
 
 internal actual fun pickProjectFolder(): String? = null

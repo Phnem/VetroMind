@@ -1,5 +1,9 @@
 package ai.vetro
 
+import ai.vetro.ui.design.Hands
+import java.awt.event.AWTEventListener
+import java.awt.event.KeyEvent
+import java.awt.event.MouseEvent
 import ai.vetro.net.VetroHostClient
 import ai.vetro.update.AppUpdateManager
 import ai.vetro.update.AppUpdateState
@@ -103,6 +107,17 @@ private fun runApp(startHidden: Boolean) = application {
         icon = remember { BitmapPainter(appIcon.toComposeImageBitmap()) },
         state = state,
     ) {
+        // The new design draws a ring around the focus only for a person who moves about with keys.
+        DisposableEffect(Unit) {
+            val steering = setOf(KeyEvent.VK_TAB, KeyEvent.VK_UP, KeyEvent.VK_DOWN, KeyEvent.VK_LEFT, KeyEvent.VK_RIGHT)
+            val hands = AWTEventListener { event ->
+                if (event.id == MouseEvent.MOUSE_PRESSED) Hands.onKeys = false
+                else if (event.id == KeyEvent.KEY_PRESSED && (event as KeyEvent).keyCode in steering) Hands.onKeys = true
+            }
+            val toolkit = Toolkit.getDefaultToolkit()
+            toolkit.addAWTEventListener(hands, AWTEvent.KEY_EVENT_MASK or AWTEvent.MOUSE_EVENT_MASK)
+            onDispose { toolkit.removeAWTEventListener(hands) }
+        }
         DisposableEffect(window) {
             val tray = runCatching { SystemTray.getSystemTray() }.getOrNull()
             fun open() {

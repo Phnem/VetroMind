@@ -1,5 +1,7 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionOutlinedButton
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.motion.MotionButton
@@ -25,7 +27,7 @@ internal fun TpuPanel(
         val seconds = ((session.expiresAtMs - now) / 1000).coerceAtLeast(0)
         Text("${session.gpuName} · ${usd(session.hourlyRateUsd)}/ч · ${seconds/60} мин ${seconds%60} с", color = colors.textPrimary)
         Text(session.externalId.orEmpty(), color = colors.textSecondary, style = MaterialTheme.typography.bodySmall)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(8.dp)) {
             MotionButton(enabled = !busy && canChat && seconds > 0, onClick = { onChat(session) }) { Text("Новый чат") }
             MotionTextButton(enabled = !busy, onClick = { change { client.stopCloudSession(session.id) } }) { Text("Отключить TPU") }
         }
@@ -60,7 +62,7 @@ internal fun TpuPanel(
         Text(if (showDiscovery) "Скрыть поиск TPU VM" else "Найти готовые TPU VM в проекте GCP", color = colors.accentText)
     }
     if (showDiscovery) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(horizontalArrangement = spacedBy(8.dp)) {
             ai.vetro.ui.components.SpringyOutlinedField(gcpProject, { gcpProject = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("GCP Project ID") })
             ai.vetro.ui.components.SpringyOutlinedField(gcpZone, { gcpZone = it.trim() }, Modifier.weight(1f), enabled = !busy, singleLine = true, label = { Text("Зона (напр. us-central1-a)") })
         }

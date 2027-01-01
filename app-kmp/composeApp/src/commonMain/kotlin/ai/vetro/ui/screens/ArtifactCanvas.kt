@@ -1,5 +1,11 @@
 package ai.vetro.ui.screens
 
+import androidx.compose.ui.graphics.Color
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.CircularProgressIndicator
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.*
 import kotlinx.coroutines.flow.conflate
 import ai.vetro.model.ChatMessageRecord
@@ -91,7 +97,7 @@ internal fun ArtifactCanvas(items: List<Artifact>, client: VetroHostClient, en: 
     val item = versions[index]
     var tab by remember(item.name) { mutableIntStateOf(0) }
     var feedback by remember(item) { mutableStateOf("") }
-    Column(Modifier.fillMaxSize().background(c.card).padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxSize().background(c.card.orNext { Color.Transparent }).padding(14.dp), verticalArrangement = spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Canvas", fontWeight = FontWeight.SemiBold, fontSize = 22.sp, color = c.textPrimary, modifier = Modifier.weight(1f))
             VetroSecondaryButton(if (en) "Save" else "Сохранить", {
@@ -100,21 +106,21 @@ internal fun ArtifactCanvas(items: List<Artifact>, client: VetroHostClient, en: 
             })
             VetroIconAction(MindIcons.Close, if (en) "Close" else "Закрыть", close)
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = spacedBy(6.dp)) {
             files.keys.forEach { file ->
-                if (item.name == file) VetroPrimaryButton(file, {}, height = 38.dp)
+                if (item.name == file) VetroPrimaryButton(file, {}, height = 38.dp, lead = false)
                 else VetroSecondaryButton(file, { name = file; revision = null })
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = spacedBy(6.dp)) {
             versions.indices.reversed().forEach { n ->
                 VetroSecondaryButton("v"+(n+1), { revision = n; if (n == 0 && tab == 2) tab = 1 }, enabled = n != index)
             }
         }
-        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = spacedBy(6.dp)) {
             val tabs = if (en) listOf("Preview","Code","Diff") else listOf("Превью","Код","Изменения")
             tabs.forEachIndexed { n, label ->
-                if (n == tab) VetroPrimaryButton(label, {}, height = 38.dp)
+                if (n == tab) VetroPrimaryButton(label, {}, height = 38.dp, lead = false)
                 else VetroSecondaryButton(label, { tab = n }, enabled = n != 2 || index > 0)
             }
         }

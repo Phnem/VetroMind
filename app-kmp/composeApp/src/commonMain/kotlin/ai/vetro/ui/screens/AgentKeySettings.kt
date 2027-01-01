@@ -1,5 +1,10 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.SideBySide
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.components.*
@@ -8,8 +13,7 @@ import ai.vetro.ui.motion.MotionOutlinedButton
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.LinearProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,9 +167,9 @@ internal fun AgentKeySettings(client: VetroHostClient, local: Boolean, onToast: 
         }
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+    Column(verticalArrangement = spacedBy(14.dp)) {
         VetroSurfaceCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(if (en) "API key for an agent" else "Ключ API для агента", Modifier.weight(1f),
                         fontSize = 19.sp, fontWeight = FontWeight.SemiBold, color = c.textPrimary)
@@ -179,10 +183,10 @@ internal fun AgentKeySettings(client: VetroHostClient, local: Boolean, onToast: 
                     color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
                 Text(if (en) "The agent confirms its own actions and can run commands on this PC, so a command of its own can get around those limits. Give the key only to what you trust."
                     else "Агент сам подтверждает свои действия и может выполнять команды на этом ПК, а командой эти запреты можно обойти. Давайте ключ только тому, кому доверяете.",
-                    color = c.danger, fontSize = 13.sp, lineHeight = 19.sp)
+                    color = c.danger.orNext { ink }, fontSize = 13.sp, lineHeight = 19.sp)
                 if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let {
-                    Text(it, color = c.danger, fontSize = 13.sp)
+                    Text(it, color = c.danger.orNext { ink }, fontSize = 13.sp)
                     MotionTextButton({ update(client::agentKey) }) { Text(if (en) "Retry" else "Повторить") }
                 }
                 state?.let { config ->
@@ -193,7 +197,7 @@ internal fun AgentKeySettings(client: VetroHostClient, local: Boolean, onToast: 
                     }
                     val key = config.key
                     if (key != null) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
                             Text(if (shown) key else maskedKey(key), Modifier.weight(1f), color = c.textPrimary,
                                 fontSize = 13.sp, fontFamily = FontFamily.Monospace)
                             MotionTextButton({ shown = !shown }) {
@@ -225,9 +229,9 @@ internal fun AgentKeySettings(client: VetroHostClient, local: Boolean, onToast: 
                     Text(if (en) "Programs on this PC are accepted without a key too, so the limits bind whoever comes with the key."
                         else "Программы на этом ПК хост принимает и без ключа, поэтому запреты действуют на тех, кто пришёл с ключом.",
                         color = c.textMuted, fontSize = 12.sp, lineHeight = 17.sp)
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    SideBySide(Arrangement.SpaceBetween, Modifier.fillMaxWidth()) {
                         MotionOutlinedButton({ confirm = false }, enabled = !busy) { Text(if (en) "Replace key" else "Заменить ключ") }
-                        MotionTextButton({ confirm = true }, enabled = !busy) { Text(if (en) "Revoke" else "Отозвать", color = c.danger) }
+                        MotionTextButton({ confirm = true }, enabled = !busy) { Text(if (en) "Revoke" else "Отозвать", color = c.danger.orNext { ink }) }
                     }
                 }
             }
@@ -235,7 +239,7 @@ internal fun AgentKeySettings(client: VetroHostClient, local: Boolean, onToast: 
         state?.takeIf { it.mcp.isNotEmpty() }?.let { config ->
             val tools = remember(config.tools, en) { agentTools(config.tools, en) }
             VetroSurfaceCard(Modifier.fillMaxWidth(), contentPadding = PaddingValues(20.dp)) {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(verticalArrangement = spacedBy(12.dp)) {
                     Text(if (en) "MCP server" else "MCP-сервер", fontSize = 19.sp, fontWeight = FontWeight.SemiBold,
                         color = c.textPrimary)
                     Text(if (en) "An agent that speaks MCP needs only this address and the key: the tools and the description of every request come from the server."

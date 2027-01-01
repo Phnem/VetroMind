@@ -1,5 +1,10 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.startVetroTunnel
@@ -29,17 +34,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Link
-import androidx.compose.material3.CircularProgressIndicator
+import ai.vetro.ui.design.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -142,7 +144,7 @@ fun RoleOnboardingScreen(
                             onClick = onChangeLanguage,
                         )
                         .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Rounded.Language, null, tint = colors.accentText, modifier = Modifier.size(16.dp))
@@ -162,12 +164,12 @@ fun RoleOnboardingScreen(
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 48.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp),
+                verticalArrangement = spacedBy(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 // Brand header
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    horizontalArrangement = spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -179,9 +181,9 @@ fun RoleOnboardingScreen(
                     ) {
                         Icon(MindIcons.Spark, null, tint = Color.White, modifier = Modifier.size(24.dp))
                     }
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Column(verticalArrangement = spacedBy(2.dp)) {
                         Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            horizontalArrangement = spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
@@ -210,7 +212,7 @@ fun RoleOnboardingScreen(
                     if (sideBySide) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                            horizontalArrangement = spacedBy(16.dp),
                             verticalAlignment = Alignment.Top,
                         ) {
                             InferenceHostCard(
@@ -245,7 +247,7 @@ fun RoleOnboardingScreen(
                     } else {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
+                            verticalArrangement = spacedBy(16.dp),
                         ) {
                             if (canBeHost) {
                                 InferenceHostCard(
@@ -309,10 +311,10 @@ private fun InferenceHostCard(
         modifier = modifier
             .vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Thick, colors.isDark)
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = spacedBy(14.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -324,7 +326,7 @@ private fun InferenceHostCard(
             ) {
                 Icon(MindIcons.Host, null, tint = colors.accentText, modifier = Modifier.size(22.dp))
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = spacedBy(2.dp)) {
                 Text(strings.roleHostTitle, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(strings.localTag, color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -384,10 +386,10 @@ private fun RemoteClientCard(
         modifier = modifier
             .vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Thick, colors.isDark)
             .padding(24.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = spacedBy(14.dp),
     ) {
         Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            horizontalArrangement = spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -399,7 +401,7 @@ private fun RemoteClientCard(
             ) {
                 Icon(Icons.Rounded.Devices, null, tint = colors.accentText, modifier = Modifier.size(22.dp))
             }
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = spacedBy(2.dp)) {
                 Text(strings.roleRemoteTitle, color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
                 Text(strings.remoteTag, color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
@@ -435,7 +437,7 @@ private fun RemoteClientCard(
 
         if (pairingBusy) {
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = colors.accentText)
@@ -445,7 +447,7 @@ private fun RemoteClientCard(
 
         HorizontalDivider(color = colors.separator)
 
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = spacedBy(6.dp)) {
             Text(strings.manualAddressLabel, color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             ai.vetro.ui.components.SpringyOutlinedField(
                 value = hostUrlInput,

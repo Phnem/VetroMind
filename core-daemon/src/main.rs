@@ -6,8 +6,6 @@ mod backends;
 mod backup;
 mod budgets;
 mod cloud;
-mod cf_oauth;
-mod cloudflare;
 mod config;
 mod db;
 mod downloader;
@@ -31,6 +29,7 @@ mod remote;
 mod scheduler;
 mod secrets;
 mod sites;
+mod telegram;
 mod projects;
 mod skills;
 mod timers;
@@ -39,6 +38,7 @@ mod trust;
 mod updater;
 mod voice;
 mod vca;
+mod vca_cloud;
 mod runtime_updates;
 mod webfetch;
 mod workspaces;
@@ -147,7 +147,6 @@ async fn main() -> Result<()> {
         state.mcp.unlock(key);
     }
 
-    // iroh and the Cloudflare agent come up in the background; their state is what the setup screen reports.
     if let Ok(overdue) = timers::mark_overdue_on_startup(&state.db, chrono::Utc::now().timestamp_millis()) {
         if overdue > 0 {
             tracing::info!(overdue, "Marked missed scheduled timers as overdue after startup");
@@ -165,6 +164,7 @@ async fn main() -> Result<()> {
 
     // Books a phone asked for before the daemon was last closed carry on.
     vca::kick(state.clone());
+    vca_cloud::resume(state.clone());
 
     state.backends.scheduler.configure(
         settings.do_not_disturb,

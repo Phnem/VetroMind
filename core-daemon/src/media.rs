@@ -1,9 +1,8 @@
 //! Chat attachments (photos and files) delivered by a phone or any other client.
 //!
-//! Direct path: the client caches the file, gives it a UUID and sends only that UUID plus its LAN
-//! addresses to `POST /api/v1/media/pull`. The host then fetches the bytes itself.
-//! Fallback path: the client uploads to a Cloudflare relay and sends the relay URL to the same
-//! endpoint. Last resort: the client streams the bytes straight to `PUT /api/v1/media/{id}`.
+//! On the local network the client gives the file a UUID and sends only that UUID plus its own addresses to
+//! `POST /api/v1/media/pull`; the host then fetches the bytes itself. Otherwise the client streams them to
+//! `PUT /api/v1/media/{id}`, which the tunnel carries over any route.
 
 use anyhow::{anyhow, bail, Result};
 use base64::Engine;
@@ -16,7 +15,7 @@ use tokio::io::AsyncWriteExt;
 
 static MEDIA_DIR: OnceLock<PathBuf> = OnceLock::new();
 
-/// The relay accepts up to 100 MB on the free Cloudflare plan; the host mirrors that limit.
+/// The largest attachment the host takes.
 pub const MAX_BYTES: u64 = 100 * 1024 * 1024;
 const MARKER_OPEN: &str = "⟦media:";
 const MARKER_CLOSE: char = '⟧';
@@ -99,9 +98,9 @@ fn private_ip(ip: IpAddr) -> bool {
 }
 
 /// The host fetches only `/m/<id>` from a private LAN address on an unprivileged port (the phone's
-/// one-file server), or `/m/<uuid>` from the relay the user configured. Loopback and link-local
+/// one-file server). Loopback and link-local
 /// addresses are refused so a client cannot make the host call its own API or a metadata service.
-pub fn allowed_pull_url(url: &reqwest::Url, id: &str, relay: Option<&str>) -> bool {
+pub fn allowed_pull_url(url: &reqwest::Url, id: &str) -> bool {
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()
@@ -109,16 +108,6 @@ pub fn allowed_pull_url(url: &reqwest::Url, id: &str, relay: Option<&str>) -> bo
         || url.fragment().is_some()
     {
         return false;
-    }
-    if let Some(relay) = relay.and_then(|r| reqwest::Url::parse(r).ok()) {
-        if relay.scheme() == "https"
-            && url.scheme() == "https"
-            && relay.host_str() == url.host_str()
-            && relay.port_or_known_default() == url.port_or_known_default()
-            && url.path().strip_prefix("/m/").is_some_and(valid_id)
-        {
-            return true;
-        }
     }
     url.path() == format!("/m/{id}")
         && url.port().is_some_and(|p| p >= 1024)
@@ -129,31 +118,6 @@ pub fn allowed_pull_url(url: &reqwest::Url, id: &str, relay: Option<&str>) -> bo
             .is_some_and(private_ip)
 }
 
-/// A short-lived upload ticket for the relay: `<expiry unix s>.<hex HMAC-SHA256>`. The relay holds the
-/// same secret and verifies it, so paired clients never see the secret itself.
-pub fn mint_relay_ticket(secret: &str, max_bytes: u64) -> String {
-    let exp = chrono::Utc::now().timestamp() + 300;
-    format!("{exp}.{}", hex::encode(hmac_sha256(secret.as_bytes(), format!("upload|{exp}|{max_bytes}").as_bytes())))
-}
-
-fn hmac_sha256(key: &[u8], msg: &[u8]) -> [u8; 32] {
-    use sha2::{Digest, Sha256};
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        k[..32].copy_from_slice(&Sha256::digest(key));
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-    let mut inner = Sha256::new();
-    inner.update(k.map(|b| b ^ 0x36));
-    inner.update(msg);
-    let mut outer = Sha256::new();
-    outer.update(k.map(|b| b ^ 0x5c));
-    outer.update(inner.finalize());
-    outer.finalize().into()
-}
-
-/// Writes a byte stream into the media directory, enforcing the size limit while it arrives.
 pub async fn store_stream<S, B, E>(id: &str, name: &str, mime: Option<&str>, source: &str, mut stream: S) -> Result<MediaMeta>
 where
     S: futures_util::Stream<Item = std::result::Result<B, E>> + Unpin,
@@ -299,33 +263,20 @@ mod tests {
     #[test]
     fn private_ranges_only() {
         let id = "0b9f3c0e-6d1a-4c53-9a77-5d2f0e8a1b44";
-        let relay_id = "7c1d2e3f-0a4b-4c5d-8e6f-1a2b3c4d5e6f";
-        let ok = |s: &str| allowed_pull_url(&reqwest::Url::parse(s).unwrap(), id, Some("https://relay.example.workers.dev"));
+        let other = "7c1d2e3f-0a4b-4c5d-8e6f-1a2b3c4d5e6f";
+        let ok = |s: &str| allowed_pull_url(&reqwest::Url::parse(s).unwrap(), id);
         assert!(ok(&format!("http://192.168.1.20:4000/m/{id}")));
         assert!(ok(&format!("http://10.0.0.3:41234/m/{id}")));
-        assert!(ok(&format!("https://relay.example.workers.dev/m/{relay_id}")));
         assert!(!ok(&format!("http://10.0.0.3/m/{id}")), "default port is refused");
         assert!(!ok(&format!("http://192.168.1.20:80/m/{id}")), "privileged port is refused");
         assert!(!ok("http://192.168.1.20:4000/api/v1/settings"), "only /m/<id>");
-        assert!(!ok(&format!("http://192.168.1.20:4000/m/{relay_id}")), "id must match");
+        assert!(!ok(&format!("http://192.168.1.20:4000/m/{other}")), "id must match");
         assert!(!ok("http://127.0.0.1:11435/api/v1/settings"));
         assert!(!ok(&format!("http://169.254.169.254:8080/m/{id}")), "link-local / metadata");
         assert!(!ok(&format!("http://[fe80::1]:4000/m/{id}")));
         assert!(!ok(&format!("http://8.8.8.8:4000/m/{id}")));
-        assert!(!ok(&format!("http://relay.example.workers.dev/m/{relay_id}")));
-        assert!(!ok("https://relay.example.workers.dev/media"));
+        assert!(!ok(&format!("https://relay.example.workers.dev/m/{id}")), "only a private address");
         assert!(!ok(&format!("http://user:pw@192.168.1.2:4000/m/{id}")));
-    }
-
-    #[test]
-    fn relay_ticket_matches_hmac_vector() {
-        // RFC 4231 test case 2.
-        let mac = hmac_sha256(b"Jefe", b"what do ya want for nothing?");
-        assert_eq!(hex::encode(mac), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-        let t = mint_relay_ticket("secret", MAX_BYTES);
-        let (exp, sig) = t.split_once('.').unwrap();
-        assert!(exp.parse::<i64>().unwrap() > chrono::Utc::now().timestamp());
-        assert_eq!(sig.len(), 64);
     }
 
     #[test]

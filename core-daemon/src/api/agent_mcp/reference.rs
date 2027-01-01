@@ -190,10 +190,7 @@ pub(super) const CATALOG: &[(&str, &str, &str, &str, &str)] = &[
     ("cloud", "GET", "/api/v1/cloud/colab/status", "Colab state", ""),
     ("cloud", "GET", "/api/v1/cloud/colab/recommend", "Colab tier for a task", "?task_kind=&required_vram_gb="),
 
-    ("remote", "GET", "/api/v1/remote/status", "Routes by which phones reach this host", ""),
-    ("remote", "POST", "/api/v1/remote/selftest", "Test the relay (only from this PC)", ""),
     ("remote", "GET", "/api/v1/network/diagnostics", "Network diagnostics", ""),
-    ("remote", "GET", "/api/v1/cloudflare/relay", "Relay state", ""),
     ("remote", "POST", "/api/v1/host/stop", "Stop the host: the connection ends with it", ""),
 
     ("protected", "GET", "/api/v1/trust/status", "Protected mode state", ""),

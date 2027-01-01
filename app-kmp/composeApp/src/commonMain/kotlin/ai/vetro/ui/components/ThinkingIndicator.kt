@@ -1,5 +1,7 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.animation.AnimatedContent
@@ -10,7 +12,6 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,7 +115,7 @@ internal fun ThinkingIndicator(label: String, seed: Int, modifier: Modifier = Mo
     val still = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor == 0f
     val loop = rememberInfiniteTransition(label = "thinking")
     val t = loop.animateFloat(0f, 1f, infiniteRepeatable(tween(2400, easing = LinearEasing)), label = "t")
-    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(11.dp)) {
         AnimatedContent(seed.mod(indicators.size), transitionSpec = { fadeIn(MotionTokens.easeEnter()) togetherWith fadeOut(MotionTokens.easeExit()) }, label = "which") { which ->
             Canvas(Modifier.size(24.dp)) { indicators[which](this, if (still) .2f else t.value, c.accentDecorative) }
         }

@@ -1,5 +1,13 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.isNext
+import androidx.compose.foundation.lazy.rememberLazyListState
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionTextButton
 import ai.vetro.ui.components.*
 import ai.vetro.model.*
@@ -9,7 +17,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -41,12 +48,15 @@ fun SystemAndCloudScreen(
     onStopLocalModel: (modelId: String) -> Unit,
 ) {
     val colors = LocalVetroColors.current
+    val list = rememberLazyListState()
+    if (isNext && !cloudOnly) return NextSystem(list, hardware, backends, runningModels, queue, onCancelJob, onStopLocalModel)
     LazyColumn(
+        state = list,
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal=16.dp),
         contentPadding=PaddingValues(top=20.dp, bottom=104.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = spacedBy(18.dp),
     ) {
         item {
             ScreenTitle(if (cloudOnly) "Cloud GPU" else "Система")
@@ -65,8 +75,8 @@ fun SystemAndCloudScreen(
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
                     val narrow = maxWidth < 640.dp
                     FlowRow(Modifier.fillMaxWidth(), maxItemsInEachRow = if (narrow) 1 else 3,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        horizontalArrangement = spacedBy(12.dp),
+                        verticalArrangement = spacedBy(10.dp)) {
                     MetricSurfaceCard(
                         modifier = Modifier.weight(1f),
                         title = "Процессор (CPU)",
@@ -114,10 +124,10 @@ fun SystemAndCloudScreen(
                     .clip(RoundedCornerShape(20.dp))
                     .background(colors.card)
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = spacedBy(10.dp),
             ) {
                 Text("Инференс-движки и активные модели", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(horizontalArrangement = spacedBy(10.dp)) {
                     backends.forEach { b ->
                         Row(
                             modifier = Modifier
@@ -130,11 +140,7 @@ fun SystemAndCloudScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(b.displayName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
-                                Text(b.version ?: when {
-                                    b.available -> "Обнаружен"
-                                    b.id == "llama_cpp" -> "Установится при первом запуске GGUF"
-                                    else -> "Не настроен"
-                                }, color = colors.textMuted, fontSize = 11.sp)
+                                Text(engineState(b), color = colors.textMuted, fontSize = 11.sp)
                             }
                             Box(
                                 modifier = Modifier
@@ -178,6 +184,12 @@ fun SystemAndCloudScreen(
     }
 }
 
+internal fun engineState(engine: BackendStatus): String = engine.version ?: when {
+    engine.available -> "Обнаружен"
+    engine.id == "llama_cpp" -> "Установится при первом запуске GGUF"
+    else -> "Не настроен"
+}
+
 @Composable
 private fun MetricSurfaceCard(
     modifier: Modifier,
@@ -194,7 +206,7 @@ private fun MetricSurfaceCard(
             .clip(RoundedCornerShape(20.dp))
             .background(colors.card)
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
         Text(title, color = colors.textSecondary, fontSize = 12.sp)
         Text(primary, color = colors.textPrimary, fontSize = 18.sp, fontWeight = FontWeight.SemiBold)

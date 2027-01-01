@@ -1,5 +1,7 @@
 package ai.vetro.ui.motion
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.touch
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
@@ -129,6 +131,49 @@ object MotionTokens {
         )
     }
 
+    // --- New design: springs in the manner of iOS, (zeta, response in ms) ---
+
+    /** A finger lands on something. */
+    fun <T> touchDown(): SpringSpec<T> = specSpring(1.00f, 120)
+
+    /** The finger lifts: one clear overshoot, so a tap reads as a push. */
+    fun <T> touchUp(): SpringSpec<T> = specSpring(0.50f, 380)
+
+    /** A tapped symbol hops on its own, livelier than the control around it. */
+    fun <T> symbolPop(): SpringSpec<T> = specSpring(0.38f, 430)
+
+    /** Pills, thumbs and highlights travelling from one place to another. */
+    fun <T> glide(): SpringSpec<T> = specSpring(0.74f, 400)
+
+    /** The stretch of something in flight catching up with its speed. */
+    fun <T> stretch(): SpringSpec<T> = specSpring(0.60f, 300)
+
+    /** Sheets, dialogs and windows arriving. */
+    fun <T> present(): SpringSpec<T> = specSpring(0.84f, 460)
+
+    /** The same windows leaving: no bounce. */
+    fun <T> retire(): SpringSpec<T> = specSpring(1.00f, 320)
+
+    /** A menu growing out of the button that opened it. */
+    fun <T> bloom(): SpringSpec<T> = specSpring(0.70f, 360)
+
+    /** A page pushed over another one. */
+    fun <T> push(): SpringSpec<T> = specSpring(0.94f, 440)
+
+    /** Content pulled past its end coming back. */
+    fun <T> rubber(): SpringSpec<T> = specSpring(1.00f, 480)
+
+    /** A bar with no known end goes back and forth. */
+    fun shuttle(): androidx.compose.animation.core.InfiniteRepeatableSpec<Float> = androidx.compose.animation.core.infiniteRepeatable(
+        tween(1_050, easing = androidx.compose.animation.core.FastOutSlowInEasing), androidx.compose.animation.core.RepeatMode.Reverse)
+
+    /** One turn of the activity spokes takes [count] tenths of a second. */
+    fun spokes(count: Int): androidx.compose.animation.core.InfiniteRepeatableSpec<Float> =
+        androidx.compose.animation.core.infiniteRepeatable(tween(count * 100, easing = androidx.compose.animation.core.LinearEasing))
+
+    /** The landscape behind the app: heavy, it follows a moment later. */
+    fun <T> camera(): SpringSpec<T> = specSpring(0.95f, 900)
+
     // --- Light & colour transitions ---
 
     const val DurationFastMillis: Int = 160
@@ -187,11 +232,10 @@ fun Modifier.vetroClickable(
         label = "vetroHighlight",
     )
 
-    this
-        .graphicsLayer {
+    (if (isNext) touch(interactionSource) else graphicsLayer {
             scaleX = scale
             scaleY = scale
-        }
+        })
         .clip(shape)
         .background(bgColor, shape)
         .clickable(

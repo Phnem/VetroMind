@@ -1,5 +1,15 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.motion.tonalButtonColors
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import androidx.compose.animation.animateContentSize
 
 import ai.vetro.ui.motion.MotionOutlinedButton
@@ -11,7 +21,6 @@ import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -84,11 +93,10 @@ internal fun NativeModulesSettingsSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(colors.card)
+            .card(RoundedCornerShape(20.dp), colors.card)
             .animateContentSize(ai.vetro.ui.motion.MotionTokens.springSurface())
             .padding(18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = spacedBy(14.dp),
     ) {
         Text("Нативные модули и скиллы", color = colors.textPrimary, style = MaterialTheme.typography.titleMedium)
         Text(
@@ -120,18 +128,19 @@ internal fun NativeModulesSettingsSection(
         if (settings.moduleRagEnabled && local) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                FieldAndButton({ width ->
                     ai.vetro.ui.components.SpringyOutlinedField(
                         value = ragFolderInput,
                         onValueChange = { ragFolderInput = it },
-                        modifier = Modifier.weight(1f),
+                        modifier = width,
                         singleLine = true,
                         label = { Text("Путь к папке или файлу (MD, код, PDF)") },
                     )
+                }) {
                     MotionButton(
-                        enabled = ragFolderInput.isNotBlank(),
+                        enabled = ragFolderInput.isNotBlank(), colors = tonalButtonColors(),
                         onClick = {
                             val target = ragFolderInput.trim()
                             scope.launch {
@@ -157,18 +166,19 @@ internal fun NativeModulesSettingsSection(
                                 runCatching { client.deleteRagSource(src.id) }
                                 ragSources = runCatching { client.listRagSources() }.getOrDefault(ragSources)
                             }
-                        }) { Text("Удалить", color = colors.onDanger, fontSize = 11.sp) }
+                        }) { Text("Удалить", color = colors.onDanger.orNext { ink }, fontSize = 11.sp) }
                     }
                 }
                 if (ragSources.isNotEmpty()) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FieldAndButton({ width ->
                         ai.vetro.ui.components.SpringyOutlinedField(
                             value = ragQueryInput,
                             onValueChange = { ragQueryInput = it },
-                            modifier = Modifier.weight(1f),
+                            modifier = width,
                             singleLine = true,
                             label = { Text("Проверка гибридного поиска + реранкера") },
                         )
+                    }) {
                         MotionOutlinedButton(
                             enabled = ragQueryInput.isNotBlank(),
                             onClick = {
@@ -200,15 +210,16 @@ internal fun NativeModulesSettingsSection(
         )
         if (settings.moduleWebSearchEnabled) {
             var searxDraft by remember(settings.searxngUrl) { mutableStateOf(settings.searxngUrl) }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            FieldAndButton({ width ->
                 ai.vetro.ui.components.SpringyOutlinedField(
                     value = searxDraft,
                     onValueChange = { searxDraft = it },
-                    modifier = Modifier.weight(1f),
+                    modifier = width,
                     singleLine = true,
                     label = { Text("URL локального SearXNG (опционально)") },
                     placeholder = { Text("http://127.0.0.1:8080") },
                 )
+            }) {
                 MotionOutlinedButton(onClick = { onUpdateSettings(settings.copy(searxngUrl = searxDraft.trim())) }) {
                     Text("Сохранить")
                 }
@@ -227,16 +238,16 @@ internal fun NativeModulesSettingsSection(
         if (local && nativeTools.isNotEmpty()) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
                 Text("Нативные бинарники (без Docker, Node и Python)", color = colors.textSecondary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 nativeTools.forEach { tool ->
                     Row(
-                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.card).padding(10.dp),
+                        modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(colors.card.orNext { idle }).padding(10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
                             Text(
                                 "${tool.name} v${tool.version} · ${tool.license}" + if (tool.installed) " · Установлен" else " · ${tool.sizeHint}",
                                 color = colors.textPrimary,
@@ -258,7 +269,7 @@ internal fun NativeModulesSettingsSection(
                                             .onFailure { onToast("Ошибка удаления: ${it.message}") }
                                     }
                                 },
-                            ) { Text("Удалить", color = colors.onDanger, fontSize = 11.sp) }
+                            ) { Text("Удалить", color = colors.onDanger.orNext { ink }, fontSize = 11.sp) }
                         } else if (!tool.installed && tool.supported) {
                             MotionOutlinedButton(
                                 enabled = installingToolId == null,
@@ -300,7 +311,7 @@ internal fun NativeModulesSettingsSection(
             onCheckedChange = { onUpdateSettings(settings.copy(moduleKvCacheEnabled = it)) },
         )
         if (settings.moduleKvCacheEnabled && kvSnapshots.isNotEmpty()) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = spacedBy(6.dp)) {
                 kvSnapshots.forEach { snap ->
                     Row(
                         modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(10.dp),
@@ -311,7 +322,7 @@ internal fun NativeModulesSettingsSection(
                             Text(snap.name, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                             Text("${snap.tokenCount} токенов · ${formatBytes(snap.sizeBytes)}", color = colors.textMuted, fontSize = 11.sp)
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(horizontalArrangement = spacedBy(6.dp)) {
                             MotionOutlinedButton(onClick = {
                                 scope.launch {
                                     runCatching { client.restoreKvSnapshot(snap.id) }
@@ -324,7 +335,7 @@ internal fun NativeModulesSettingsSection(
                                     runCatching { client.deleteKvSnapshot(snap.id) }
                                     kvSnapshots = runCatching { client.listKvSnapshots() }.getOrDefault(kvSnapshots)
                                 }
-                            }) { Text("Удалить", color = colors.onDanger, fontSize = 11.sp) }
+                            }) { Text("Удалить", color = colors.onDanger.orNext { ink }, fontSize = 11.sp) }
                         }
                     }
                 }
@@ -344,9 +355,9 @@ internal fun NativeModulesSettingsSection(
         if (settings.moduleVoiceEnabled) {
             Column(
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(22.dp)).background(colors.control).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = spacedBy(8.dp)) {
                     if (packReady) ModelPill(if (english) "English installed" else "Русский пакет установлен", accent = false)
                     else MotionOutlinedButton(onClick = {
                         scope.launch {
@@ -385,7 +396,15 @@ private fun ModuleSwitchRow(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
 ) {
-    ai.vetro.ui.components.VetroSwitchRow(title, subtitle, checked, onCheckedChange)
+    // The numbers in front of the names say nothing; the new design leaves them out.
+    ai.vetro.ui.components.VetroSwitchRow(if (isNext) title.replace(Regex("^\\d+\\. "), "") else title, subtitle, checked, onCheckedChange)
+}
+
+/** A field and the button that acts on it: side by side, or one under the other in the new design, so that neither is cramped. */
+@Composable
+private fun FieldAndButton(field: @Composable (Modifier) -> Unit, button: @Composable () -> Unit) {
+    if (isNext) Column(Modifier.fillMaxWidth(), spacedBy(8.dp)) { field(Modifier.fillMaxWidth()); button() }
+    else Row(horizontalArrangement = spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) { field(Modifier.weight(1f)); button() }
 }
 
 /**
@@ -416,9 +435,9 @@ internal fun NativeModulesChatSheet(
             singleLine = true,
             label = { Text("Запрос (RAG / Graft / Web) или URL / имя KV-снимка") },
         )
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(8.dp)) {
             if (settings.moduleRagEnabled && (only == null || only == "rag")) {
-                MotionButton(enabled = !busy && query.isNotBlank(), onClick = {
+                MotionButton(enabled = !busy && query.isNotBlank(), colors = tonalButtonColors(output.isNotBlank()), onClick = {
                     busy = true
                     scope.launch {
                         output = runCatching {

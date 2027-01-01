@@ -1,5 +1,35 @@
 package ai.vetro.ui.glass
 
+import ai.vetro.ui.design.Frost
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.liveGlass
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.snapshots.Snapshot
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlurEffect
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.addOutline
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.GlobalPositionAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidateDraw
+import androidx.compose.ui.node.requireGraphicsContext
+import androidx.compose.ui.unit.IntSize
+import kotlin.math.roundToInt
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.runtime.Composable
@@ -25,12 +55,120 @@ import java.awt.image.BufferedImage
 import kotlin.random.Random
 
 @Stable
-actual class VetroBackdropState
+actual class VetroBackdropState {
+    /** Only the new design looks through its glass; the classic one paints a solid plate and records nothing. */
+    internal var live by mutableStateOf(false)
+    internal var layer: GraphicsLayer? = null
+    internal var origin by mutableStateOf(Offset.Zero)
+    /** Grows with every drawing of the source, so that the glass over it is drawn again. */
+    internal var drawn by mutableIntStateOf(0)
+}
 
 @Composable
-actual fun rememberVetroBackdrop(): VetroBackdropState = remember { VetroBackdropState() }
+actual fun rememberVetroBackdrop(): VetroBackdropState {
+    val next = isNext
+    return remember { VetroBackdropState() }.also { it.live = next }
+}
 
-actual fun Modifier.vetroBackdropSource(backdrop: VetroBackdropState): Modifier = this
+actual fun Modifier.vetroBackdropSource(backdrop: VetroBackdropState): Modifier =
+    if (backdrop.live) this then BackdropSourceElement(backdrop) else this
+
+private data class BackdropSourceElement(val backdrop: VetroBackdropState) : ModifierNodeElement<BackdropSourceNode>() {
+    override fun create() = BackdropSourceNode(backdrop)
+    override fun update(node: BackdropSourceNode) = node.follow(backdrop)
+}
+
+private class BackdropSourceNode(private var backdrop: VetroBackdropState) :
+    Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    private var layer: GraphicsLayer? = null
+
+    fun follow(next: VetroBackdropState) {
+        if (next === backdrop) return
+        if (backdrop.layer === layer) backdrop.layer = null
+        backdrop = next
+        next.layer = layer
+        invalidateDraw()
+    }
+
+    override fun onAttach() {
+        layer = requireGraphicsContext().createGraphicsLayer()
+        backdrop.layer = layer
+    }
+
+    override fun onDetach() {
+        if (backdrop.layer === layer) backdrop.layer = null
+        layer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
+        layer = null
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) { backdrop.origin = coordinates.positionInRoot() }
+
+    override fun ContentDrawScope.draw() {
+        val target = layer ?: return drawContent()
+        target.record { this@draw.drawContent() }
+        drawLayer(target)
+        Snapshot.withoutReadObservation { backdrop.drawn++ }
+    }
+}
+
+private data class BackdropBlurElement(
+    val backdrop: VetroBackdropState, val shape: Shape, val frost: Frost,
+) : ModifierNodeElement<BackdropBlurNode>() {
+    override fun create() = BackdropBlurNode(backdrop, shape, frost)
+    override fun update(node: BackdropBlurNode) {
+        node.backdrop = backdrop; node.shape = shape; node.frost = frost
+        node.invalidateDraw()
+    }
+}
+
+/** What the source drew under this surface, out of focus and a little more vivid. */
+private class BackdropBlurNode(var backdrop: VetroBackdropState, var shape: Shape, var frost: Frost) :
+    Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
+    private var layer: GraphicsLayer? = null
+    private var place by mutableStateOf(Offset.Zero)
+
+    override fun onAttach() { layer = requireGraphicsContext().createGraphicsLayer() }
+
+    override fun onDetach() {
+        layer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
+        layer = null
+    }
+
+    override fun onGloballyPositioned(coordinates: LayoutCoordinates) { place = coordinates.positionInRoot() }
+
+    override fun ContentDrawScope.draw() {
+        backdrop.drawn
+        val source = backdrop.layer
+        val pane = layer
+        if (source != null && pane != null && size.width >= 1f && size.height >= 1f) {
+            val radius = frost.blur.toPx()
+            val at = backdrop.origin - place
+            // A wider piece than the surface itself, so that its edges blur like its middle, but nothing from outside the source.
+            val piece = Rect(Offset.Zero, size).inflate(radius * 2f)
+                .intersect(Rect(at, Size(source.size.width.toFloat(), source.size.height.toFloat())))
+            if (piece.width >= 1f && piece.height >= 1f) {
+                pane.renderEffect = BlurEffect(radius, radius, TileMode.Clamp)
+                pane.colorFilter = vivid(frost.saturation, frost.contrast)
+                pane.record(size = IntSize(piece.width.roundToInt(), piece.height.roundToInt())) {
+                    translate(at.x - piece.left, at.y - piece.top) { drawLayer(source) }
+                }
+                val path = Path().apply { addOutline(shape.createOutline(size, layoutDirection, this@draw)) }
+                clipPath(path) { translate(piece.left, piece.top) { drawLayer(pane) } }
+            }
+        }
+        drawContent()
+    }
+}
+
+/** Saturation first, then contrast around the middle grey. */
+private fun vivid(saturation: Float, contrast: Float): ColorFilter {
+    val matrix = ColorMatrix().apply { setToSaturation(saturation) }
+    for (row in 0..2) {
+        for (column in 0..2) matrix[row, column] *= contrast
+        matrix[row, 4] = 127.5f * (1f - contrast)
+    }
+    return ColorFilter.colorMatrix(matrix)
+}
 
 @Immutable
 private data class DesktopGlassSpec(
@@ -149,6 +287,7 @@ actual fun Modifier.vetroFrostedGlass(
     kind: GlassSurfaceKind,
     isDark: Boolean,
 ): Modifier {
+    if (isNext) return liveGlass(shape, kind) { pane, frost -> this then BackdropBlurElement(backdrop, pane, frost) }
     val spec = remember(kind, isDark) { desktopSpecFor(kind, isDark) }
     val density = LocalDensity.current
     val hairline = with(density) { 1f.toDp() }

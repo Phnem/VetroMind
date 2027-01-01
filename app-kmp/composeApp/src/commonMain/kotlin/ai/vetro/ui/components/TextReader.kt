@@ -1,5 +1,15 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.NextMenu
+import ai.vetro.ui.design.NextMenuItem
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.SpaceFile
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
@@ -22,14 +32,11 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,11 +67,13 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /** The sheet a file is read on: one tone per app theme, never pure black. */
-internal fun VetroColors.reading(): VetroColors = copy(canvas = if (isDark) Color(0xFF111111) else Color(0xFFFFFFFF))
+@Composable
+internal fun VetroColors.reading(): VetroColors = if (isNext) this else copy(canvas = if (isDark) Color(0xFF111111) else Color(0xFFFFFFFF))
 
 /** A menu that stands apart from the card it opens over: its own tone, a hairline and a shadow. */
 @Composable
 internal fun VetroMenu(open: Boolean, close: () -> Unit, modifier: Modifier = Modifier, content: @Composable ColumnScope.() -> Unit) {
+    if (isNext) return NextMenu(open, close, modifier, content)
     val c = LocalVetroColors.current
     val hairline = with(LocalDensity.current) { 1f.toDp() }
     DropdownMenu(open, close, modifier, shape = RoundedCornerShape(22.dp), containerColor = c.menu, tonalElevation = 0.dp, shadowElevation = 14.dp,
@@ -73,6 +82,7 @@ internal fun VetroMenu(open: Boolean, close: () -> Unit, modifier: Modifier = Mo
 
 @Composable
 internal fun VetroMenuItem(item: FileMenuItem, close: () -> Unit) {
+    if (isNext) return NextMenuItem(item.title, item.icon, { close(); item.act() })
     val c = LocalVetroColors.current
     DropdownMenuItem({ Text(item.title, color = c.textPrimary, fontSize = 14.sp) }, { close(); item.act() },
         leadingIcon = { Icon(item.icon, null, Modifier.size(18.dp), tint = c.textSecondary) })
@@ -166,7 +176,7 @@ internal fun TextReader(file: SpaceFile, text: String, actions: FileActions, clo
             exit = slideOutVertically(MotionTokens.springExit()) { it } + fadeOut(MotionTokens.easeExit())) {
             Box(Modifier.fillMaxWidth().background(Brush.verticalGradient(0f to c.canvas.copy(alpha = 0f), .34f to c.canvas))
                 .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom)).padding(start = 20.dp, end = 20.dp, top = 34.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
-                Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Row(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
                     if (scrolls) {
                         val place by remember { derivedStateOf { readingPlace(state) } }
                         PlaceSlider(place, Modifier.weight(1f)) { scope.launch { goTo(state, it) } }
@@ -211,8 +221,8 @@ private fun SizeButton() {
     val c = LocalVetroColors.current
     var open by remember { mutableStateOf(false) }
     Box {
-        Box(Modifier.size(46.dp).background(c.actionFill, CircleShape).vetroClickable(CircleShape) { open = true }.semantics { contentDescription = "Размер текста" }, contentAlignment = Alignment.Center) {
-            Text("Aa", color = c.onActionFill, fontSize = 17.sp, fontWeight = FontWeight.Medium)
+        Box(Modifier.size(46.dp).background(c.actionFill.orNext { active }, CircleShape).vetroClickable(CircleShape) { open = true }.semantics { contentDescription = "Размер текста" }, contentAlignment = Alignment.Center) {
+            Text("Aa", color = c.onActionFill.orNext { ink }, fontSize = 17.sp, fontWeight = FontWeight.Medium)
         }
         VetroMenu(open, { open = false }) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -239,6 +249,7 @@ private fun PlaceSlider(place: Float, modifier: Modifier, seek: (Float) -> Unit)
     val go by rememberUpdatedState(seek)
     var held by remember { mutableFloatStateOf(-1f) }
     val shown = if (held >= 0f) held else place
+    val fill = c.actionFill.orNext { main[80] }
     Canvas(modifier.height(28.dp).semantics {
         contentDescription = "Место в файле"
         progressBarRangeInfo = ProgressBarRangeInfo(place, 0f..1f)
@@ -264,13 +275,13 @@ private fun PlaceSlider(place: Float, modifier: Modifier, seek: (Float) -> Unit)
         drawRoundRect(c.canvas, cornerRadius = CornerRadius(radius))
         clipPath(Path().apply { addRoundRect(RoundRect(Rect(Offset.Zero, size), CornerRadius(radius))) }) {
             drawRect(c.inset)
-            drawRect(c.actionFill, size = Size(thumb, size.height))
+            drawRect(fill, size = Size(thumb, size.height))
             for (i in 1..11) {
                 val x = size.width * i / 12f
                 drawLine(if (x < thumb) c.onActionFill.copy(alpha = .4f) else c.textPrimary.copy(alpha = .2f), Offset(x, size.height * .3f), Offset(x, size.height * .7f), 2.dp.toPx(), StrokeCap.Round)
             }
         }
         drawCircle(c.canvas, radius + 1.dp.toPx(), Offset(thumb, radius))
-        drawCircle(c.actionFill, radius - 2.dp.toPx(), Offset(thumb, radius))
+        drawCircle(fill, radius - 2.dp.toPx(), Offset(thumb, radius))
     }
 }

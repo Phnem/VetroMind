@@ -1,5 +1,16 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.ButtonRow
+import ai.vetro.ui.design.inDesign
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.outline
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.trust.TrustPlatformBridge
 import ai.vetro.trust.TrustProtocol
 import ai.vetro.ui.motion.MotionTokens
@@ -12,15 +23,12 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,9 +74,9 @@ internal fun DecisionCard(card: JsonObject) {
 private fun CardShell(icon: ImageVector, title: String, danger: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
     val c = LocalVetroColors.current
     val shape = RoundedCornerShape(22.dp)
-    Column(Modifier.fillMaxWidth().background(c.surfaceRaised, shape).border(1.dp, if (danger) c.danger.copy(.45f) else c.accentDecorative.copy(.45f), shape).padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+    Column(Modifier.fillMaxWidth().cardFill(shape, c.surfaceRaised.orNext { pane }).outline(1.dp, if (danger) c.danger.copy(.45f) else c.accentDecorative.copy(.45f), shape).padding(16.dp),
+        verticalArrangement = spacedBy(13.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(11.dp)) {
             Box(Modifier.size(34.dp).background(if (danger) c.dangerSurface else c.accentSoft, CircleShape), contentAlignment = Alignment.Center) {
                 Icon(icon, null, Modifier.size(18.dp), tint = if (danger) c.onDanger else c.accentText)
             }
@@ -81,7 +89,7 @@ private fun CardShell(icon: ImageVector, title: String, danger: Boolean = false,
 @Composable
 private fun DecisionButton(text: String, enabled: Boolean, modifier: Modifier = Modifier, danger: Boolean = false, onClick: () -> Unit) {
     val c = LocalVetroColors.current
-    if (!danger) VetroPrimaryButton(text, onClick, modifier, enabled = enabled)
+    if (!danger || isNext) VetroPrimaryButton(text, onClick, modifier, enabled = enabled)
     else Box(modifier.height(44.dp).background(c.dangerActionFill.copy(if (enabled) 1f else .4f), CircleShape)
         .vetroClickable(CircleShape, hoverColor = c.fillHover, pressColor = c.fillPressed, enabled = enabled, onClick = onClick).padding(horizontal = 18.dp),
         contentAlignment = Alignment.Center) { Text(text, color = c.onDangerAction, fontSize = 13.sp, fontWeight = FontWeight.SemiBold) }
@@ -132,7 +140,7 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
         val detail = card.text("detail")
         if (detail.isNotBlank()) Text(detail, color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
         val command = card.text("command")
-        if (command.isNotBlank()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.codeBackground).padding(13.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        if (command.isNotBlank()) Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.codeBackground).padding(13.dp), verticalArrangement = spacedBy(5.dp)) {
             Text(command, color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 13.sp, lineHeight = 19.sp)
             if (card.text("cwd").isNotBlank()) Text("в папке ${card.text("cwd").replace('\\', '/')}", color = c.textMuted, fontSize = 12.sp)
         }
@@ -141,7 +149,7 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
         if (requiresPhoneSign) {
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.inset).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = spacedBy(6.dp),
             ) {
                 Text(
                     "Защищённый режим · подпись телефоном",
@@ -173,13 +181,13 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
             }
         }
         val warning = card.text("warning")
-        if (warning.isNotBlank()) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (warning.isNotBlank()) Row(horizontalArrangement = spacedBy(8.dp)) {
             Icon(Icons.Outlined.WarningAmber, null, Modifier.padding(top = 1.dp).size(17.dp), tint = c.onWarning)
             Text(warning, color = c.onWarning, fontSize = 13.sp, lineHeight = 19.sp)
         }
         if (!requiresPhoneSign && card.text("always").isNotBlank()) CheckRow(always, card.text("always")) { always = it }
         if (why != null) AnswerField(why.orEmpty(), "Что сделать иначе") { why = it }
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        ButtonRow(9.dp) { share ->
             val canApprove = if (!requiresPhoneSign) {
                 !sent
             } else {
@@ -190,7 +198,7 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
             } else {
                 when (kind) { "delete" -> "Удалить"; "command" -> "Выполнить"; "edit" -> "Принять"; else -> "Разрешить" }
             }
-            DecisionButton(approveLabel, canApprove, Modifier.weight(1f), danger) {
+            DecisionButton(approveLabel, canApprove, share, danger) {
                 if (trustChallenge == null) {
                     answer { put("decision", "approve"); put("always", always) }
                 } else {
@@ -228,7 +236,7 @@ private fun Approval(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder
                     }
                 }
             }
-            VetroSecondaryButton("Отклонить", { answer { put("decision", "reject"); put("comment", why.orEmpty()) } }, Modifier.weight(1f), enabled = !sent && !signing, height = 44.dp)
+            VetroSecondaryButton("Отклонить", { answer { put("decision", "reject"); put("comment", why.orEmpty()) } }, share, enabled = !sent && !signing, height = 44.dp)
         }
         if (why == null) Text("Отклонить с пояснением", color = c.accentText, fontSize = 13.sp, modifier = Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover) { why = "" }
             .padding(horizontal = 8.dp, vertical = 6.dp))
@@ -249,7 +257,7 @@ private fun AnswerField(value: String, hint: String, onChange: (String) -> Unit)
     Box(Modifier.bringIntoViewRequester(place).onFocusChanged { focused = it.hasFocus }.fillMaxWidth().background(c.field, RoundedCornerShape(16.dp)).padding(horizontal = 14.dp, vertical = 12.dp)) {
         if (value.isEmpty()) Text(hint, color = c.textMuted, fontSize = 15.sp)
         BasicTextField(value, onChange, Modifier.fillMaxWidth().semantics { contentDescription = hint }, maxLines = 5, cursorBrush = SolidColor(c.accentText),
-            textStyle = TextStyle(color = c.textPrimary, fontSize = 15.sp, lineHeight = 21.sp))
+            textStyle = TextStyle(color = c.textPrimary, fontSize = 15.sp, lineHeight = 21.sp).inDesign())
     }
 }
 
@@ -267,7 +275,7 @@ private fun AskForm(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder.
             val testReport = fork.text("test_report")
             Column(
                 Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(c.inset).padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = spacedBy(6.dp),
             ) {
                 Text(
                     when (forkStatus) {
@@ -281,26 +289,27 @@ private fun AskForm(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder.
                 )
                 if (rationale.isNotBlank()) Text(rationale, color = c.textSecondary, fontSize = 12.sp)
                 if (testReport.isNotBlank()) Text(testReport, color = c.textPrimary, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ButtonRow(8.dp) { share ->
                     if (forkStatus == "fork_ready") {
                         VetroPrimaryButton(
                             "Применить $chosen",
                             { answer { put("fork_action", "apply"); put("chosen_option", chosen) } },
-                            Modifier.weight(1f),
+                            share,
                             enabled = !sent,
+                            lead = false,
                         )
                     }
                     VetroSecondaryButton(
                         "Выбрать другой вариант",
                         { answer { put("fork_action", "switch") } },
-                        Modifier.weight(1f),
+                        share,
                         enabled = !sent,
                         height = 36.dp,
                     )
                     VetroSecondaryButton(
                         "Отбросить",
                         { answer { put("fork_action", "discard") } },
-                        Modifier.weight(1f),
+                        share,
                         enabled = !sent,
                         height = 36.dp,
                     )
@@ -309,10 +318,10 @@ private fun AskForm(card: JsonObject, sent: Boolean, answer: (JsonObjectBuilder.
         }
         questions.forEach { q -> Question(q, values[q.text("id")]) { v -> if (v == null) values.remove(q.text("id")) else values[q.text("id")] = v } }
         val filled = questions.count { it.text("id") in values }
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+        ButtonRow(9.dp) { share ->
             VetroPrimaryButton(if (questions.size > 1 && filled < questions.size) "Ответить · $filled из ${questions.size}" else "Ответить",
-                { answer { put("values", JsonObject(values.toMap())) } }, Modifier.weight(1f), enabled = !sent && filled > 0)
-            VetroSecondaryButton("Решить за меня", { answer { put("skipped", true) } }, Modifier.weight(1f), enabled = !sent, height = 44.dp)
+                { answer { put("values", JsonObject(values.toMap())) } }, share, enabled = !sent && filled > 0)
+            VetroSecondaryButton("Решить за меня", { answer { put("skipped", true) } }, share, enabled = !sent, height = 44.dp)
         }
     }
 }
@@ -322,7 +331,7 @@ private fun Question(q: JsonObject, value: JsonElement?, set: (JsonElement?) -> 
     val c = LocalVetroColors.current
     val options = remember(q) { (q["options"] as? JsonArray).orEmpty().mapNotNull { (it as? JsonPrimitive)?.contentOrNull } }
     val kind = q.text("kind")
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = spacedBy(8.dp)) {
         InlineText(q.text("label"), size = 14f, weight = FontWeight.Medium)
         when (kind) {
             "single" -> {
@@ -333,8 +342,8 @@ private fun Question(q: JsonObject, value: JsonElement?, set: (JsonElement?) -> 
                     options.forEach { o -> Choice(o, !own && chosen == o, rows) { own = false; set(if (chosen == o) null else JsonPrimitive(o)) } }
                     Choice("Свой вариант", own, rows) { own = !own; set(null) }
                 }
-                if (rows) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) { pills() }
-                else FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) { pills() }
+                if (rows) Column(verticalArrangement = spacedBy(6.dp)) { pills() }
+                else FlowRow(horizontalArrangement = spacedBy(7.dp), verticalArrangement = spacedBy(7.dp)) { pills() }
                 if (own) AnswerField(chosen.orEmpty(), "Ваш ответ") { set(it.takeIf(String::isNotBlank)?.let(::JsonPrimitive)) }
             }
             "multiple" -> {
@@ -366,8 +375,8 @@ private fun Question(q: JsonObject, value: JsonElement?, set: (JsonElement?) -> 
 private fun Choice(text: String, selected: Boolean, wide: Boolean, onClick: () -> Unit) {
     val c = LocalVetroColors.current
     val shape = if (wide) RoundedCornerShape(16.dp) else CircleShape
-    val fill by animateColorAsState(if (selected) c.actionFill else c.inset, MotionTokens.tweenFast(), label = "choice")
-    val ink by animateColorAsState(if (selected) c.onActionFill else c.textPrimary, MotionTokens.tweenFast(), label = "choiceInk")
+    val fill by animateColorAsState(if (selected) c.actionFill.orNext { active } else c.inset, MotionTokens.tweenFast(), label = "choice")
+    val ink by animateColorAsState(if (selected) c.onActionFill.orNext { ink } else c.textPrimary, MotionTokens.tweenFast(), label = "choiceInk")
     Box((if (wide) Modifier.fillMaxWidth() else Modifier).background(fill, shape).vetroClickable(shape, onClick = onClick, pressedScale = if (wide) .985f else .965f)
         .semantics { this.selected = selected; role = Role.RadioButton }.heightIn(min = 40.dp).padding(horizontal = 15.dp, vertical = 9.dp), contentAlignment = Alignment.CenterStart) {
         Text(text, color = ink, fontSize = 14.sp, lineHeight = 19.sp)
@@ -378,12 +387,12 @@ private fun Choice(text: String, selected: Boolean, wide: Boolean, onClick: () -
 internal fun ErrorCard(message: String, retry: Boolean) {
     val c = LocalVetroColors.current
     val actions = LocalChatActions.current
-    Column(Modifier.fillMaxWidth().background(c.dangerSurface, RoundedCornerShape(18.dp)).padding(15.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-            Icon(Icons.Outlined.ErrorOutline, null, Modifier.padding(top = 1.dp).size(18.dp), tint = c.onDanger)
+    Column(Modifier.fillMaxWidth().cardFill(RoundedCornerShape(18.dp), c.dangerSurface.orNext { pane }).padding(15.dp), verticalArrangement = spacedBy(11.dp)) {
+        Row(horizontalArrangement = spacedBy(9.dp)) {
+            Icon(Icons.Outlined.ErrorOutline, null, Modifier.padding(top = 1.dp).size(18.dp), tint = c.onDanger.orNext { signal })
             Text(message, color = c.textPrimary, fontSize = 14.sp, lineHeight = 20.sp)
         }
-        if (retry) VetroPrimaryButton("Повторить", actions.retry, icon = Icons.Outlined.Refresh, height = 40.dp)
+        if (retry) VetroPrimaryButton("Повторить", actions.retry, icon = Icons.Outlined.Refresh, height = 40.dp, lead = false)
     }
 }
 
@@ -392,7 +401,7 @@ internal fun ErrorCard(message: String, retry: Boolean) {
 internal fun SuggestChips(options: List<String>) {
     val c = LocalVetroColors.current
     val actions = LocalChatActions.current
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
+    FlowRow(horizontalArrangement = spacedBy(7.dp), verticalArrangement = spacedBy(7.dp)) {
         options.forEach { text ->
             Box(Modifier.background(c.accentSoft, CircleShape).vetroClickable(CircleShape, hoverColor = c.fillHover, pressColor = c.fillPressed) { actions.send(text) }
                 .heightIn(min = 38.dp).padding(horizontal = 14.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {

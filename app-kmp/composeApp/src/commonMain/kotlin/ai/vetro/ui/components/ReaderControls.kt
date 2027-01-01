@@ -1,5 +1,10 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.NextChip
+import ai.vetro.ui.design.NextSlider
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
 import ai.vetro.ui.theme.LocalVetroColors
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
@@ -22,6 +27,7 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun SelectionPill(selected: Boolean, onClick: () -> Unit, label: @Composable () -> Unit) {
+    if (isNext) return NextChip(selected, onClick, label)
     val c = LocalVetroColors.current
     val fill by androidx.compose.animation.animateColorAsState(if (selected) c.actionFill else c.card, MotionTokens.springSurface())
     val ink by androidx.compose.animation.animateColorAsState(if (selected) c.onActionFill else c.textSecondary, MotionTokens.springSurface())
@@ -38,6 +44,7 @@ internal fun ReaderSlider(
     value: Float, onValueChange: (Float) -> Unit, valueRange: ClosedFloatingPointRange<Float>,
     effort: String? = null, label: String = "Значение",
 ) {
+    if (isNext) return NextSlider(value, onValueChange, valueRange, effort, label)
     val c = LocalVetroColors.current
     val detents = effort != null
     val span = valueRange.endInclusive - valueRange.start

@@ -1,5 +1,15 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.DesignTones
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import androidx.compose.ui.graphics.graphicsLayer
 
 import ai.vetro.ui.motion.MotionTokens
@@ -25,7 +35,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Redo
 import androidx.compose.material.icons.automirrored.outlined.Undo
@@ -55,7 +64,12 @@ private const val PORT_ROW_DP = 28f
 
 private val PORT_TYPES = listOf("text", "image", "video", "audio", "file", "json", "list")
 
-private fun portColor(dataType: String): Color = when (dataType) {
+/** In the new design a port says by its tone only whether it carries words, a picture or sound, or data; its name has the rest. */
+private fun portColor(dataType: String, tones: DesignTones?): Color = if (tones != null) when (dataType) {
+    "text" -> tones.signal
+    "image", "video", "audio" -> tones.main[90]
+    else -> tones.inkSoft
+} else when (dataType) {
     "text" -> Color(0xFFF16001)
     "image" -> Color(0xFF4ECDC4)
     "video" -> Color(0xFF9B7EFF)
@@ -95,6 +109,7 @@ fun PipelinesScreen(
 ) {
     val colors = LocalVetroColors.current
     val density = LocalDensity.current
+    val tones = LocalDesignTones.current.takeIf { isNext }
 
     var graph by remember {
         mutableStateOf(
@@ -190,8 +205,10 @@ fun PipelinesScreen(
         if (compact) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Pipelines", color = colors.textPrimary, fontSize = 22.sp, fontWeight = FontWeight.SemiBold)
-                MotionButton(onClick = { panelOpen = !panelOpen }) {
+                Text("Pipelines", color = colors.textPrimary, fontSize = if (tones != null) 32.sp else 22.sp, fontWeight = FontWeight.SemiBold)
+                // On an empty canvas the library is the way to begin; with blocks on it the main button is the one that runs them.
+                MotionButton(onClick = { panelOpen = !panelOpen }, colors = if (tones == null || graph.nodes.isEmpty()) ButtonDefaults.buttonColors()
+                    else ButtonDefaults.buttonColors(tones.active, tones.ink)) {
                     Text(if (panelOpen) "К холсту" else if (selectedNodeId == null || forceShowCatalog) "Библиотека" else "Инспектор")
                 }
             }
@@ -220,7 +237,7 @@ fun PipelinesScreen(
         }
         androidx.compose.animation.AnimatedVisibility(visible = compact && !panelOpen) {
             Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp)
-                .clip(RoundedCornerShape(50)).background(colors.card).padding(horizontal = 6.dp, vertical = 5.dp),
+                .card(RoundedCornerShape(50), colors.card).padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 MotionTextButton(onClick = { showActions = true }, modifier = Modifier.weight(1f)) {
                     Text(graph.name.ifBlank { "Пайплайн" }, Modifier.weight(1f), color = colors.textPrimary, maxLines = 1,
@@ -233,20 +250,23 @@ fun PipelinesScreen(
                 MotionIconButton(enabled = redoStack.isNotEmpty(), onClick = {
                     undoStack.add(graph); graph = redoStack.removeAt(redoStack.lastIndex)
                 }) { Icon(Icons.AutoMirrored.Outlined.Redo, "Повторить") }
-                MotionIconButton(enabled = graph.nodes.isNotEmpty() && !isRunning,
-                    onClick = { onRunPipeline(graph, emptyMap()) }) { Icon(Icons.Outlined.PlayArrow, "Запустить") }
+                val ready = graph.nodes.isNotEmpty() && !isRunning
+                MotionIconButton(modifier = if (tones != null && ready) Modifier.background(tones.action, CircleShape) else Modifier, enabled = ready,
+                    onClick = { onRunPipeline(graph, emptyMap()) }) {
+                    if (tones != null && ready) Icon(Icons.Outlined.PlayArrow, "Запустить", tint = tones.onAction) else Icon(Icons.Outlined.PlayArrow, "Запустить")
+                }
             }
         }
         androidx.compose.animation.AnimatedVisibility(visible = !compact) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)
-                .clip(RoundedCornerShape(32.dp)).background(colors.card)
+                .card(RoundedCornerShape(32.dp), colors.card)
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 8.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
                 ai.vetro.ui.components.SpringyOutlinedField(
                     value = graph.name,
                     onValueChange = { graph = graph.copy(name = it) },
@@ -288,7 +308,7 @@ fun PipelinesScreen(
                 }) { Text("Сброс вида", color = colors.textMuted, fontSize = 12.sp) }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(horizontalArrangement = spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (selectedNodeId != null) {
                     MotionOutlinedButton(onClick = { forceShowCatalog = !forceShowCatalog; panelOpen = true }) {
                         Text(if (forceShowCatalog) "К инспектору" else "Каталог моделей", fontSize = 12.sp)
@@ -394,7 +414,7 @@ fun PipelinesScreen(
                             val isMajor = (((x - offX) / minorStep).roundToInt() % 5 == 0) &&
                                 (((y - offY) / minorStep).roundToInt() % 5 == 0)
                             drawCircle(
-                                color = if (isMajor) Color(0x38FFFFFF) else Color(0x18FFFFFF),
+                                color = if (tones != null) tones.ink.copy(alpha = if (isMajor) .30f else .14f) else if (isMajor) Color(0x38FFFFFF) else Color(0x18FFFFFF),
                                 radius = if (isMajor) 1.7f else 1.0f,
                                 center = Offset(x, y),
                             )
@@ -414,7 +434,7 @@ fun PipelinesScreen(
 
                         val p1 = (portWorldPosition(srcNode, srcIdx, true) + panOffset) * zoom
                         val p2 = (portWorldPosition(dstNode, dstIdx, false) + panOffset) * zoom
-                        drawBezierWire(p1, p2, portColor(srcType))
+                        drawBezierWire(p1, p2, portColor(srcType, tones))
                     }
 
                     // Активная тянущаяся линия при соединении портов
@@ -426,7 +446,7 @@ fun PipelinesScreen(
                         if (srcNode != null && srcIdx >= 0) {
                             val p1 = (portWorldPosition(srcNode, srcIdx, true) + panOffset) * zoom
                             val p2 = (targetPos + panOffset) * zoom
-                            drawBezierWire(p1, p2, portColor(activeDrag.third).copy(alpha = 0.85f))
+                            drawBezierWire(p1, p2, portColor(activeDrag.third, tones).copy(alpha = 0.85f))
                         }
                     }
                 }
@@ -436,13 +456,13 @@ fun PipelinesScreen(
                     Column(
                         modifier = Modifier.align(Alignment.Center).padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = spacedBy(6.dp),
                     ) {
-                        Icon(MindIcons.Pipeline, contentDescription = null, tint = Color(0xFF444448), modifier = Modifier.size(40.dp))
-                        Text("Пустой холст Vetro Pipelines", color = Color(0xFF8C8C90), fontSize = 15.sp, fontWeight = FontWeight.Medium)
+                        Icon(MindIcons.Pipeline, contentDescription = null, tint = tones?.inkSoft ?: Color(0xFF444448), modifier = Modifier.size(40.dp))
+                        Text("Пустой холст Vetro Pipelines", color = tones?.ink ?: Color(0xFF8C8C90), fontSize = 15.sp, fontWeight = FontWeight.Medium)
                         Text(
                             if (compact) "Добавьте первый блок из библиотеки." else "Выберите модель или блок в библиотеке справа.",
-                            color = Color(0xFF66666A),
+                            color = tones?.inkSoft ?: Color(0xFF66666A),
                             fontSize = 12.sp,
                         )
                     }
@@ -555,11 +575,10 @@ fun PipelinesScreen(
                     .then(if (compact) Modifier.fillMaxWidth() else Modifier.width(330.dp))
                     .fillMaxHeight()
                     .padding(horizontal = 12.dp)
-                    .clip(RoundedCornerShape(28.dp))
-                    .background(colors.card)
+                    .card(RoundedCornerShape(28.dp), colors.card)
                     .pointerInput(Unit) { detectTapGestures { } }
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = spacedBy(12.dp),
             ) {
                 if (selectedNode != null && !forceShowCatalog) {
                     NodeInspectorPanel(
@@ -698,7 +717,12 @@ private fun PipelineNodeBlock(
     onFinishConnectDrag: () -> Unit,
     onTapInputPort: (PortSpec) -> Unit,
 ) {
-    val borderColor = when {
+    val tones = LocalDesignTones.current.takeIf { isNext }
+    val borderColor = if (tones != null) when {
+        runResult?.status == "failed" -> tones.signal
+        selected -> tones.main[90]
+        else -> tones.hairline
+    } else when {
         runResult?.status == "failed" -> Color(0xFFFF5A52)
         runResult?.status == "completed" -> Color(0xFF47C97B)
         selected -> Color(0xFFF16001)
@@ -710,8 +734,7 @@ private fun PipelineNodeBlock(
     Column(
         modifier = modifier
             .width((NODE_WIDTH_DP * zoom).dp)
-            .clip(RoundedCornerShape(12.dp))
-            .background(Color(0xFF171719))
+            .card(RoundedCornerShape(12.dp), tones?.panel?.copy(alpha = .94f) ?: Color(0xFF171719))
             .border(if (selected) 2.dp else 1.dp, borderColor, RoundedCornerShape(12.dp))
             .pointerInput(node.id) {
                 detectTapGestures(onTap = { onSelect() })
@@ -731,7 +754,7 @@ private fun PipelineNodeBlock(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(NODE_HEADER_DP.dp)
-                .background(Color(0xFF222226))
+                .background(tones?.idle ?: Color(0xFF222226))
                 .padding(horizontal = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -739,7 +762,7 @@ private fun PipelineNodeBlock(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = node.title,
-                    color = Color(0xFFF9F9F9),
+                    color = tones?.ink ?: Color(0xFFF9F9F9),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
@@ -747,12 +770,15 @@ private fun PipelineNodeBlock(
                 )
                 Text(
                     text = node.modelName ?: node.kind.uppercase(),
-                    color = Color(0xFF9A9AA0),
+                    color = tones?.inkSoft ?: Color(0xFF9A9AA0),
                     fontSize = 10.sp,
                     maxLines = 1,
                 )
             }
-            if (runResult != null) {
+            if (runResult != null && tones != null) {
+                val failed = runResult.status != "completed"
+                Icon(if (failed) MindIcons.Close else MindIcons.Check, if (failed) "Ошибка" else "Выполнено", Modifier.size(16.dp), if (failed) tones.signal else tones.ink)
+            } else if (runResult != null) {
                 Box(
                     modifier = Modifier
                         .size(8.dp)
@@ -775,17 +801,17 @@ private fun PipelineNodeBlock(
                     if (inp != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            modifier = Modifier.vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onTapInputPort(inp) },
+                            horizontalArrangement = spacedBy(6.dp),
+                            modifier = Modifier.vetroClickable(RoundedCornerShape(12.dp)) { onTapInputPort(inp) },
                         ) {
                             Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(portColor(inp.dataType))
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                                    .background(portColor(inp.dataType, tones))
+                                    .border(1.5.dp, tones?.panel ?: Color.White.copy(alpha = 0.8f), CircleShape),
                             )
-                            Text("${inp.name} (${inp.dataType})", color = Color(0xFFCCCCCC), fontSize = 11.sp)
+                            Text("${inp.name} (${inp.dataType})", color = tones?.inkSoft ?: Color(0xFFCCCCCC), fontSize = 11.sp)
                         }
                     } else {
                         Spacer(Modifier.width(1.dp))
@@ -794,7 +820,7 @@ private fun PipelineNodeBlock(
                     if (out != null) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = spacedBy(6.dp),
                             modifier = Modifier.pointerInput(node.id, out.id) {
                                 detectDragGestures(
                                     onDragStart = { onStartConnectFromOutput(out) },
@@ -805,15 +831,15 @@ private fun PipelineNodeBlock(
                                     onDragEnd = { onFinishConnectDrag() },
                                     onDragCancel = { onFinishConnectDrag() },
                                 )
-                            }.vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onStartConnectFromOutput(out) },
+                            }.vetroClickable(RoundedCornerShape(12.dp)) { onStartConnectFromOutput(out) },
                         ) {
-                            Text("${out.name} (${out.dataType})", color = Color(0xFFCCCCCC), fontSize = 11.sp)
+                            Text("${out.name} (${out.dataType})", color = tones?.inkSoft ?: Color(0xFFCCCCCC), fontSize = 11.sp)
                             Box(
                                 modifier = Modifier
                                     .size(12.dp)
                                     .clip(CircleShape)
-                                    .background(portColor(out.dataType))
-                                    .border(1.5.dp, Color.White.copy(alpha = 0.8f), CircleShape),
+                                    .background(portColor(out.dataType, tones))
+                                    .border(1.5.dp, tones?.panel ?: Color.White.copy(alpha = 0.8f), CircleShape),
                             )
                         }
                     }
@@ -842,13 +868,13 @@ private fun ColumnScope.ModelLibraryPanel(
 
     LazyColumn(
         modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 102.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
         item {
             Text("Базовые узлы", color = colors.textMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
         }
         item {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = spacedBy(6.dp)) {
                 UtilityBlockChip("Вход", Modifier.weight(1f)) { onAddUtilityNode("input", "Входной запрос") }
                 UtilityBlockChip("Трансформ", Modifier.weight(1f)) { onAddUtilityNode("transform", "Склейка / Шаблон") }
                 UtilityBlockChip("Выход", Modifier.weight(1f)) { onAddUtilityNode("output", "Итоговый артефакт") }
@@ -868,7 +894,7 @@ private fun ColumnScope.ModelLibraryPanel(
                         .clip(RoundedCornerShape(24.dp))
                         .background(colors.surfaceRaised)
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = spacedBy(6.dp),
                 ) {
                     Text("Реестр моделей пока пуст", color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text(
@@ -890,11 +916,11 @@ private fun ColumnScope.ModelLibraryPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
-                        .background(colors.surfaceRaised)
-                        .border(1.dp, colors.divider, RoundedCornerShape(24.dp))
-                        .vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onAddModelNode(m) }
+                        .background(if (isNext) colors.inset else colors.surfaceRaised)
+                        .then(if (isNext) Modifier else Modifier.border(1.dp, colors.divider, RoundedCornerShape(24.dp)))
+                        .vetroClickable(RoundedCornerShape(if (isNext) 24.dp else 12.dp)) { onAddModelNode(m) }
                         .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalArrangement = spacedBy(3.dp),
                 ) {
                     Text(m.displayName, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                     Text("${m.task} · ${m.format.uppercase()} ${m.quantization ?: ""}", color = colors.textMuted, fontSize = 11.sp)
@@ -912,8 +938,8 @@ private fun ColumnScope.ModelLibraryPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(colors.surfaceRaised)
-                        .vetroClickable(androidx.compose.foundation.shape.RoundedCornerShape(12.dp)) { onLoadSavedPipeline(p) }
+                        .background(if (isNext) colors.inset else colors.surfaceRaised)
+                        .vetroClickable(RoundedCornerShape(if (isNext) 24.dp else 12.dp)) { onLoadSavedPipeline(p) }
                         .padding(10.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -932,13 +958,13 @@ private fun UtilityBlockChip(label: String, modifier: Modifier, onClick: () -> U
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(50))
-            .background(colors.card)
-            .border(1.dp, colors.rim, RoundedCornerShape(50))
+            .background(if (isNext) colors.control else colors.card)
+            .then(if (isNext) Modifier else Modifier.border(1.dp, colors.rim, RoundedCornerShape(50)))
             .vetroClickable(RoundedCornerShape(50), onClick = onClick)
             .padding(vertical = 14.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Text("+ $label", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+        Text(if (isNext) label else "+ $label", color = colors.textPrimary, fontSize = 11.sp, fontWeight = FontWeight.Medium)
     }
 }
 
@@ -970,7 +996,7 @@ private fun ColumnScope.NodeInspectorPanel(
 
     LazyColumn(
         modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 102.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = spacedBy(10.dp),
     ) {
         item {
             ai.vetro.ui.components.SpringyOutlinedField(
@@ -1012,9 +1038,9 @@ private fun ColumnScope.NodeInspectorPanel(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(24.dp))
-                    .background(colors.surfaceRaised)
+                    .background(if (isNext) colors.inset else colors.surfaceRaised)
                     .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
                 Text("Добавить именованный порт", color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 ai.vetro.ui.components.SpringyOutlinedField(
@@ -1024,7 +1050,7 @@ private fun ColumnScope.NodeInspectorPanel(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth(),
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = spacedBy(6.dp)) {
                     ai.vetro.ui.components.SelectionPill(
                         selected = !newPortIsOutput,
                         onClick = { newPortIsOutput = false },
@@ -1036,7 +1062,7 @@ private fun ColumnScope.NodeInspectorPanel(
                         label = { Text("Выход", fontSize = 11.sp) },
                     )
                 }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = spacedBy(4.dp)) {
                     PORT_TYPES.take(5).forEach { t ->
                         ai.vetro.ui.components.SelectionPill(
                             selected = newPortType == t,
@@ -1062,10 +1088,11 @@ private fun ColumnScope.NodeInspectorPanel(
                         onUpdateNode(updated)
                         newPortName = ""
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
+                    colors = if (isNext) ButtonDefaults.buttonColors(colors.fillSelected, colors.textPrimary)
+                        else ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Text("+ Добавить порт", fontSize = 12.sp)
+                    Text(if (isNext) "Добавить порт" else "+ Добавить порт", fontSize = 12.sp)
                 }
             }
         }
@@ -1079,7 +1106,7 @@ private fun ColumnScope.NodeInspectorPanel(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(colors.surfaceRaised)
+                        .background(if (isNext) colors.inset else colors.surfaceRaised)
                         .padding(horizontal = 10.dp, vertical = 6.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
@@ -1112,13 +1139,13 @@ private fun PortRowEditor(port: PortSpec, onRemove: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(22.dp))
-            .background(colors.surfaceRaised)
+            .background(if (isNext) colors.inset else colors.surfaceRaised)
             .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Box(Modifier.size(10.dp).clip(CircleShape).background(portColor(port.dataType)))
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
+            Box(Modifier.size(10.dp).clip(CircleShape).background(portColor(port.dataType, LocalDesignTones.current.takeIf { isNext })))
             Text(port.name, color = colors.textPrimary, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             Text(port.dataType, color = colors.textMuted, fontSize = 11.sp)
         }

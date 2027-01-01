@@ -1,5 +1,14 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.SideBySide
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.EngineChoice
 import ai.vetro.model.EngineInstallStatus
 import ai.vetro.model.HostEntry
@@ -12,11 +21,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -36,14 +42,14 @@ internal fun EngineBanner(choice: EngineChoice, install: EngineInstallStatus?, o
     val best = choice.options.firstOrNull { it.recommended } ?: return
     val plain = choice.options.firstOrNull { it.id == "standard" && it.id != best.id }
     val shape = RoundedCornerShape(22.dp)
-    Column(Modifier.fillMaxWidth().background(c.accentSoft, shape).border(1.dp, c.accentDecorative.copy(.45f), shape).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.fillMaxWidth().cardFill(shape, c.accentSoft).then(if (isNext) Modifier else Modifier.border(1.dp, c.accentDecorative.copy(.45f), shape)).padding(16.dp), verticalArrangement = spacedBy(10.dp)) {
         Text("Движок для ${choice.model}", color = c.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
         Text("${best.title}. ${best.reason}", color = c.textSecondary, fontSize = 14.sp, lineHeight = 20.sp)
         if (install?.modelId == choice.modelId && install.status == "downloading") InstallProgress(install)
         else {
             if (install?.modelId == choice.modelId && install.status == "failed") Text(install.error ?: "Установка не удалась", color = c.onDanger, fontSize = 13.sp, lineHeight = 18.sp)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                VetroPrimaryButton((if (best.installed) "Выбрать этот движок" else "Скачать движок") + sizeOf(best.installed, best.sizeBytes), { onInstall(best.id) }, icon = MindIcons.Download)
+            FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(8.dp)) {
+                VetroPrimaryButton((if (best.installed) "Выбрать этот движок" else "Скачать движок") + sizeOf(best.installed, best.sizeBytes), { onInstall(best.id) }, icon = MindIcons.Download, lead = false)
                 if (plain != null) VetroSecondaryButton("Обычный движок", { onInstall(plain.id) }, height = 44.dp)
                 VetroSecondaryButton("Подробнее", onDetails, height = 44.dp)
             }
@@ -56,7 +62,7 @@ internal fun companionName(kind: String) = when (kind) { "mmproj" -> "зрени
 @Composable
 private fun InstallProgress(install: EngineInstallStatus) {
     val c = LocalVetroColors.current
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = spacedBy(8.dp)) {
         ThinkingIndicator(install.stage.ifBlank { "Устанавливаю движок" }, install.stage.hashCode())
         if (install.totalBytes > 0) {
             ProgressTrack(install.doneBytes.toFloat() / install.totalBytes, Modifier.fillMaxWidth())
@@ -92,18 +98,19 @@ internal fun EngineSheet(
         ready.options.forEach { option ->
             val active = option.id == ready.active
             val shape = RoundedCornerShape(22.dp)
-            Column(Modifier.fillMaxWidth().background(if (active) c.accentSoft else c.inset, shape)
-                .border(1.dp, if (active) c.accentDecorative.copy(.6f) else c.separator, shape).padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column((if (isNext) Modifier.fillMaxWidth().cardFill(shape, if (active) c.fillSelected else c.card)
+                else Modifier.fillMaxWidth().background(if (active) c.accentSoft else c.inset, shape)
+                    .border(1.dp, if (active) c.accentDecorative.copy(.6f) else c.separator, shape)).padding(16.dp), verticalArrangement = spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
                     Text(option.title, color = c.textPrimary, fontSize = 15.5.sp, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
                     if (option.recommended) Text("рекомендуется", color = c.accentText, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                 }
                 if (option.reason.isNotBlank()) Text(option.reason, color = c.textSecondary, fontSize = 13.5.sp, lineHeight = 19.sp)
                 when {
                     install?.status == "downloading" && install.variant == option.id -> InstallProgress(install)
-                    active && option.installed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                    active && option.installed -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(7.dp)) {
                         Icon(MindIcons.Check, null, Modifier.size(14.dp), tint = c.onSuccess)
-                        Text("Выбран для этой модели", color = c.onSuccess, fontSize = 13.sp)
+                        Text("Выбран для этой модели", color = c.onSuccess.orNext { ink }, fontSize = 13.sp)
                     }
                     else -> {
                         if (install?.status == "failed" && install.variant == option.id && install.modelId == modelId) Text(install.error ?: "Установка не удалась", color = c.onDanger, fontSize = 13.sp)
@@ -119,7 +126,12 @@ internal fun EngineSheet(
 @Composable
 private fun Fact(name: String, value: String) {
     val c = LocalVetroColors.current
-    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+    // A value that has no room beside its name goes below it, so that neither is torn.
+    if (isNext) return SideBySide(Arrangement.SpaceBetween, Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
+        Text(name, Modifier.padding(end = 16.dp), color = c.textSecondary, fontSize = 14.sp)
+        Text(value, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+    }
+    Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalArrangement = spacedBy(16.dp)) {
         Text(name, color = c.textSecondary, fontSize = 14.sp)
         Text(value, color = c.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium, textAlign = TextAlign.End, modifier = Modifier.weight(1f))
     }
@@ -135,7 +147,7 @@ internal fun HostPickerSheet(browse: suspend (String) -> HostFolder, onPick: (Ho
         val dismiss = LocalSheetDismiss.current
         val ready = folder?.getOrNull()
         if (path.isNotEmpty()) Row(Modifier.vetroClickable(CircleShape, hoverColor = c.fillHover) { path = ready?.parent.orEmpty() }.heightIn(min = 44.dp).padding(horizontal = 8.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
             Icon(MindIcons.Left, "Назад", Modifier.size(17.dp), tint = c.accentText)
             Text(path, color = c.textSecondary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.StartEllipsis)
         }
@@ -155,7 +167,7 @@ internal fun HostPickerSheet(browse: suspend (String) -> HostFolder, onPick: (Ho
 private fun PickRow(icon: ImageVector, name: String, detail: String?, strong: Boolean, click: () -> Unit) {
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(17.dp), hoverColor = c.fillHover, pressColor = c.fillPressed, pressedScale = .99f, onClick = click)
-        .heightIn(min = 50.dp).padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        .heightIn(min = 50.dp).padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
         Icon(icon, null, Modifier.size(19.dp), tint = if (strong) c.accentText else c.textSecondary)
         Text(name, color = c.textPrimary, fontSize = 14.5.sp, modifier = Modifier.weight(1f), maxLines = 2, overflow = TextOverflow.Ellipsis)
         if (detail != null) Text(detail, color = c.textMuted, fontSize = 12.5.sp)

@@ -5,10 +5,12 @@ import ai.vetro.validHostAddress
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Base64
@@ -19,9 +21,39 @@ data class ParsedPairingQr(
     val lanUrl: String,
     val oneTimeToken: String,
     val hostName: String = "",
-    /** v2 QR: the `tunnel` object (lan, iroh, cf) as JSON, ready for the native tunnel. Empty for the old format. */
+    /** v2 QR: the `tunnel` object (the LAN addresses) as JSON, ready for the native tunnel. Empty for the old format. */
     val tunnelJson: String = "",
+    /** When the code stops working; 0 if it does not say. */
+    val expiresAtMs: Long = 0,
 )
+
+private const val TELEGRAM_CODE_PREFIX = "vetromind://tg?d="
+
+/** The host's one-time code for the Telegram route: the text of its QR, or pasted by a device without a camera. */
+private fun parseTelegramCode(encoded: String): ParsedPairingQr? = runCatching {
+    val body = Json.parseToJsonElement(String(Base64.getUrlDecoder().decode(encoded))).jsonObject
+    val token = body["token"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val hostId = body["host_id"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    val route = body["tg"] as? JsonObject ?: return null
+    val complete = listOf("token", "host_bot", "psk").all { !route[it]?.jsonPrimitive?.contentOrNull.isNullOrBlank() }
+    if (token.isBlank() || !complete) return null
+    ParsedPairingQr(
+        hostId = hostId,
+        fingerprint = "",
+        lanUrl = TUNNEL_ONLY_ADDRESS,
+        oneTimeToken = token,
+        hostName = body["host_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+        tunnelJson = JsonObject(mapOf("host_id" to JsonPrimitive(hostId), "tg" to route)).toString(),
+        expiresAtMs = body["exp"]?.jsonPrimitive?.longOrNull ?: 0,
+    )
+}.getOrNull()
+
+/** The connection code in `text` (the clipboard, say), only while it can still be used. */
+fun freshConnectionCode(text: String?, nowMs: Long): String? {
+    val code = text?.trim().orEmpty()
+    if (!code.startsWith(TELEGRAM_CODE_PREFIX)) return null
+    return code.takeIf { (parsePairingInput(it)?.expiresAtMs ?: 0) > nowMs }
+}
 
 /** `vetromind://pair?v=2&d=<base64url JSON>`: one code for every route to the host. */
 private fun parsePairingV2(encoded: String): ParsedPairingQr? = runCatching {
@@ -31,13 +63,11 @@ private fun parsePairingV2(encoded: String): ParsedPairingQr? = runCatching {
     val tunnel = body["tunnel"] as? JsonObject ?: return null
     val lan = (tunnel["lan"] as? JsonArray)?.firstOrNull()?.jsonPrimitive?.contentOrNull
         ?.let { "http://$it" }?.takeIf(::validHostAddress)
-    val hasIroh = tunnel["iroh"] is JsonObject
-    val hasCloud = tunnel["cf"] is JsonObject
-    if (token.isBlank() || (lan == null && !hasIroh && !hasCloud)) return null
+    if (token.isBlank() || lan == null) return null
     ParsedPairingQr(
         hostId = body["host_id"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         fingerprint = body["fp"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-        lanUrl = lan ?: TUNNEL_ONLY_ADDRESS,
+        lanUrl = lan,
         oneTimeToken = token,
         hostName = body["host_name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
         tunnelJson = tunnel.toString(),
@@ -52,6 +82,7 @@ private fun parsePairingV2(encoded: String): ParsedPairingQr? = runCatching {
 fun parsePairingInput(raw: String): ParsedPairingQr? {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return null
+    if (trimmed.startsWith(TELEGRAM_CODE_PREFIX)) return parseTelegramCode(trimmed.removePrefix(TELEGRAM_CODE_PREFIX))
 
     if (trimmed.startsWith("vetromind://", ignoreCase = true) ||
         trimmed.startsWith("vetroai://", ignoreCase = true)

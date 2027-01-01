@@ -1,5 +1,15 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.outline
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.saveTextFile
 import ai.vetro.ui.motion.MotionButton
@@ -8,7 +18,6 @@ import ai.vetro.ui.theme.LocalVetroColors
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -33,18 +42,19 @@ fun VetroFileArtifactCard(artifact: RenderedBlock.FileArtifact) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.divider, RoundedCornerShape(12.dp))
+            .card(RoundedCornerShape(12.dp), colors.surfaceRaised.orNext { pane })
+            .outline(1.dp, colors.divider, RoundedCornerShape(12.dp))
             .padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        val heading: @Composable RowScope.() -> Unit = {
             Icon(MindIcons.File, contentDescription = null, tint = colors.accentText)
             Column(modifier = Modifier.weight(1f)) {
                 Text(artifact.name, color = colors.textPrimary, fontWeight = FontWeight.Medium, fontSize = 14.sp)
                 Text("${artifact.mime} · ${artifact.sizeLabel}", color = colors.textMuted, fontSize = 12.sp)
             }
+        }
+        val actions: @Composable () -> Unit = {
             MotionTextButton(onClick = { showPreview = !showPreview }) {
                 Text(if (showPreview) "Скрыть" else "Предпросмотр", color = colors.accentText, fontSize = 12.sp)
             }
@@ -53,12 +63,17 @@ fun VetroFileArtifactCard(artifact: RenderedBlock.FileArtifact) {
             }
             MotionButton(
                 onClick = { saveTextFile(artifact.name, artifact.content) },
-                colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill, contentColor = colors.onActionFill),
+                colors = ButtonDefaults.buttonColors(containerColor = colors.actionFill.orNext { active }, contentColor = colors.onActionFill.orNext { ink }),
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
                 Text("Сохранить", fontSize = 12.sp)
             }
         }
+        // The new design leaves the name the whole width; the buttons stand below it and wrap.
+        if (isNext) {
+            Row(Modifier.fillMaxWidth(), spacedBy(16.dp), Alignment.CenterVertically, heading)
+            FlowRow(Modifier.fillMaxWidth(), spacedBy(8.dp), spacedBy(8.dp)) { actions() }
+        } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) { heading(); actions() }
         if (showPreview) {
             Text(
                 text = artifact.content.take(2000),
@@ -96,13 +111,12 @@ fun VetroA2UiSurfaceCard(rawJson: String) {
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(colors.surfaceRaised)
-            .border(1.dp, colors.accentDecorative.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .card(RoundedCornerShape(14.dp), colors.surfaceRaised.orNext { pane })
+            .outline(1.dp, colors.accentDecorative.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
             .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
             Icon(Icons.Outlined.Widgets, contentDescription = null, tint = colors.accentText, modifier = Modifier.size(18.dp))
             Text(title, color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
         }
@@ -117,7 +131,7 @@ fun VetroA2UiSurfaceCard(rawJson: String) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(8.dp))
-                    .background(colors.surface)
+                    .background(colors.surface.orNext { idle })
                     .padding(horizontal = 10.dp, vertical = 8.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {

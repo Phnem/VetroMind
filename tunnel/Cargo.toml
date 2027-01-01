@@ -2,31 +2,36 @@
 name = "vetro-tunnel"
 version = "0.5.0-alpha.1"
 edition = "2021"
-description = "Vetro Mind remote access: iroh P2P, Cloudflare relay and local loopback proxy"
+description = "Vetro Mind remote access: Telegram and LAN routes behind a local loopback proxy"
 
 [lib]
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "sync", "macros"] }
-iroh = "1.7"
-tokio-tungstenite = { version = "0.28", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
-futures-util = "0.3"
-bytes = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 base64 = "0.22"
 aes-gcm = "0.10"
 hkdf = "0.12"
 sha2 = "0.10"
-hex = "0.4"
 rand = "0.8"
 anyhow = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 tracing = "0.1"
-
-[target.'cfg(target_os = "android")'.dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "multipart"] }
 jni = "0.21"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+# On-device speech recognition (Telegram's TinyASR, Apache-2.0, no dependencies of its own). The model is a
+# separate download.
+tinyasr = { path = "vendor/tinyasr" }
+
+[profile.release.package.tinyasr]
+opt-level = 3
+
+[dev-dependencies]
+futures-util = "0.3"
+tokio = { version = "1", features = ["test-util"] }
 
 [profile.release]
 opt-level = "s"

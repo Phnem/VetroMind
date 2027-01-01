@@ -2,6 +2,17 @@
 
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.card
+import ai.vetro.ui.design.cardFill
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.CircularProgressIndicator
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.motion.MotionIconButton
 import ai.vetro.ui.motion.MotionOutlinedButton
@@ -24,7 +35,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -88,7 +98,7 @@ fun ModelsHubScreen(
         val dismiss = LocalSheetDismiss.current
         disks.forEach { disk ->
             val shape = RoundedCornerShape(18.dp)
-            Row(Modifier.fillMaxWidth().background(if (disk.chosen) colors.accentSoft else colors.card, shape)
+            Row(Modifier.fillMaxWidth().cardFill(shape, if (disk.chosen) colors.accentSoft else colors.card)
                 .vetroClickable(shape, hoverColor = colors.fillHover) {
                     scope.launch {
                         runCatching { chooseDisk?.invoke(disk.mount) }
@@ -96,7 +106,7 @@ fun ModelsHubScreen(
                             .onFailure { diskError = it.message }
                     }
                 }.heightIn(min = 52.dp).padding(horizontal = 14.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
                 Icon(Icons.Outlined.FolderOpen, null, Modifier.size(20.dp), tint = if (disk.chosen) colors.accentText else colors.textPrimary)
                 Column(Modifier.weight(1f)) {
                     Text(disk.mount, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.Medium)
@@ -109,6 +119,7 @@ fun ModelsHubScreen(
             color = colors.textSecondary, fontSize = 13.sp)
         diskError?.let { Text(it, color = colors.onDanger, fontSize = 13.sp) }
     }
+    val next = isNext
     var picking by remember { mutableStateOf(false) }
     if (picking && browseHost != null) HostPickerSheet(browseHost, { onImportLocalModel(it.path) }) { picking = false }
     var activeTab by remember { mutableStateOf(0) } // 0 = Обзор, 1 = Мои модели
@@ -134,7 +145,7 @@ fun ModelsHubScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp).padding(top = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
+        verticalArrangement = spacedBy(16.dp),
     ) {
         if (onBackToSources == null) ScreenTitle(if (ai.vetro.ui.i18n.vetroStrings().langCode == "en") "Library" else "Библиотека")
         else CatalogTitle("Hugging Face", onBackToSources)
@@ -145,20 +156,20 @@ fun ModelsHubScreen(
         // Активные загрузки всегда видны сверху, если они идут
         val activeDownloads = downloads.filter { it.status == "downloading" || it.status == "queued" || it.status == "verifying" }
         if (activeDownloads.isNotEmpty()) {
-            Column(
+            if (next) NextDownloads(activeDownloads, onCancelDownload) else Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(22.dp))
                     .background(colors.card)
                     .border(1.dp, colors.accentDecorative.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
                     .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = spacedBy(8.dp),
             ) {
                 Text(if (activeDownloads.all { it.status == "verifying" }) "Проверяю файлы модели" else "Загрузки", color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 activeDownloads.forEach { d ->
                     val frac = if (d.totalBytes > 0) (d.downloadedBytes.toFloat() / d.totalBytes).coerceIn(0f, 1f) else 0f
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = spacedBy(4.dp)) {
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                 Text(d.filename.ifBlank { d.modelName }, color = colors.textPrimary, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f).padding(end = 10.dp))
                                 Text(
@@ -185,15 +196,15 @@ fun ModelsHubScreen(
         AnimatedContent(
             targetState = activeTab, modifier = Modifier.weight(1f).fillMaxWidth(),
             transitionSpec = {
-                ai.vetro.collectionTransition(targetState > initialState)
+                if (next) ai.vetro.panoramaTransition(targetState > initialState) else ai.vetro.collectionTransition(targetState > initialState)
             }, label = "modelTabs",
         ) { tab ->
-            Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(Modifier.fillMaxSize(), verticalArrangement = spacedBy(14.dp)) {
                 if (tab == 0) {
                     // Вкладка «Обзор» — каталог Hugging Face
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = spacedBy(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         ai.vetro.ui.components.SpringyOutlinedField(value=searchQuery,onValueChange={searchQuery=it},modifier=Modifier.weight(1f),
@@ -205,7 +216,7 @@ fun ModelsHubScreen(
                         Orb(MindIcons.Search,"Найти",primary=true,size=54){search(selectedTask)}
                     }
 
-                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = spacedBy(8.dp)) {
                         tasks.forEach { (id, label) ->
                             ai.vetro.ui.components.SelectionPill(
                                 selected = selectedTask == id,
@@ -226,7 +237,7 @@ fun ModelsHubScreen(
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 98.dp),
                             modifier = Modifier.fillMaxSize().underHeader(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = spacedBy(10.dp),
                         ) {
                             items(hfResults, key = { it.repoId }) { model ->
                                 HfModelCard(
@@ -242,7 +253,7 @@ fun ModelsHubScreen(
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalArrangement = spacedBy(5.dp),
                     ) {
                         if (storage != null) {
                             Text(
@@ -256,27 +267,23 @@ fun ModelsHubScreen(
                         }
 
                         if (isInferenceHostSupported() || browseHost != null) {
-                            VetroSecondaryButton(
-                                if (browseHost == null) "Добавить модель с диска" else "Добавить модель с компьютера",
-                                onClick = {
-                                    if (browseHost != null) picking = true else pickLocalModelFile()?.let(onImportLocalModel)
-                                },
-                                icon = Icons.Outlined.FolderOpen,
-                                height = 40.dp,
-                            )
+                            val label = if (browseHost == null) "Добавить модель с диска" else "Добавить модель с компьютера"
+                            val add = { if (browseHost != null) picking = true else { pickLocalModelFile()?.let(onImportLocalModel); Unit } }
+                            // With nothing installed yet, adding a model is what this page is for.
+                            if (next && myModels.isEmpty()) VetroPrimaryButton(label, add, icon = Icons.Outlined.FolderOpen)
+                            else VetroSecondaryButton(label, onClick = add, icon = Icons.Outlined.FolderOpen, height = 40.dp)
                         }
                     }
 
                     if (myModels.isEmpty()) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(colors.card)
+                                .then(if (next) Modifier.fillMaxWidth() else Modifier.fillMaxSize())
+                                .card(RoundedCornerShape(if (next) 24.dp else 16.dp), colors.card)
                                 .padding(32.dp),
                             contentAlignment = Alignment.Center,
                         ) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = spacedBy(8.dp)) {
                                 Icon(Icons.Outlined.Inventory2, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(36.dp))
                                 Text("Пока нет установленных моделей", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.Medium)
                                 Text(
@@ -290,14 +297,18 @@ fun ModelsHubScreen(
                         LazyColumn(
                             contentPadding = PaddingValues(bottom = 98.dp),
                             modifier = Modifier.fillMaxSize().underHeader(22.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = spacedBy(10.dp),
                         ) {
                             items(myModels.mapNotNull { engines[it.id] }.filter { it.decisionNeeded }, key = { "engine-" + it.modelId }) { choice ->
                                 EngineBanner(choice, engineInstall, { onInstallEngine(it, choice.modelId) }, { onEngineDetails(choice.modelId) })
                             }
+                            // One button of the list is the main one: the chat with what is running, otherwise the first start.
+                            val lead = (myModels.firstOrNull { m -> runningModels.any { it.modelId == m.id } } ?: myModels.firstOrNull())?.id
                             items(myModels, key = { it.id }) { m ->
                                 val running = runningModels.find { it.modelId == m.id }
-                                LocalModelCard(
+                                if (next) NextLocalModel(m, running, engines[m.id], m.id == lead, { onStartModel(m.id) }, { onStopModel(m.id) },
+                                    { onOpenChatWithModel(m.id) }, { onDeleteModel(m.id) }, { onEngineDetails(m.id) })
+                                else LocalModelCard(
                                     model = m,
                                     running = running,
                                     onStart = { onStartModel(m.id) },
@@ -325,7 +336,7 @@ fun ModelsHubScreen(
                     CircularProgressIndicator(color = colors.accentDecorative)
                 }
             } else {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(6.dp)) {
                     selectedHfDetail.paramsB?.let { ModelPill(formatParams(it), accent = true) }
                     selectedHfDetail.activeParamsB?.let { ModelPill("A${formatParams(it)} активных") }
                     selectedHfDetail.license?.let { ModelPill(it) }
@@ -355,26 +366,24 @@ fun ModelsHubScreen(
                 val all = selectedHfDetail.files
                 val best = all.firstOrNull { it.recommended }
                 val card: @Composable (HfModelFile) -> Unit = { file ->
-                    HfFileCard(
-                        file = file,
-                        extras = file.companions.mapNotNull { name -> all.firstOrNull { it.filename == name } },
-                        cloudCapable = !selectedHfDetail.gated && file.sha256 != null &&
-                            file.filename.endsWith(".gguf", true) && file.kind == "model",
-                        onCloud = {
-                            onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
-                            dismiss()
-                        },
-                        onPickDisk = pickDisk,
-                        onDownload = {
-                            onStartDownload(
-                                "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: file.kind.uppercase()})",
-                                selectedHfDetail.repoId,
-                                file,
-                                selectedHfDetail.task,
-                            )
-                            dismiss()
-                        },
-                    )
+                    val extras = file.companions.mapNotNull { name -> all.firstOrNull { it.filename == name } }
+                    val cloudCapable = !selectedHfDetail.gated && file.sha256 != null &&
+                        file.filename.endsWith(".gguf", true) && file.kind == "model"
+                    val onCloud = {
+                        onOpenCloudForModel(selectedHfDetail.repoId, file.filename)
+                        dismiss()
+                    }
+                    val onDownload = {
+                        onStartDownload(
+                            "${selectedHfDetail.repoId.substringAfterLast('/')} (${file.quantization ?: file.kind.uppercase()})",
+                            selectedHfDetail.repoId,
+                            file,
+                            selectedHfDetail.task,
+                        )
+                        dismiss()
+                    }
+                    if (next) NextModelFile(file, extras, file == (best ?: all.first()), onCloud.takeIf { cloudCapable }, pickDisk, onDownload)
+                    else HfFileCard(file, extras, cloudCapable, onCloud, pickDisk, onDownload)
                 }
                 val parts = all.filter { it.kind in setOf("mmproj", "mtp", "dflash") }
                 best?.let { card(it) }
@@ -417,13 +426,16 @@ internal fun ModelPill(text: String, accent: Boolean = false) {
 internal fun formatParams(billions: Float): String =
     if (billions >= 10f || billions == billions.toInt().toFloat()) "${billions.toInt()}B" else "${(billions * 10).toInt() / 10.0}B"
 
-private fun kindLabel(kind: String): String? = when (kind) {
+internal fun kindLabel(kind: String): String? = when (kind) {
     "mmproj" -> "Зрение (mmproj)"
     "mtp" -> "MTP-драфтер"
     "dflash" -> "DFlash-драфтер"
     "shard" -> "Часть модели"
     else -> null
 }
+
+internal fun extrasNote(extras: List<HfModelFile>): String =
+    "Вместе с моделью скачаются: " + extras.joinToString { "${kindLabel(it.kind)?.lowercase() ?: it.filename}, ${formatBytes(it.sizeBytes)}" } + "."
 
 @Composable
 private fun SheetSection(title: String) =
@@ -435,11 +447,11 @@ private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapabl
     val colors = LocalVetroColors.current
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(colors.card).padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
         if (file.recommended) Text("Рекомендуем для этого компьютера", color = colors.accentText, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
         Text(file.filename, color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(6.dp), verticalArrangement = spacedBy(6.dp)) {
             kindLabel(file.kind)?.let { ModelPill(it, accent = true) }
             file.paramsB?.let { ModelPill(formatParams(it)) }
             file.activeParamsB?.let { ModelPill("A${formatParams(it)}") }
@@ -449,10 +461,10 @@ private fun HfFileCard(file: HfModelFile, extras: List<HfModelFile>, cloudCapabl
         }
         if (file.recommended || file.kind != "model") Text(file.advice.summary, color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp, maxLines = 3)
         if (file.recommended && extras.isNotEmpty()) Text(
-            "Вместе с моделью скачаются: " + extras.joinToString { "${kindLabel(it.kind)?.lowercase() ?: it.filename}, ${formatBytes(it.sizeBytes)}" } + ".",
+            extrasNote(extras),
             color = colors.textSecondary, fontSize = 12.sp, lineHeight = 16.sp,
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = spacedBy(8.dp)) {
             if (cloudCapable) VetroSecondaryButton("Cloud GPU", onCloud, Modifier.weight(1f), height = 42.dp)
             VetroPrimaryButton("Скачать", onDownload, Modifier.weight(1f), height = 42.dp)
             if (onPickDisk != null) VetroIconAction(Icons.Outlined.FolderOpen, "Выбрать диск для загрузки", onPickDisk,
@@ -487,6 +499,7 @@ private fun HfModelCard(
     onInspectFiles: () -> Unit,
     onLaunchCloud: () -> Unit,
 ) {
+    if (isNext) return NextFoundModel(model, onInspectFiles, onLaunchCloud)
     val colors = LocalVetroColors.current
     Column(
         modifier = Modifier
@@ -494,15 +507,15 @@ private fun HfModelCard(
             .clip(RoundedCornerShape(22.dp))
             .background(colors.card)
             .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = spacedBy(8.dp),
     ) {
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = spacedBy(10.dp, Alignment.Start),
+            verticalArrangement = spacedBy(5.dp),
         ) {
             Column {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(4.dp)) {
                     Text(model.repoId, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                     if (model.gated) {
                         Box(
@@ -522,8 +535,8 @@ private fun HfModelCard(
                 )
                 FlowRow(
                     Modifier.padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = spacedBy(6.dp),
+                    verticalArrangement = spacedBy(6.dp),
                 ) {
                     model.estimatedParamsB?.let { ModelPill(formatParams(it), accent = true) }
                     model.activeParamsB?.let { ModelPill("A${formatParams(it)}") }
@@ -538,15 +551,15 @@ private fun HfModelCard(
 
         FlowRow(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+            horizontalArrangement = spacedBy(10.dp, Alignment.Start),
+            verticalArrangement = spacedBy(5.dp),
         ) {
             Text(
                 "Движок: ${model.advice.recommendedEngine} (${model.advice.recommendedAccelerator.uppercase()}) · Прогноз: ${model.advice.estimatedTpsRange}",
                 color = colors.textMuted,
                 fontSize = 12.sp,
             )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(horizontalArrangement = spacedBy(8.dp)) {
                 VetroSecondaryButton("В облаке", onLaunchCloud, icon = Icons.Outlined.Cloud, height = 38.dp)
                 VetroPrimaryButton("Выбрать файлы", onInspectFiles, height = 38.dp)
             }
@@ -577,11 +590,11 @@ private fun LocalModelCard(
                 RoundedCornerShape(22.dp),
             )
             .padding(16.dp),
-        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.Start),
-        verticalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = spacedBy(10.dp, Alignment.Start),
+        verticalArrangement = spacedBy(5.dp),
     ) {
-        Column(modifier = Modifier.widthIn(min = 180.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Column(modifier = Modifier.widthIn(min = 180.dp), verticalArrangement = spacedBy(4.dp)) {
+            FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(4.dp)) {
                 Text(model.displayName, color = colors.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 if (running != null) {
                     Box(
@@ -594,7 +607,7 @@ private fun LocalModelCard(
                     }
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = spacedBy(6.dp), verticalArrangement = spacedBy(6.dp)) {
                 model.paramsBillion?.let { ModelPill(formatParams(it), accent = true) }
                 model.quantization?.let { ModelPill(it, accent = true) }
                 ModelPill(model.format.uppercase())
@@ -607,7 +620,7 @@ private fun LocalModelCard(
                 color = colors.textMuted, fontSize = 12.sp)
         }
 
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(4.dp)) {
             if (model.engineHint == "stable-diffusion.cpp" && running == null) {
                 ModelPill("Изображения · MCP", accent = true)
                 VetroSecondaryButton("Копировать ID", { ai.vetro.copyToClipboard(model.id) }, height = 38.dp)
@@ -648,7 +661,7 @@ fun CompatibilityBadge(level: String, label: String) {
 /** The same units as everywhere else in the app and on Hugging Face. */
 fun formatBytes(bytes: Long): String = ai.vetro.ui.components.formatSize(bytes)
 
-private fun formatCount(n: Long): String = when {
+internal fun formatCount(n: Long): String = when {
     n >= 1_000_000 -> "${(n / 100_000) / 10.0}M"
     n >= 1_000 -> "${(n / 100) / 10.0}K"
     else -> n.toString()

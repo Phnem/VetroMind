@@ -16,13 +16,6 @@ pub const ALLOWED_SECRET_KEYS: &[&str] = &[
     "colab_refresh_token",
     "colab_client_id",
     "colab_client_secret",
-    "relay_auth_token",
-    "cloudflare_api_token",
-    "cloudflare_account_id",
-    "cloudflare_oauth_client_id",
-    "cloudflare_oauth_refresh",
-    "iroh_secret_key",
-    "relay_e2e_key",
     "trust_host_x25519",
     "mcp_vault_key",
     "agent_api_key",
@@ -152,7 +145,8 @@ impl SecretStore {
     }
 
     fn validate_key(key: &str) -> Result<()> {
-        if !ALLOWED_SECRET_KEYS.contains(&key) {
+        // `tg_`: the Telegram bots of the host and of each device, one entry each.
+        if !ALLOWED_SECRET_KEYS.contains(&key) && !key.starts_with("tg_") {
             return Err(anyhow!("unsupported secret key: {key}"));
         }
         Ok(())

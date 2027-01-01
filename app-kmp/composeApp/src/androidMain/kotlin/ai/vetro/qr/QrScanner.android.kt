@@ -1,5 +1,13 @@
 package ai.vetro.qr
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.screens.NextLinkSheet
+import ai.vetro.ui.screens.NextScanner
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.theme.LocalVetroColors
 import android.Manifest
@@ -19,7 +27,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.QrCodeScanner
@@ -77,8 +84,6 @@ actual fun QrScannerOverlay(
     onDismiss: () -> Unit,
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val haptic = LocalHapticFeedback.current
     val strings = vetroStrings()
     val colors = LocalVetroColors.current
 
@@ -101,6 +106,20 @@ actual fun QrScannerOverlay(
         }
     }
 
+    val connectByLink = {
+        if (parsePairingInput(manualUri) != null) onScanned(manualUri)
+        else invalidHint = strings.qrInvalidCode
+    }
+
+    if (isNext) {
+        if (hasPermission) NextScanner(strings.qrScannerTitle, strings.qrScannerHint, strings.close, onScanned, onDismiss) { CameraFeed(it) }
+        else NextLinkSheet(
+            strings.qrCameraDeniedTitle, strings.qrCameraDeniedBody, strings.qrGrantPermission, Icons.Rounded.QrCodeScanner,
+            { launcher.launch(Manifest.permission.CAMERA) }, manualUri, { manualUri = it; invalidHint = null }, invalidHint, connectByLink, onDismiss,
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -108,64 +127,7 @@ actual fun QrScannerOverlay(
             .systemBarsPadding(),
     ) {
         if (hasPermission) {
-            val handled = remember { AtomicBoolean(false) }
-            val executor = remember { Executors.newSingleThreadExecutor() }
-            val reader = remember {
-                MultiFormatReader().apply {
-                    setHints(
-                        mapOf(
-                            DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                            DecodeHintType.TRY_HARDER to true,
-                        )
-                    )
-                }
-            }
-            DisposableEffect(Unit) {
-                onDispose { executor.shutdown() }
-            }
-
-            AndroidView(
-                modifier = Modifier.fillMaxSize(),
-                factory = { ctx ->
-                    val previewView = PreviewView(ctx).apply {
-                        scaleType = PreviewView.ScaleType.FILL_CENTER
-                    }
-                    val providerFuture = ProcessCameraProvider.getInstance(ctx)
-                    providerFuture.addListener({
-                        runCatching {
-                            val provider = providerFuture.get()
-                            val preview = Preview.Builder()
-                                .setResolutionSelector(scanResolution)
-                                .build()
-                                .also { it.surfaceProvider = previewView.surfaceProvider }
-                            val analysis = ImageAnalysis.Builder()
-                                // The default 640x480 gives a pairing code held in the frame
-                                // under two pixels per module, which cannot be read.
-                                .setResolutionSelector(scanResolution)
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                            analysis.setAnalyzer(executor) { proxy ->
-                                val decoded = decodeQrFromImageProxy(proxy, reader)
-                                proxy.close()
-                                if (decoded != null && handled.compareAndSet(false, true)) {
-                                    previewView.post {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        onScanned(decoded)
-                                    }
-                                }
-                            }
-                            provider.unbindAll()
-                            provider.bindToLifecycle(
-                                lifecycleOwner,
-                                CameraSelector.DEFAULT_BACK_CAMERA,
-                                preview,
-                                analysis,
-                            )
-                        }
-                    }, ContextCompat.getMainExecutor(ctx))
-                    previewView
-                },
-            )
+            CameraFeed(onScanned)
 
             // Viewfinder reticle overlay
             Canvas(modifier = Modifier.fillMaxSize()) {
@@ -222,7 +184,7 @@ actual fun QrScannerOverlay(
                     .border(1.dp, colors.rim, RoundedCornerShape(24.dp))
                     .padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = spacedBy(14.dp),
             ) {
                 Icon(
                     imageVector = Icons.Rounded.QrCodeScanner,
@@ -262,10 +224,7 @@ actual fun QrScannerOverlay(
                     Text(invalidHint!!, color = colors.danger, fontSize = 12.sp)
                 }
                 Button(
-                    onClick = {
-                        if (parsePairingInput(manualUri) != null) onScanned(manualUri)
-                        else invalidHint = strings.qrInvalidCode
-                    },
+                    onClick = connectByLink,
                     enabled = manualUri.isNotBlank(),
                     modifier = Modifier.fillMaxWidth(),
                     shape = androidx.compose.foundation.shape.CircleShape,
@@ -311,6 +270,71 @@ actual fun QrScannerOverlay(
             }
         }
     }
+}
+
+/** The live picture; [onScanned] is told the first code in it, once. */
+@Composable
+private fun CameraFeed(onScanned: (String) -> Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val haptic = LocalHapticFeedback.current
+    val handled = remember { AtomicBoolean(false) }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    val reader = remember {
+        MultiFormatReader().apply {
+            setHints(
+                mapOf(
+                    DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
+                    DecodeHintType.TRY_HARDER to true,
+                )
+            )
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { executor.shutdown() }
+    }
+
+    AndroidView(
+        modifier = Modifier.fillMaxSize(),
+        factory = { ctx ->
+            val previewView = PreviewView(ctx).apply {
+                scaleType = PreviewView.ScaleType.FILL_CENTER
+            }
+            val providerFuture = ProcessCameraProvider.getInstance(ctx)
+            providerFuture.addListener({
+                runCatching {
+                    val provider = providerFuture.get()
+                    val preview = Preview.Builder()
+                        .setResolutionSelector(scanResolution)
+                        .build()
+                        .also { it.surfaceProvider = previewView.surfaceProvider }
+                    val analysis = ImageAnalysis.Builder()
+                        // The default 640x480 gives a pairing code held in the frame
+                        // under two pixels per module, which cannot be read.
+                        .setResolutionSelector(scanResolution)
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(executor) { proxy ->
+                        val decoded = decodeQrFromImageProxy(proxy, reader)
+                        proxy.close()
+                        if (decoded != null && handled.compareAndSet(false, true)) {
+                            previewView.post {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onScanned(decoded)
+                            }
+                        }
+                    }
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_BACK_CAMERA,
+                        preview,
+                        analysis,
+                    )
+                }
+            }, ContextCompat.getMainExecutor(ctx))
+            previewView
+        },
+    )
 }
 
 /** 1920x1080 for both streams, so the preview and the decoder see the same field of view. */

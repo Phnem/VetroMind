@@ -1,5 +1,15 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.isNext
+import androidx.compose.animation.togetherWith
+import ai.vetro.ui.design.CircularProgressIndicator
+import ai.vetro.ui.design.LinearProgressIndicator
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.MenuAction
 import ai.vetro.PageBack
 import ai.vetro.model.*
@@ -89,7 +99,7 @@ internal class ProviderLibrary(private val client: VetroHostClient, private val 
 @Composable
 private fun RequestStatus(library: ProviderLibrary) {
     if (library.busy || !library.loaded) LinearProgressIndicator(Modifier.fillMaxWidth())
-    library.error?.let { Text(it, color = LocalVetroColors.current.danger, fontSize = 13.sp) }
+    library.error?.let { Text(it, color = LocalVetroColors.current.danger.orNext { ink }, fontSize = 13.sp) }
 }
 
 @Composable
@@ -105,7 +115,7 @@ internal fun ProviderSettings(library: ProviderLibrary) {
     val provider = detected ?: manual
     val valid = key.length in 12..2048 && key.all { it.code in 33..126 }
     VetroSurfaceCard(Modifier.fillMaxWidth().animateContentSize()) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(verticalArrangement = spacedBy(12.dp)) {
             Text(if (en) "Model providers" else "Провайдеры моделей", fontSize = 19.sp,
                 fontWeight = FontWeight.SemiBold, color = c.textPrimary)
             Text(if (en) "Choose up to 3 models per key in the model library."
@@ -140,7 +150,7 @@ internal fun ProviderSettings(library: ProviderLibrary) {
             }
             if (library.plainHttp) Text(if (en) "The link to the host is unencrypted. Add keys on the host or use HTTPS."
                 else "Связь с хостом по HTTP без шифрования. Добавляйте ключи на ПК или через HTTPS.",
-                color = c.danger, fontSize = 13.sp)
+                color = c.danger.orNext { ink }, fontSize = 13.sp)
             RequestStatus(library)
             VetroPrimaryButton(if (en) "Verify and save" else "Проверить и сохранить", {
                 if (provider != null) library.change(done = { draft = ""; manual = null }) { addProvider(provider, key) }
@@ -186,11 +196,17 @@ internal fun ProviderLibraryScreen(
         opened == "hf" || sources.any { it.id == opened } -> opened
         else -> null
     }
-    AnimatedContent(page, label = "modelSource") { id ->
+    val next = isNext
+    AnimatedContent(page, transitionSpec = {
+        // Into a source and back to the list: the same move as between the sections.
+        if (next) ai.vetro.panoramaTransition(targetState != null) else (androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(220, delayMillis = 90)) +
+            androidx.compose.animation.scaleIn(androidx.compose.animation.core.tween(220, delayMillis = 90), .92f)) togetherWith
+            androidx.compose.animation.fadeOut(androidx.compose.animation.core.tween(90))
+    }, label = "modelSource") { id ->
         when (id) {
             "hf" -> huggingFace(if (root) back else null)
             null -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp, 16.dp, 16.dp, 128.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                verticalArrangement = spacedBy(12.dp)) {
                 item {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.weight(1f)) { ScreenTitle(if (en) "Library" else "Библиотека") }
@@ -225,7 +241,7 @@ internal fun ProviderLibraryScreen(
 private fun SourceLink(title: String, detail: String, click: () -> Unit) {
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().vetroClickable(shape = CircleShape, onClick = click).padding(8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(12.dp)) {
         Icon(MindIcons.Models, null, tint = c.accentText)
         Column(Modifier.weight(1f)) {
             Text(title, color = c.textPrimary, fontSize = 19.sp, fontWeight = FontWeight.SemiBold)
@@ -237,7 +253,7 @@ private fun SourceLink(title: String, detail: String, click: () -> Unit) {
 
 @Composable
 internal fun CatalogTitle(title: String, back: () -> Unit) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(horizontalArrangement = spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
         Orb(MindIcons.Left, if (vetroStrings().langCode == "en") "Sources" else "Источники", onClick = back)
         ScreenTitle(title)
     }
@@ -255,21 +271,21 @@ internal fun ProviderCatalog(library: ProviderLibrary, source: ApiAccount, back:
         ordered.filter { it.name.contains(query.trim(), true) || it.id.contains(query.trim(), true) }
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp).padding(top = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        verticalArrangement = spacedBy(10.dp)) {
         CatalogTitle(source.title, back)
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             SpringyOutlinedField(query, { query = it }, Modifier.weight(1f), singleLine = true,
                 placeholder = { Text(if (en) "Search models" else "Поиск моделей") })
             VetroPrimaryButton(if (en) "Refresh" else "Обновить", {
                 library.change { refreshProvider(source.id) }
-            }, enabled = !library.busy)
+            }, enabled = !library.busy, lead = false)
         }
         Text((if (en) "Selected " else "Выбрано ") + source.selected.size + "/3" +
             if (source.active) "" else (if (en) " · Inactive key" else " · Ключ неактивен"),
             color = c.textSecondary, fontSize = 14.sp)
         RequestStatus(library)
         LazyColumn(Modifier.weight(1f).underHeader(), contentPadding = PaddingValues(bottom = 128.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            verticalArrangement = spacedBy(8.dp)) {
             if (matches.isEmpty()) item { Text(if (en) "No matches" else "Модели не найдены", color = c.textSecondary) }
             items(matches, key = { it.id }) { model ->
                 val chosen = model.id in source.selected
@@ -283,7 +299,7 @@ internal fun ProviderCatalog(library: ProviderLibrary, source: ApiAccount, back:
                         val ids = if (chosen) source.selected - model.id else source.selected + model.id
                         library.change { changeProvider(source.id, selected = ids) }
                     }.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
                         Column(Modifier.weight(1f)) {
                             Text(model.name, color = if (enabled || chosen) c.textPrimary else c.textMuted)
                             val info = listOfNotNull(model.id.takeUnless { it == model.name },

@@ -1,5 +1,14 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.components.SpringyOutlinedField
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.SideBySide
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.PaddingValues
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.model.*
 import ai.vetro.net.VetroHostClient
@@ -11,10 +20,8 @@ import ai.vetro.ui.theme.LocalVetroColors
 import ai.vetro.ui.theme.VetroRadii
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,12 +82,8 @@ fun TrustSettingsSection(
     val enrolledLocal = remember(devices) { TrustPlatformBridge.enrolledDevice() }
 
     VetroSurfaceCard(contentPadding = PaddingValues(20.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+        Column(verticalArrangement = spacedBy(12.dp)) {
+            SideBySide(Arrangement.SpaceBetween, Modifier.fillMaxWidth(), Alignment.CenterVertically) {
                 VetroSectionLabel(
                     if (en) "Protected mode & trusted phone" else "Защищённый режим и телефон"
                 )
@@ -139,7 +142,7 @@ fun TrustSettingsSection(
                 if (st == null || st.activeDevices == 0) {
                     VetroPrimaryButton(
                         text = if (busy) "…" else if (en) "Generate one-time enrollment code" else "Создать код привязки телефона",
-                        enabled = !busy,
+                        enabled = !busy, lead = false,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
                             busy = true
@@ -164,7 +167,7 @@ fun TrustSettingsSection(
                             .clip(RoundedCornerShape(VetroRadii.Row))
                             .background(colors.inset)
                             .padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = spacedBy(6.dp),
                     ) {
                         Text(
                             if (en) "Enter this one-time code on your Android phone (valid 5 min):"
@@ -208,20 +211,8 @@ fun TrustSettingsSection(
                         fontSize = 12.sp,
                     )
                 } else {
-                    OutlinedTextField(
-                        value = deviceNameInput,
-                        onValueChange = { deviceNameInput = it },
-                        label = { Text(if (en) "Phone name" else "Название телефона", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                    OutlinedTextField(
-                        value = codeInput,
-                        onValueChange = { codeInput = it },
-                        label = { Text(if (en) "Host one-time enrollment code (VT-...)" else "Одноразовый код с хоста (VT-...)", fontSize = 12.sp) },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    Line(deviceNameInput, { deviceNameInput = it }, if (en) "Phone name" else "Название телефона")
+                    Line(codeInput, { codeInput = it }, if (en) "Host one-time enrollment code (VT-...)" else "Одноразовый код с хоста (VT-...)")
                     VetroPrimaryButton(
                         text = if (busy) "…" else if (en) "Bind this phone (Android Keystore)" else "Привязать этот телефон (Android Keystore)",
                         enabled = !busy && codeInput.trim().isNotEmpty(),
@@ -283,7 +274,7 @@ fun TrustSettingsSection(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = spacedBy(2.dp)) {
                             Text(
                                 "${dev.deviceName} · ${dev.attestationLevel.uppercase()}" +
                                     if (revoked) (if (en) " (revoked)" else " (отозван)") else "",
@@ -300,7 +291,7 @@ fun TrustSettingsSection(
                         }
                         if (!revoked && isLocalHost) {
                             if (confirmRevokeId == dev.deviceId) {
-                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(horizontalArrangement = spacedBy(6.dp)) {
                                     MotionTextButton(onClick = {
                                         busy = true
                                         confirmRevokeId = null
@@ -314,7 +305,7 @@ fun TrustSettingsSection(
                                             busy = false
                                         }
                                     }) {
-                                        Text(if (en) "Confirm" else "Подтвердить", color = colors.danger, fontSize = 12.sp)
+                                        Text(if (en) "Confirm" else "Подтвердить", color = colors.danger.orNext { ink }, fontSize = 12.sp)
                                     }
                                     MotionTextButton(onClick = { confirmRevokeId = null }) {
                                         Text(if (en) "Cancel" else "Отмена", color = colors.textMuted, fontSize = 12.sp)
@@ -322,7 +313,7 @@ fun TrustSettingsSection(
                                 }
                             } else {
                                 MotionTextButton(onClick = { confirmRevokeId = dev.deviceId }) {
-                                    Text(if (en) "Revoke" else "Отозвать", color = colors.danger, fontSize = 12.sp)
+                                    Text(if (en) "Revoke" else "Отозвать", color = colors.danger.orNext { ink }, fontSize = 12.sp)
                                 }
                             }
                         }
@@ -340,14 +331,14 @@ fun TrustSettingsSection(
                         onClick = { confirmDisable = true },
                     )
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = spacedBy(8.dp)) {
                         Text(
                             if (en) "Confirm disabling protected mode? All bound devices will be revoked."
                             else "Подтвердите выключение защищённого режима. Все привязанные телефоны будут отозваны.",
                             color = colors.onWarning,
                             fontSize = 12.sp,
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = spacedBy(8.dp)) {
                             VetroSecondaryButton(
                                 text = if (en) "Cancel" else "Отмена",
                                 height = 38.dp,
@@ -356,7 +347,7 @@ fun TrustSettingsSection(
                             )
                             VetroPrimaryButton(
                                 text = if (en) "Disable" else "Выключить",
-                                enabled = !busy,
+                                enabled = !busy, lead = false,
                                 modifier = Modifier.weight(1f),
                                 onClick = {
                                     busy = true
@@ -379,4 +370,11 @@ fun TrustSettingsSection(
             }
         }
     }
+}
+
+@Composable
+private fun Line(value: String, onValue: (String) -> Unit, name: String) {
+    val label: @Composable () -> Unit = { Text(name, fontSize = 12.sp) }
+    if (isNext) SpringyOutlinedField(value, onValue, Modifier.fillMaxWidth(), label = label, singleLine = true)
+    else OutlinedTextField(value = value, onValueChange = onValue, label = label, singleLine = true, modifier = Modifier.fillMaxWidth())
 }

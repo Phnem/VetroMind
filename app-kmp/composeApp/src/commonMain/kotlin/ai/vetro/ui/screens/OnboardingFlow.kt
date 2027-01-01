@@ -1,15 +1,31 @@
 package ai.vetro.ui.screens
 
+import ai.vetro.ui.design.isNext
+import ai.vetro.panoramaTransition
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.components.MindIcons
 import ai.vetro.AppMeta
 import ai.vetro.startVetroTunnel
+import ai.vetro.newTunnelKey
+import ai.vetro.finishTunnelPairing
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import ai.vetro.TUNNEL_ONLY_ADDRESS
 import ai.vetro.isInferenceHostSupported
 import ai.vetro.model.HardwareSnapshot
 import ai.vetro.net.VetroHostClient
 import ai.vetro.qr.QrScannerOverlay
 import ai.vetro.qr.deviceDisplayName
 import ai.vetro.qr.generateClientPublicKeyB64
+import ai.vetro.qr.freshConnectionCode
 import ai.vetro.qr.parsePairingInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalWindowInfo
 import ai.vetro.ui.components.VetroSwitchRow
 import ai.vetro.ui.components.rememberOnboardingHeroBitmap
 import ai.vetro.ui.i18n.EnStrings
@@ -42,15 +58,12 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.LightMode
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,10 +112,12 @@ fun VetroOnboardingFlow(
     var chosenLang by remember { mutableStateOf(if (initialLanguage == "en") "en" else "ru") }
     var chosenDark by remember { mutableStateOf(initialDarkTheme) }
 
-    AnimatedContent(
+    val next = isNext
+    val steps: @Composable () -> Unit = { AnimatedContent(
         targetState = step,
         transitionSpec = {
             val direction = if (targetState.ordinal > initialState.ordinal) 1 else -1
+            if (next) panoramaTransition(direction > 0) else
             slideInHorizontally(MotionTokens.springObject()) { it * direction } togetherWith
                 slideOutHorizontally(MotionTokens.springSurface()) { -it * direction }
         },
@@ -141,7 +156,12 @@ fun VetroOnboardingFlow(
                 onConnectRemoteClient = onConnectRemoteClient,
             )
         }
-    }
+    } }
+    if (next) {
+        val back = { if (step != OnboardingStep.Language) step = OnboardingStep.entries[step.ordinal - 1] }
+        ai.vetro.PageBack(step != OnboardingStep.Language, back)
+        NextOnboardingStage(step, chosenDark, chosenLang == "en", back) { steps() }
+    } else steps()
 }
 
 @Composable
@@ -227,12 +247,12 @@ private fun OnboardingHeaderBar(
             .fillMaxWidth()
             .padding(horizontal = 20.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = spacedBy(18.dp),
     ) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(top = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            horizontalArrangement = spacedBy(14.dp),
         ) {
             if (showBack) {
                 Box(
@@ -258,7 +278,7 @@ private fun OnboardingHeaderBar(
 
             Row(
                 modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                horizontalArrangement = spacedBy(7.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 for (i in 0 until totalSteps) {
@@ -281,7 +301,7 @@ private fun OnboardingHeaderBar(
 
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp),
+            verticalArrangement = spacedBy(2.dp),
         ) {
             Text(
                 text = titlePrimary.uppercase(),
@@ -336,11 +356,11 @@ private fun OnboardingSwipeFooter(
     Column(
         modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(18.dp),
+        verticalArrangement = spacedBy(18.dp),
     ) {
         // Pagination dots with spring-stretched active pill
         Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             for (i in 0 until pageCount) {
@@ -361,7 +381,7 @@ private fun OnboardingSwipeFooter(
 
         // Touch devices swipe; on a PC the big arrows beside the pager do the work.
         if (!isInferenceHostSupported()) Row(
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
+            horizontalArrangement = spacedBy(18.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Box(
@@ -449,6 +469,7 @@ private fun LanguageSwipeStep(
     isDark: Boolean,
     onContinue: (String) -> Unit,
 ) {
+    if (isNext) return NextLanguageStep(initialLang, onContinue)
     val scope = rememberCoroutineScope()
     val options = remember {
         listOf(
@@ -554,6 +575,7 @@ private fun ThemeSwipeStep(
     onLiveThemeChange: (Boolean) -> Unit,
     onContinue: (Boolean) -> Unit,
 ) {
+    if (isNext) return NextThemeStep(language == "en", initialDark, onLiveThemeChange, onContinue)
     val scope = rememberCoroutineScope()
     val isRu = language != "en"
     val startPage = if (initialDark) 0 else 1
@@ -694,7 +716,6 @@ private fun ConnectHeroStep(
     var autoStart by remember { mutableStateOf(true) }
     var hostUrlInput by remember { mutableStateOf(currentHostUrl) }
     var showQrScanner by remember { mutableStateOf(false) }
-    var showCloudflare by remember { mutableStateOf(false) }
     var pairingBusy by remember { mutableStateOf(false) }
     var statusError by remember { mutableStateOf<String?>(null) }
 
@@ -711,7 +732,7 @@ private fun ConnectHeroStep(
         if (pairingBusy) return
         showQrScanner = false
         val parsed = parsePairingInput(raw)
-        // A v2 QR carries LAN, iroh and Cloudflare routes: the native tunnel proxy tries them all behind one loopback port.
+        // A code with routes (the bot, or the LAN address) goes through the native tunnel proxy behind one loopback port.
         val tunnelPort = parsed?.tunnelJson?.takeIf { it.isNotBlank() }?.let(::startVetroTunnel)?.takeIf { it > 0 }
         val origin = if (tunnelPort != null) "http://127.0.0.1:$tunnelPort"
         else parsed?.lanUrl ?: if (scanned) null else hostOrigin(raw)
@@ -719,7 +740,10 @@ private fun ConnectHeroStep(
             statusError = if (scanned) strings.qrInvalidCode else strings.invalidAddressError
             return
         }
-        hostUrlInput = if (raw.trim().equals("usb", true)) "usb" else parsed?.lanUrl ?: origin
+        // A connection code has no address worth showing; what was typed stays.
+        if (parsed?.lanUrl != TUNNEL_ONLY_ADDRESS) {
+            hostUrlInput = if (raw.trim().equals("usb", true)) "usb" else parsed?.lanUrl ?: origin
+        }
         pairingBusy = true
         statusError = null
         scope.launch {
@@ -727,14 +751,29 @@ private fun ConnectHeroStep(
             try {
                 probe.health()
                 var token = ""
+                var tunnel = parsed?.tunnelJson.orEmpty()
+                var live: String = origin
                 if (parsed != null && parsed.oneTimeToken.isNotBlank()) {
-                    token = probe.completePairing(parsed.oneTimeToken, AppMeta.NAME, deviceDisplayName(), generateClientPublicKeyB64())
-                        .accessToken.orEmpty()
+                    val record = probe.completePairing(
+                        parsed.oneTimeToken, AppMeta.NAME, deviceDisplayName(),
+                        newTunnelKey() ?: generateClientPublicKeyB64(),
+                    )
+                    token = record.accessToken.orEmpty()
                     probe.close()
-                    probe = VetroHostClient(origin, token)
+                    val hostPublic = record.tgPublicKey
+                    if (hostPublic != null) {
+                        // From here on the link uses a key the connection code does not reveal.
+                        val finished = Json.parseToJsonElement(
+                            checkNotNull(finishTunnelPairing(tunnel, hostPublic, record.tgSealedToken.orEmpty()))
+                        ).jsonObject
+                        tunnel = finished.getValue("tunnel").jsonPrimitive.content
+                        token = finished.getValue("access_token").jsonPrimitive.content
+                        live = "http://127.0.0.1:${startVetroTunnel(tunnel)}"
+                    }
+                    probe = VetroHostClient(live, token)
                 }
                 probe.getSettings()
-                onConnectRemoteClient(parsed?.lanUrl ?: origin, token, parsed?.tunnelJson.orEmpty())
+                onConnectRemoteClient(parsed?.lanUrl ?: origin, token, tunnel)
             } catch (cancel: kotlinx.coroutines.CancellationException) {
                 throw cancel
             } catch (err: Exception) {
@@ -746,6 +785,25 @@ private fun ConnectHeroStep(
                 pairingBusy = false
             }
         }
+    }
+
+    // A code copied on another device or from the host is offered at once. The clipboard is readable only while
+    // the window has focus, so it is looked at again each time the user comes back.
+    val clipboard = LocalClipboardManager.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    var clipboardCode by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(windowFocused) {
+        if (windowFocused) clipboardCode = freshConnectionCode(clipboard.getText()?.text, System.currentTimeMillis())
+    }
+    val pasteCode: (() -> Unit)? = clipboardCode?.let { code -> { connect(code, false) } }
+
+    if (isNext) return Box(Modifier.fillMaxSize()) {
+        NextConnectStep(language == "en", canBeHost, desktopModeHost, { desktopModeHost = it },
+            hardware?.let { pc -> "${pc.ramTotalMb / 1024} GB RAM · " + (pc.gpus.firstOrNull()?.let { "${it.name} (${it.vramTotalMb / 1024} GB)" } ?: "CPU") },
+            autoStart, { autoStart = it }, { onSelectInferenceHost(autoStart) },
+            hostUrlInput, { hostUrlInput = it; statusError = null }, pairingBusy, statusError, { connect(hostUrlInput, false) },
+            { connect("usb", false) }.takeIf { !canBeHost && !hostUrlInput.equals("usb", true) }, { showQrScanner = true }, pasteCode)
+        if (showQrScanner) QrScannerOverlay(onScanned = { connect(it, true) }, onDismiss = { showQrScanner = false })
     }
 
     Box(modifier = Modifier.fillMaxSize().background(ground)) {
@@ -800,8 +858,7 @@ private fun ConnectHeroStep(
                             onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                             onOpenQr = { showQrScanner = true },
-                            onOpenCloudflare = { showCloudflare = true },
-                            cloudflareQueued = PendingCloudflare.isSet,
+                            onPasteCode = pasteCode,
                         )
                     }
                 }
@@ -853,19 +910,12 @@ private fun ConnectHeroStep(
                         onConnectManual = { connect(hostUrlInput, false) },
                             onConnectUsb = { connect("usb", false) },
                         onOpenQr = { showQrScanner = true },
-                        onOpenCloudflare = { showCloudflare = true },
-                        cloudflareQueued = PendingCloudflare.isSet,
+                        onPasteCode = pasteCode,
                     )
                 }
             }
         }
 
-        if (showCloudflare) {
-            CloudflareRelaySheet(
-                en = language == "en", status = null, deploy = null, remove = null,
-                onDone = {}, onDismiss = { showCloudflare = false },
-            )
-        }
         if (showQrScanner) {
             QrScannerOverlay(
                 onScanned = { connect(it, true) },
@@ -959,14 +1009,13 @@ private fun ConnectControlsBlock(
     onConnectManual: () -> Unit,
     onConnectUsb: () -> Unit,
     onOpenQr: () -> Unit,
-    onOpenCloudflare: () -> Unit = {},
-    cloudflareQueued: Boolean = false,
+    onPasteCode: (() -> Unit)? = null,
 ) {
     val strings = if (language == "en") EnStrings else RuStrings
 
     Column(
         modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = spacedBy(14.dp),
     ) {
         if (canBeHost) {
             Row(
@@ -976,7 +1025,7 @@ private fun ConnectControlsBlock(
                     .background(fieldBg, CircleShape)
                     .border(hairline, fieldRim, CircleShape)
                     .padding(4.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                horizontalArrangement = spacedBy(4.dp),
             ) {
                 listOf(
                     true to (if (language == "en") "This PC (Host)" else "Этот ПК (Хост)"),
@@ -1006,7 +1055,7 @@ private fun ConnectControlsBlock(
         }
 
         if (canBeHost && desktopModeHost) {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(verticalArrangement = spacedBy(12.dp)) {
                 Text(
                     text = strings.roleHostTitle,
                     color = textMain,
@@ -1033,15 +1082,6 @@ private fun ConnectControlsBlock(
                     checked = autoStart,
                     onCheckedChange = onAutoStartChange,
                 )
-                ai.vetro.ui.motion.MotionTextButton(onClick = onOpenCloudflare) {
-                    Text(
-                        when {
-                            cloudflareQueued -> if (language == "en") "Cloudflare: will connect after start ✓" else "Cloudflare: подключится после запуска ✓"
-                            else -> if (language == "en") "Connect Cloudflare (optional)" else "Подключить Cloudflare (необязательно)"
-                        },
-                        color = textMain, fontSize = 13.sp,
-                    )
-                }
                 Spacer(Modifier.height(4.dp))
                 Box(
                     modifier = Modifier
@@ -1063,7 +1103,7 @@ private fun ConnectControlsBlock(
         } else {
             // Exact Mockup #2 controls: label + capsule URL input + White Connect pill + "ИЛИ" + Dark Scan QR pill
             Row(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Icon(MindIcons.Host, null, tint = textMuted, modifier = Modifier.size(16.dp))
@@ -1075,10 +1115,35 @@ private fun ConnectControlsBlock(
                 )
             }
 
+            Text(
+                if (language == "en") "Waiting for the host. All setup is done on the PC: open \"Connect a device\" there, then scan its code or paste it here."
+                else "Ждём настройку на хосте. Всё настраивается на ПК: откройте там «Подключение устройства», затем отсканируйте код или вставьте его сюда.",
+                color = textMuted, fontSize = 13.sp, lineHeight = 19.sp,
+            )
             val focus = LocalFocusManager.current
             var focused by remember { mutableStateOf(false) }
             val outline by animateColorAsState(if (focused) textMain.copy(.72f) else fieldRim,
                 MotionTokens.springSurface(), label = "hostOutline")
+            AnimatedVisibility(onPasteCode != null && !pairingBusy,
+                enter = expandVertically(MotionTokens.springSurface()) + fadeIn(),
+                exit = shrinkVertically(MotionTokens.springExit()) + fadeOut()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .clip(CircleShape)
+                        .background(fieldBg, CircleShape)
+                        .border(hairline, textMain.copy(.72f), CircleShape)
+                        .vetroClickable(shape = CircleShape, pressedScale = 0.97f, onClick = { onPasteCode?.invoke() }),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        if (language == "en") "Paste the copied code and connect" else "Вставить скопированный код и подключиться",
+                        color = textMain, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1091,7 +1156,7 @@ private fun ConnectControlsBlock(
             ) {
                 if (hostUrlInput.isEmpty()) {
                     Text(
-                        text = if (language == "en") "Host URL (http://192.168.1.x:11435)" else if (focused) "IP, URL или usb" else "URL хоста",
+                        text = if (language == "en") "Connection code or host URL" else "Код подключения или URL хоста",
                         color = textMuted,
                         fontSize = 15.sp,
                     )
@@ -1100,7 +1165,7 @@ private fun ConnectControlsBlock(
                     value = hostUrlInput,
                     onValueChange = onHostUrlChange,
                     enabled = !pairingBusy,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false, imeAction = ImeAction.Go),
                     keyboardActions = KeyboardActions(onGo = { focus.clearFocus(); onConnectManual() }),
                     singleLine = true,
                     textStyle = TextStyle(color = textMain, fontSize = 15.sp),
@@ -1111,7 +1176,7 @@ private fun ConnectControlsBlock(
 
             AnimatedVisibility(statusError != null, enter = expandVertically(MotionTokens.springSurface()) + fadeIn(),
                 exit = shrinkVertically(MotionTokens.springExit()) + fadeOut()) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Column(verticalArrangement = spacedBy(6.dp)) {
                     Text(statusError.orEmpty(), color = if (isDark) Color(0xFFFFBCAB) else Color(0xFF9E3120),
                         fontSize = 13.sp, lineHeight = 18.sp)
                     if (!canBeHost && !hostUrlInput.equals("usb", true)) {
@@ -1149,7 +1214,7 @@ private fun ConnectControlsBlock(
             }
 
             Row(Modifier.fillMaxWidth().height(22.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                horizontalArrangement = spacedBy(12.dp)) {
                 Box(Modifier.weight(1f).height(hairline).background(fieldRim))
                 Text(if (language == "en") "or" else "или", color = textMuted, fontSize = 12.sp)
                 Box(Modifier.weight(1f).height(hairline).background(fieldRim))
@@ -1174,7 +1239,7 @@ private fun ConnectControlsBlock(
                 contentAlignment = Alignment.Center,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(MindIcons.Scan, null, tint = textMain, modifier = Modifier.size(19.dp))

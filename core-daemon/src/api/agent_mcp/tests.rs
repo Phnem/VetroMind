@@ -20,6 +20,7 @@ const SOURCES: &[&str] = &[
     include_str!("../../inference/mod.rs"),
     include_str!("../../providers.rs"),
     include_str!("../../sites.rs"),
+    include_str!("../../telegram.rs"),
     include_str!("../../timers.rs"),
     include_str!("../../trust/mod.rs"),
     include_str!("../../workspaces/mod.rs"),

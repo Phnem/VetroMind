@@ -1,5 +1,17 @@
 package ai.vetro.ui.theme
 
+import ai.vetro.ui.design.LandscapeCanvas
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.LocalScenery
+import ai.vetro.ui.design.LocalSceneryControl
+import ai.vetro.ui.design.LocalVetroDesign
+import ai.vetro.ui.design.NextShapes
+import ai.vetro.ui.design.NextTypography
+import ai.vetro.ui.design.VetroDesign
+import ai.vetro.ui.design.designColors
+import ai.vetro.ui.design.designTones
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.rememberTouchPhysics
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -87,12 +99,11 @@ data class VetroColors(
     val codeComment: Color,
     val codeType: Color,
     val codeFunction: Color,
-) {
-    val card: Color get() = if (isDark) Color.White.copy(.072f) else Color.White.copy(.61f)
-    val control: Color get() = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000)
+    val card: Color = if (isDark) Color.White.copy(.072f) else Color.White.copy(.61f),
+    val control: Color = if (isDark) Color(0x14FFFFFF) else Color(0x0F000000),
     /** Menus open over cards, so they never share a card's tone. */
-    val menu: Color get() = if (isDark) Color(0xFF2B2D34) else Color.White
-}
+    val menu: Color = if (isDark) Color(0xFF2B2D34) else Color.White,
+)
 
 /** Concentric radii following Vetro Collection & Vetro Fixik geometry (R_inner = R_outer - inset). */
 object VetroRadii {
@@ -238,11 +249,15 @@ internal val LocalWindowFrame = staticCompositionLocalOf<(dark: Boolean, top: Co
 @Composable
 fun VetroTheme(
     darkTheme: Boolean = true,
+    design: VetroDesign = VetroDesign.Classic,
     content: @Composable () -> Unit,
 ) {
+    val next = design == VetroDesign.Next
+    val tones = designTones(darkTheme)
     val paintFrame = LocalWindowFrame.current
-    androidx.compose.runtime.LaunchedEffect(darkTheme, paintFrame) { paintFrame(darkTheme, workspaceTones(darkTheme).first()) }
-    val target = if (darkTheme) VetroDarkColors else VetroLightColors
+    val frame = if (next) tones.frame else workspaceTones(darkTheme).first()
+    androidx.compose.runtime.LaunchedEffect(darkTheme, paintFrame, frame) { paintFrame(darkTheme, frame) }
+    val target = if (next) designColors(darkTheme) else if (darkTheme) VetroDarkColors else VetroLightColors
     @Composable fun shade(value: Color) = androidx.compose.animation.animateColorAsState(
         value, ai.vetro.ui.motion.MotionTokens.springSurface(), label = "theme").value
     val colors = target.copy(
@@ -305,7 +320,7 @@ fun VetroTheme(
         )
     }
 
-    val typography = Typography(
+    val typography = if (next) NextTypography else Typography(
         headlineMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp),
         titleLarge = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 20.sp, lineHeight = 28.sp),
         titleMedium = TextStyle(fontWeight = FontWeight.SemiBold, fontSize = 15.sp, lineHeight = 20.sp),
@@ -316,20 +331,23 @@ fun VetroTheme(
         labelSmall = TextStyle(fontWeight = FontWeight.Medium, fontSize = 11.sp, lineHeight = 14.sp),
     )
 
-    val shapes = Shapes(
+    val shapes = if (next) NextShapes else Shapes(
         extraSmall = RoundedCornerShape(24.dp),
         small = RoundedCornerShape(50),
         medium = RoundedCornerShape(VetroRadii.Object),
         large = RoundedCornerShape(VetroRadii.CardOuter),
     )
 
-    CompositionLocalProvider(LocalVetroColors provides colors, androidx.compose.material3.LocalContentColor provides colors.textPrimary) {
+    CompositionLocalProvider(LocalVetroColors provides colors, androidx.compose.material3.LocalContentColor provides colors.textPrimary,
+        LocalVetroDesign provides design, LocalDesignTones provides tones) {
         MaterialTheme(
             colorScheme = m3Scheme,
             typography = typography,
             shapes = shapes,
-            content = content,
-        )
+        ) {
+            // The same tree in both designs, so that switching keeps the state of every screen: the classic list is empty.
+            CompositionLocalProvider(*rememberTouchPhysics(next), content = content)
+        }
     }
 }
 
@@ -344,11 +362,18 @@ internal object VetroSky {
 @Composable
 fun VetroAtmosphericCanvas(
     modifier: Modifier = Modifier,
+    /** New design only: false leaves the landscape to a canvas further inside, which glass can look through. */
+    scenic: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     val colors = LocalVetroColors.current
-    Box(modifier = modifier.fillMaxSize().background(colors.canvas)) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+    val next = isNext
+    // One window has one landscape: a canvas inside another one only holds its content.
+    val around = LocalScenery.current
+    val own = LocalSceneryControl.current.takeIf { next && scenic && around == null }
+    Box(modifier = modifier.fillMaxSize().background(if (around != null) Color.Transparent else colors.canvas)) {
+        if (next) own?.let { LandscapeCanvas(it, Modifier.fillMaxSize()) }
+        else Canvas(modifier = Modifier.fillMaxSize()) {
             val w = size.width
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
@@ -388,6 +413,6 @@ fun VetroAtmosphericCanvas(
                 )
             }
         }
-        content()
+        CompositionLocalProvider(LocalScenery provides (around ?: own)) { content() }
     }
 }

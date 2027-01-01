@@ -72,8 +72,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 21
-        versionName = "1.0.1-Beta_Hotfix2"
+        versionCode = 22
+        versionName = "1.1-Alpha"
     }
 
     compileOptions {
@@ -134,7 +134,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "1.0.3"
+                msiPackageVersion = "1.1.0"
             }
             linux {
                 iconFile.set(project.file("icons/vetro-mind.png"))
@@ -151,7 +151,7 @@ compose.desktop {
                         <string>Vetro Mind records dictation and sends it to your connected PC to prepare a draft.</string>
                     """.trimIndent()
                 }
-                dmgPackageVersion = "1.0.3"
+                dmgPackageVersion = "1.1.0"
             }
         }
     }
@@ -168,7 +168,18 @@ val buildLocalHost by tasks.registering(Exec::class) {
     inputs.files(coreDir.resolve("src"), coreDir.resolve("Cargo.toml"), coreDir.resolve("Cargo.lock"))
     outputs.file(debugHost)
 }
+// The tunnel a desktop client reaches its host through.
+val tunnelDir = rootProject.projectDir.resolve("../tunnel").canonicalFile
+val tunnelLibrary = tunnelDir.resolve("target/release/" + System.mapLibraryName("vetro_tunnel"))
+val buildDesktopTunnel by tasks.registering(Exec::class) {
+    workingDir(tunnelDir)
+    commandLine("cargo", "build", "--release", "--locked", "-j", "1")
+    inputs.files(tunnelDir.resolve("src"), tunnelDir.resolve("Cargo.toml"), tunnelDir.resolve("Cargo.lock"))
+    outputs.file(tunnelLibrary)
+}
 val stageDesktopHost by tasks.registering(Sync::class) {
+    dependsOn(buildDesktopTunnel)
+    from(tunnelLibrary)
     val supplied = providers.environmentVariable("VETRO_HOSTD").orNull
     if (supplied.isNullOrBlank()) {
         dependsOn(buildLocalHost)

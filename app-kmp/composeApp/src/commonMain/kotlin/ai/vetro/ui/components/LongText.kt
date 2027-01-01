@@ -1,5 +1,10 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.formatFileSize
 import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.screens.CollectionSheet
@@ -8,11 +13,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,7 +61,7 @@ internal fun TextFileCard(name: String, body: String, en: Boolean) {
     val shape = RoundedCornerShape(14.dp)
     DisableSelection {
         Row(Modifier.widthIn(max = 320.dp).background(c.inset, shape).vetroClickable(shape) { reading = true }.padding(12.dp),
-            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(10.dp)) {
             Icon(MindIcons.File, null, Modifier.size(26.dp), tint = c.accentText)
             Column {
                 Text(name, color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1,

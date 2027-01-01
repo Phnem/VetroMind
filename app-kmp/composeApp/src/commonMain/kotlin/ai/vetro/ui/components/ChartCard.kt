@@ -1,5 +1,9 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.ui.theme.LocalVetroColors
@@ -8,11 +12,9 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.TableRows
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -46,7 +48,7 @@ internal fun ChartCard(spec: ChartSpec) {
     var asTable by remember { mutableStateOf(false) }
     val shown = spec.series.take(palette.size)
     Column(Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(18.dp)).padding(start = 16.dp, end = 10.dp, top = 8.dp, bottom = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        verticalArrangement = spacedBy(8.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(spec.title.ifBlank { "График" }, color = c.textPrimary, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
@@ -66,9 +68,9 @@ internal fun ChartCard(spec: ChartSpec) {
                 if (crowded) BarRows(spec, palette) else AxisChart(spec, palette)
             }
         }
-        if (shown.size > 1 && spec.type != "pie" && !asTable) FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (shown.size > 1 && spec.type != "pie" && !asTable) FlowRow(horizontalArrangement = spacedBy(14.dp), verticalArrangement = spacedBy(4.dp)) {
             shown.forEachIndexed { i, s ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(6.dp)) {
                     Key(palette[i])
                     Text(s.name, color = c.textSecondary, fontSize = 12.sp)
                 }
@@ -194,10 +196,10 @@ private fun Tip(title: String, rows: List<Triple<Color, String, String>>, x: Int
     val shape = RoundedCornerShape(12.dp)
     Layout(content = {
         Column(Modifier.background(c.canvas, shape).background(c.fillPressed, shape).padding(horizontal = 11.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            verticalArrangement = spacedBy(3.dp)) {
             Text(title, color = c.textSecondary, fontSize = 11.sp)
             rows.forEach { (color, name, value) ->
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(6.dp)) {
                     Key(color)
                     Text(value, color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     if (name.isNotBlank()) Text(name, color = c.textSecondary, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 130.dp))
@@ -219,13 +221,13 @@ private fun BarRows(spec: ChartSpec, palette: List<Color>) {
     val shown = spec.series.take(palette.size)
     val top = shown.flatMap { it.values }.filterNotNull().maxOf { abs(it) }.takeIf { it > 0 } ?: 1.0
     val grow = rememberGrowth(spec)
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = spacedBy(10.dp)) {
         spec.labels.forEachIndexed { i, label ->
-            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Column(verticalArrangement = spacedBy(3.dp)) {
                 Text(label, color = c.textSecondary, fontSize = 13.sp)
                 shown.forEachIndexed { s, row ->
                     val v = row.values.getOrNull(i)
-                    if (v != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (v != null) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
                         Box(Modifier.weight(1f).height(10.dp).drawBehind {
                             val r = CornerRadius(size.height / 2)
                             val bar = Rect(0f, 0f, (abs(v) / top).toFloat() * size.width * grow.value, size.height)
@@ -286,10 +288,10 @@ private fun PieChart(spec: ChartSpec, palette: List<Color>) {
         }
     }
     val legend = @Composable { modifier: Modifier ->
-        Column(modifier, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Column(modifier, verticalArrangement = spacedBy(2.dp)) {
             slices.forEachIndexed { i, (name, v) ->
                 Row(Modifier.fillMaxWidth().vetroClickable(RoundedCornerShape(10.dp), hoverColor = c.fillHover, pressedScale = .99f) { picked = if (picked == i) null else i }
-                    .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    .padding(horizontal = 8.dp, vertical = 5.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(8.dp)) {
                     Key(palette[i])
                     Text(name, color = c.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     Text(formatValue(v), color = c.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.Medium)
@@ -299,7 +301,7 @@ private fun PieChart(spec: ChartSpec, palette: List<Color>) {
         }
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
-        if (maxWidth < 400.dp) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) { ring(); legend(Modifier.fillMaxWidth()) }
-        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(18.dp)) { ring(); legend(Modifier.weight(1f)) }
+        if (maxWidth < 400.dp) Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = spacedBy(10.dp)) { ring(); legend(Modifier.fillMaxWidth()) }
+        else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = spacedBy(18.dp)) { ring(); legend(Modifier.weight(1f)) }
     }
 }

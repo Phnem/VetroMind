@@ -1,5 +1,20 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.LocalDesignTones
+import ai.vetro.ui.design.blooming
+import ai.vetro.ui.design.frost
+import ai.vetro.ui.design.frostShadow
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.outline
+import ai.vetro.ui.design.pane
+import ai.vetro.ui.glass.GlassSurfaceKind
+import androidx.compose.ui.graphics.TransformOrigin
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.PendingQuote
 import ai.vetro.buildPendingQuote
 import ai.vetro.ui.motion.vetroClickable
@@ -8,7 +23,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuData
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuKeys
 import androidx.compose.foundation.text.contextmenu.data.TextContextMenuSession
@@ -19,8 +33,6 @@ import androidx.compose.foundation.text.contextmenu.provider.TextContextMenuProv
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.FormatQuote
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -267,8 +279,10 @@ private fun SelectionMenuPopup(
     onQuote: () -> Unit,
 ) {
     val density = LocalDensity.current
-    val gapPx = with(density) { 10.dp.roundToPx() }
-    val marginPx = with(density) { 12.dp.roundToPx() }
+    // In the new design the plate brings its own room for the shadow, 16 dp on every side.
+    val next = isNext
+    val gapPx = with(density) { (if (next) -8 else 10).dp.roundToPx() }
+    val marginPx = with(density) { (if (next) 0 else 12).dp.roundToPx() }
 
     val positionProvider = remember(anchorRectInWindow, gapPx, marginPx) {
         object : PopupPositionProvider {
@@ -309,7 +323,7 @@ private fun SelectionMenuPopup(
         onDismissRequest = onDismiss,
         properties = PopupProperties(focusable = false),
     ) {
-        SelectionActionPill(en = en, onCopy = onCopy, onQuote = onQuote)
+        SelectionActionPill(en = en, onCopy = onCopy, onQuote = onQuote, if (next) Modifier.padding(16.dp).blooming(TransformOrigin(.5f, 1f)) else Modifier)
     }
 }
 
@@ -324,16 +338,18 @@ internal fun SelectionActionPill(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalVetroColors.current
+    val next = isNext
     val pillShape = RoundedCornerShape(16.dp)
     Row(
-        modifier = modifier
+        modifier = (if (next) modifier.frostShadow(pillShape, LocalDesignTones.current.frost(GlassSurfaceKind.Sidebar).shadows).pane(pillShape, colors.menu).clip(pillShape)
+            else modifier
             .shadow(12.dp, pillShape, ambientColor = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.28f))
             .clip(pillShape)
             .background(colors.menu, pillShape)
-            .border(1.dp, colors.rim, pillShape)
+            .border(1.dp, colors.rim, pillShape))
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+        horizontalArrangement = spacedBy(2.dp),
     ) {
         SelectionPillButton(
             icon = MindIcons.Copy,
@@ -375,7 +391,7 @@ private fun SelectionPillButton(
             .vetroClickable(shape = btnShape, hoverColor = colors.fillHover, pressColor = colors.fillPressed, onClick = onClick)
             .padding(horizontal = 11.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        horizontalArrangement = spacedBy(6.dp),
     ) {
         Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(15.dp))
         Text(
@@ -410,13 +426,13 @@ internal fun UserQuoteCard(quote: PendingQuote, en: Boolean, modifier: Modifier 
 private fun QuoteSurface(quote: PendingQuote, en: Boolean, modifier: Modifier, clear: (() -> Unit)?) {
     val colors = LocalVetroColors.current
     val shape = RoundedCornerShape(17.dp)
-    val surface = if (colors.isDark) androidx.compose.ui.graphics.Color(0xFF292929) else androidx.compose.ui.graphics.Color(0xFFF5F5F5)
+    val surface = (if (colors.isDark) androidx.compose.ui.graphics.Color(0xFF292929) else androidx.compose.ui.graphics.Color(0xFFF5F5F5)).orNext { main[30] }
     val label = (if (en) "Quote" else "Цитата") + quote.section?.let { " · $it" }.orEmpty()
-    Row(modifier.fillMaxWidth().clip(shape).background(surface).border(1.dp, colors.textPrimary.copy(.18f), shape)
+    Row(modifier.fillMaxWidth().clip(shape).background(surface).outline(1.dp, colors.textPrimary.copy(.18f), shape)
         .height(IntrinsicSize.Min).padding(start = 12.dp, end = if (clear == null) 12.dp else 0.dp)) {
         Box(Modifier.padding(vertical = 12.dp).fillMaxHeight().width(3.dp).background(colors.accentText, CircleShape))
         Column(Modifier.weight(1f).padding(start = 10.dp, top = 10.dp, bottom = 11.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            verticalArrangement = spacedBy(3.dp)) {
             Text(label, color = colors.textSecondary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp,
                 lineHeight = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(quote.excerpt, color = colors.textPrimary, fontSize = 14.sp, lineHeight = 19.sp,

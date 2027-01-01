@@ -15,18 +15,17 @@ pub struct PairingQrPayload {
     pub host_id: String,
     pub host_name: String,
     pub lan_url: String,
-    pub relay_url: Option<String>,
     pub host_pubkey_fingerprint: String,
     pub one_time_token: String,
     pub expires_at_ms: i64,
     pub qr_uri: String,
-    /// Every route to this host (LAN, iroh, Cloudflare) in one place; the QR carries the same data.
+    /// Every route to this host in one place; the QR carries the same data.
     pub tunnel: TunnelConfig,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NetworkDiagnosticItem {
-    pub route: String, // "lan" | "direct_remote" | "cloud_relay"
+    pub route: String, // "lan"
     pub label: String,
     pub status: String, // "ready" | "disabled" | "unreachable" | "fallback_active"
     pub detail: String,
@@ -68,7 +67,7 @@ impl PairingManager {
         &self.host_id
     }
 
-    pub fn generate_qr(&self, bind_port: u16, settings: &AppSettings, tunnel: TunnelConfig) -> PairingQrPayload {
+    pub fn generate_qr(&self, bind_port: u16, tunnel: TunnelConfig) -> PairingQrPayload {
         let mut raw = [0u8; 24];
         rand::thread_rng().fill_bytes(&mut raw);
         let token = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw);
@@ -92,11 +91,6 @@ impl PairingManager {
             .unwrap_or_else(|_| "Vetro-Host".to_string());
         let lan_ip = detect_lan_ip().unwrap_or_else(|| "127.0.0.1".to_string());
         let lan_url = format!("http://{lan_ip}:{bind_port}");
-        let relay_url = if settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty() {
-            Some(settings.cloud_relay_url.clone())
-        } else {
-            None
-        };
 
         // One QR for every route. The payload is compact JSON in base64url; `fp` stays for older readers.
         let body = serde_json::json!({
@@ -118,7 +112,6 @@ impl PairingManager {
             host_id: self.host_id.clone(),
             host_name,
             lan_url,
-            relay_url,
             host_pubkey_fingerprint: self.host_fingerprint.clone(),
             one_time_token: token,
             expires_at_ms: expires,
@@ -179,29 +172,8 @@ impl PairingManager {
             },
         };
 
-        let relay_item = if settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty() {
-            NetworkDiagnosticItem {
-                route: "cloud_relay".into(),
-                label: "Облачный Relay (BYOC / E2EE)".into(),
-                status: "ready".into(),
-                detail: format!(
-                    "Автоматический fallback через {} со сквозным шифрованием (relay не читает трафик).",
-                    settings.cloud_relay_url
-                ),
-            }
-        } else {
-            NetworkDiagnosticItem {
-                route: "cloud_relay".into(),
-                label: "Облачный Relay (BYOC / E2EE)".into(),
-                status: "disabled".into(),
-                detail: "Не настроен. Укажите URL собственного Cloudflare Workers relay для доступа вне дома.".into(),
-            }
-        };
-
         let active_route = if settings.lan_remote_enabled {
             "lan".to_string()
-        } else if settings.cloud_relay_enabled && !settings.cloud_relay_url.is_empty() {
-            "cloud_relay".to_string()
         } else {
             "localhost_only".to_string()
         };
@@ -209,7 +181,7 @@ impl PairingManager {
         NetworkDiagnosticsReport {
             active_route,
             e2ee_enabled: true,
-            items: vec![lan_item, relay_item],
+            items: vec![lan_item],
             checked_at_ms: chrono::Utc::now().timestamp_millis(),
         }
     }

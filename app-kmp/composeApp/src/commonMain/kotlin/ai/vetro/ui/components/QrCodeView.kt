@@ -1,5 +1,14 @@
 package ai.vetro.ui.components
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import ai.vetro.ui.design.ButtonRow
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.model.PairingQrPayload
 import ai.vetro.ui.glass.GlassSurfaceKind
@@ -16,13 +25,10 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Wifi
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
+import ai.vetro.ui.design.CircularProgressIndicator
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -162,7 +168,7 @@ fun PairingQrDialog(
         contentAlignment = Alignment.Center,
     ) {
         // As large as the window allows next to the rest of the card: a camera reads a bigger code far more easily.
-        val qrSize = (maxHeight - 400.dp).coerceIn(228.dp, 340.dp)
+        val qrSize = if (isNext) (maxHeight - 480.dp).coerceIn(224.dp, 336.dp) else (maxHeight - 400.dp).coerceIn(228.dp, 340.dp)
         val cardShape = RoundedCornerShape(VetroRadii.CardOuter)
         Column(
             modifier = Modifier
@@ -174,9 +180,10 @@ fun PairingQrDialog(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
                 ) {}
+                .then(if (isNext) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = spacedBy(16.dp),
         ) {
             // Header
             Row(
@@ -185,7 +192,7 @@ fun PairingQrDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
@@ -227,7 +234,7 @@ fun PairingQrDialog(
                 ) {
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = spacedBy(12.dp),
                     ) {
                         CircularProgressIndicator(
                             color = colors.accentText,
@@ -251,12 +258,9 @@ fun PairingQrDialog(
                         .background(colors.inset)
                         .border(hairline, colors.rim, RoundedCornerShape(VetroRadii.CardInner))
                         .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = spacedBy(6.dp),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    LabelAndValue {
                         Text(strings.qrLanAddress, color = colors.textMuted, fontSize = 12.sp)
                         Text(
                             payload.lanUrl,
@@ -266,10 +270,7 @@ fun PairingQrDialog(
                             fontWeight = FontWeight.Medium,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    LabelAndValue {
                         Text(strings.qrFingerprint, color = colors.textMuted, fontSize = 12.sp)
                         Text(
                             payload.hostPubkeyFingerprint.take(16) + "…",
@@ -278,10 +279,7 @@ fun PairingQrDialog(
                             fontFamily = FontFamily.Monospace,
                         )
                     }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
+                    LabelAndValue {
                         Text(strings.qrExpiresIn, color = colors.textMuted, fontSize = 12.sp)
                         Text(
                             text = if (remainingSec > 0) timerStr else strings.qrExpired,
@@ -301,7 +299,7 @@ fun PairingQrDialog(
                         .clip(RoundedCornerShape(20.dp))
                         .background(colors.warningSurface)
                         .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Rounded.Wifi, null, tint = colors.onWarning, modifier = Modifier.size(18.dp))
@@ -322,15 +320,12 @@ fun PairingQrDialog(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            ButtonRow(10.dp, Modifier.fillMaxWidth(), mainLast = true) { share ->
                 VetroSecondaryButton(
                     text = strings.qrRegenerate,
                     icon = Icons.Rounded.Refresh,
                     onClick = onRegenerate,
-                    modifier = Modifier.weight(1f),
+                    modifier = share,
                 )
                 VetroPrimaryButton(
                     text = if (copied) strings.copied else strings.qrCopyUri,
@@ -342,7 +337,7 @@ fun PairingQrDialog(
                             copied = true
                         }
                     },
-                    modifier = Modifier.weight(1f),
+                    modifier = share,
                 )
             }
             if (onNarration != null) {
@@ -354,4 +349,11 @@ fun PairingQrDialog(
             }
         }
     }
+}
+
+/** A fact in one line; in the new design its value moves below the label when the line is too short for both. */
+@Composable
+private fun LabelAndValue(content: @Composable () -> Unit) {
+    if (isNext) FlowRow(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { content() }
+    else Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) { content() }
 }

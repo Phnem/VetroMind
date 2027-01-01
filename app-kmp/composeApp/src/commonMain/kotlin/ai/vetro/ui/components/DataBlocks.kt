@@ -1,5 +1,11 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.copyToClipboard
 import ai.vetro.ui.motion.MotionTokens
 import ai.vetro.ui.motion.vetroClickable
@@ -12,9 +18,6 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -49,7 +52,7 @@ internal fun DrawScope.tick(center: Offset, r: Float, color: Color, alpha: Float
     }, color, alpha, Stroke(1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
 )
 
-internal val inkOnAccent @Composable get() = if (LocalVetroColors.current.isDark) Color(0xFF10202A) else Color.White
+internal val inkOnAccent @Composable get() = (if (LocalVetroColors.current.isDark) Color(0xFF10202A) else Color.White).orNext { onAction }
 
 @Composable
 internal fun CheckRow(checked: Boolean, text: String, modifier: Modifier = Modifier, fades: Boolean = false, onChange: ((Boolean) -> Unit)?) {
@@ -62,7 +65,7 @@ internal fun CheckRow(checked: Boolean, text: String, modifier: Modifier = Modif
             enabled = onChange != null) { onChange?.invoke(!checked) }
             .semantics(mergeDescendants = true) { role = Role.Checkbox; toggleableState = androidx.compose.ui.state.ToggleableState(checked) }
             .heightIn(min = 40.dp).padding(horizontal = 4.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(11.dp),
+        horizontalArrangement = spacedBy(11.dp),
     ) {
         Box(Modifier.padding(top = 1.dp).size(21.dp).background(fill, RoundedCornerShape(7.dp)).drawBehind {
             val on = mark.coerceIn(0f, 1f)
@@ -183,7 +186,7 @@ internal fun TimelineView(items: List<TimelineItem>) {
     Column(Modifier.fillMaxWidth().background(c.inset, RoundedCornerShape(18.dp)).padding(horizontal = 16.dp, vertical = 14.dp)) {
         items.forEachIndexed { i, item ->
             val last = i == items.lastIndex
-            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = spacedBy(13.dp)) {
                 Canvas(Modifier.width(20.dp).fillMaxHeight()) {
                     val dot = Offset(size.width / 2, 10.dp.toPx())
                     if (!last) drawLine(if (item.state == "done") c.accentDecorative.copy(.55f) else c.textQuaternary,
@@ -194,7 +197,7 @@ internal fun TimelineView(items: List<TimelineItem>) {
                         else -> drawCircle(c.textMuted, 6.dp.toPx(), dot, style = Stroke(1.6.dp.toPx()))
                     }
                 }
-                Column(Modifier.weight(1f).padding(bottom = if (last) 0.dp else 16.dp), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                Column(Modifier.weight(1f).padding(bottom = if (last) 0.dp else 16.dp), verticalArrangement = spacedBy(1.dp)) {
                     if (item.time.isNotBlank()) Text(item.time + if (item.state == "now") " · сейчас" else "", fontSize = 12.sp,
                         color = if (item.state == "now") c.accentText else c.textMuted, fontWeight = FontWeight.Medium)
                     InlineText(item.text, color = if (item.state == "next") c.textSecondary else c.textPrimary)

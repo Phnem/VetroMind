@@ -1,5 +1,16 @@
 package ai.vetro
 
+import ai.vetro.ui.design.NextMenuItem
+import ai.vetro.ui.design.NextMenuPart
+import ai.vetro.ui.design.NextRail
+import ai.vetro.ui.design.RailItem
+import ai.vetro.ui.design.isNext
+import androidx.compose.foundation.pager.PagerDefaults
+import kotlin.math.roundToInt
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.components.*
 import ai.vetro.ui.glass.*
 import ai.vetro.ui.i18n.vetroStrings
@@ -16,8 +27,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerState
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.drawWithContent
@@ -42,6 +51,13 @@ internal fun collectionTransition(forward: Boolean): ContentTransform {
     }
     spec.targetContentZIndex = if (forward) 1f else -1f
     return spec
+}
+
+/** The same change in the new design: the sections are places on one panorama, so the page goes along with the camera. */
+internal fun panoramaTransition(forward: Boolean): ContentTransform {
+    val side = if (forward) 1 else -1
+    return (slideInHorizontally(MotionTokens.push()) { side * it / 10 } + fadeIn(MotionTokens.easeEnter(220, 60))) togetherWith
+        (slideOutHorizontally(MotionTokens.push()) { -side * it / 10 } + fadeOut(MotionTokens.easeExit(120)))
 }
 
 /** False on a page that is composed but not the one on screen, so that it leaves Back alone. */
@@ -84,6 +100,10 @@ internal fun Modifier.underHistory(cover: () -> Float): Modifier = this
 
 private const val constraintsOffscreen = -100_000
 
+/** In the new design the dock dives below the edge while history comes in, and back up with a finger. */
+internal fun Modifier.divesUnderHistory(cover: () -> Float): Modifier =
+    offset { IntOffset(0, (cover() * 160.dp.toPx()).roundToInt()) }
+
 /**
  * Swipe between screens like the Vetro Collection workspace: the page with the larger index slides over
  * its neighbour, which sinks back (scale, parallax, dim) instead of travelling along with the finger.
@@ -99,8 +119,11 @@ internal fun SectionPager(
     pager: PagerState = rememberSectionPagerState(active, historyVisible),
     /** How far the page on screen has been taken away by Back, 0..1; the dock follows it. */
     peel: Animatable<Float, AnimationVector1D> = remember { Animatable(0f) },
+    /** Where a page over the sections is, see [PageSlide]. */
+    over: Animatable<Float, AnimationVector1D> = remember { Animatable(if (active in PhoneOverlays) 0f else 1f) },
     content: @Composable (NavSection) -> Unit,
 ) {
+    val next = isNext
     val overlay = active.takeIf { it in PhoneOverlays }
     val target = when {
         overlay != null -> pager.currentPage
@@ -116,11 +139,11 @@ internal fun SectionPager(
     // Screens register their own Back handlers later and so take it first.
     PageBackGesture(overlay == null && (active != NavSection.Chat || historyVisible),
         drag = { peel.snapTo(it * BACK_FOLLOW) },
-        cancel = { scope.launch { peel.animateTo(0f, MotionTokens.springSurface()) } },
+        cancel = { scope.launch { peel.animateTo(0f, if (next) MotionTokens.push() else MotionTokens.springSurface()) } },
         back = {
             scope.launch {
                 try {
-                    peel.animateTo(1f, MotionTokens.tweenStandard())
+                    peel.animateTo(1f, if (next) MotionTokens.retire() else MotionTokens.tweenStandard())
                     pager.scrollToPage(1)
                     if (active == NavSection.Chat) onHistory(false) else onActive(NavSection.Chat)
                 } finally {
@@ -130,7 +153,7 @@ internal fun SectionPager(
         })
     LaunchedEffect(target, overlay) {
         if (overlay == null && pager.targetPage != target) {
-            pager.animateScrollToPage(target, animationSpec = MotionTokens.sheetPresent())
+            pager.animateScrollToPage(target, animationSpec = if (next) MotionTokens.push() else MotionTokens.sheetPresent())
         } else if (overlay != null) focus.clearFocus()
     }
     LaunchedEffect(pager) {
@@ -151,15 +174,19 @@ internal fun SectionPager(
     }
     var shown by remember { mutableStateOf(overlay ?: PhoneOverlays.first()) }
     if (overlay != null) shown = overlay
-    PageSlide(open = overlay != null, close = { onActive(under()) }, page = { content(shown) }, base = {
+    PageSlide(open = overlay != null, close = { onActive(under()) }, shift = over, page = { content(shown) }, base = {
         HorizontalPager(
             state = pager, modifier = Modifier.fillMaxSize(),
             // While Back takes a page away, Chat has to be there under it, however far it is.
-            beyondViewportPageCount = if (peeling) PhoneSections.size else 1, overscrollEffect = null,
+            beyondViewportPageCount = if (peeling) PhoneSections.size else 1,
+            overscrollEffect = if (next) rememberOverscrollEffect() else null,
+            flingBehavior = if (next) PagerDefaults.flingBehavior(pager, snapAnimationSpec = MotionTokens.push())
+                else PagerDefaults.flingBehavior(pager),
         ) { index ->
             Box(Modifier.fillMaxSize()
                 // History lies on top of Chat although its index is lower.
                 .zIndex(when {
+                    next -> 0f
                     !peeling -> if (index == 0) 1f else 0f
                     index == pager.currentPage -> 2f
                     else -> if (index == 1) 0f else -1f
@@ -168,6 +195,15 @@ internal fun SectionPager(
                     val depth = depthOf(index)
                     val offset = offsetOf(index)
                     val away = peel.value
+                    if (next) {
+                        // Pages stand side by side on the panorama. Back brings Chat in from its own side.
+                        if (away > 0f) when (index) {
+                            pager.currentPage -> translationX = (if (index == 0) -away else away) * size.width
+                            1 -> translationX = (if (pager.currentPage == 0) 1f - away else away - 1f) * size.width - offset * size.width
+                            else -> alpha = 0f
+                        }
+                        return@graphicsLayer
+                    }
                     if (away > 0f) {
                         when (index) {
                             // The page on screen leaves the way it came: history to the left, the rest to the right.
@@ -194,6 +230,7 @@ internal fun SectionPager(
                 }
                 .drawWithContent {
                     drawContent()
+                    if (next) return@drawWithContent
                     val away = peel.value
                     val depth = if (away <= 0f) depthOf(index)
                         else if (index == 1 && pager.currentPage != 1) 1f - away else 0f
@@ -234,11 +271,12 @@ internal fun MobileNavigation(
 
 @Composable
 internal fun MenuAction(icon: ImageVector, text: String, active: Boolean = false, click: () -> Unit) {
+    if (isNext) return NextMenuItem(text, icon, click, lit = active)
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().heightIn(min = 50.dp)
         .background(if (active) c.fillSelected else Color.Transparent, CircleShape)
         .vetroClickable(shape = CircleShape, onClick = click).padding(horizontal = 16.dp, vertical = 9.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+        horizontalArrangement = spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = c.textPrimary, modifier = Modifier.size(21.dp))
         Text(text, color = c.textPrimary, fontSize = 15.sp)
     }
@@ -251,9 +289,11 @@ internal fun MenuGroup(icon: ImageVector, text: String, content: @Composable Col
     var open by remember { mutableStateOf(false) }
     val turn by androidx.compose.animation.core.animateFloatAsState(if (open) 180f else 0f, MotionTokens.springObject(), label = "chevron")
     Column(Modifier.fillMaxWidth()) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).vetroClickable(shape = CircleShape, onClick = { open = !open })
+        if (isNext) NextMenuItem(text, icon, { open = !open }) {
+            Icon(MindIcons.Down, null, Modifier.size(16.dp).graphicsLayer { rotationZ = turn }, c.textSecondary)
+        } else Row(Modifier.fillMaxWidth().heightIn(min = 50.dp).vetroClickable(shape = CircleShape, onClick = { open = !open })
             .padding(horizontal = 16.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            horizontalArrangement = spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, null, tint = c.textPrimary, modifier = Modifier.size(21.dp))
             Text(text, color = c.textPrimary, fontSize = 15.sp, modifier = Modifier.weight(1f))
             Icon(MindIcons.Down, if (open) "−" else "+", tint = c.textMuted,
@@ -261,17 +301,19 @@ internal fun MenuGroup(icon: ImageVector, text: String, content: @Composable Col
         }
         AnimatedVisibility(open, enter = expandVertically(MotionTokens.springSurface()) + fadeIn(MotionTokens.easeEnter()),
             exit = shrinkVertically(MotionTokens.springExit()) + fadeOut(MotionTokens.easeExit())) {
-            Column(Modifier.padding(start = 24.dp), content = content)
+            if (isNext) NextMenuPart { Column(Modifier.padding(start = 40.dp), content = content) }
+            else Column(Modifier.padding(start = 24.dp), content = content)
         }
     }
 }
 
 @Composable
 internal fun SubMenuAction(text: String, click: () -> Unit) {
+    if (isNext) return NextMenuItem(text, null, click)
     val c = LocalVetroColors.current
     Row(Modifier.fillMaxWidth().heightIn(min = 44.dp).vetroClickable(shape = CircleShape, onClick = click)
         .padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        horizontalArrangement = spacedBy(10.dp)) {
         Spacer(Modifier.size(5.dp).background(c.textMuted, CircleShape))
         Text(text, color = c.textPrimary, fontSize = 14.sp, maxLines = 1)
     }
@@ -280,15 +322,26 @@ internal fun SubMenuAction(text: String, click: () -> Unit) {
 @Composable
 internal fun DesktopBubbles(
     modifier: Modifier, active: NavSection, select: (NavSection) -> Unit,
-    newChat: () -> Unit, search: () -> Unit, pair: (() -> Unit)?,
+    newChat: () -> Unit, search: () -> Unit, pair: (() -> Unit)?, narration: (() -> Unit)? = null,
+    backdrop: VetroBackdropState? = null,
 ) {
+    if (isNext && backdrop != null) {
+        val words = vetroStrings()
+        val en = words.langCode == "en"
+        return NextRail(listOf(
+            listOf(RailItem(MindIcons.Edit, words.newChat, click = newChat), RailItem(MindIcons.Search, if (en) "Search" else "Поиск", click = search)),
+            NavSection.entries.map { RailItem(it.icon, it.localizedTitle(words), it == active) { select(it) } },
+            listOfNotNull(pair?.let { RailItem(MindIcons.Scan, words.pairDevice, click = it) },
+                narration?.let { RailItem(MindIcons.Spark, if (en) "Book narration" else "Озвучка книг", click = it) }),
+        ), backdrop, modifier)
+    }
     val hover = remember { MutableInteractionSource() }
     val open by hover.collectIsHoveredAsState()
     val dark = LocalVetroColors.current.isDark
     val width by animateDpAsState(if (open) 212.dp else 48.dp, MotionTokens.sheetPresent(), label = "rail")
     val s = vetroStrings()
     Column(modifier.width(width).hoverable(hover).verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(9.dp)) {
+        verticalArrangement = spacedBy(9.dp)) {
         @Composable fun bubble(icon: ImageVector, label: String, selected: Boolean = false, click: () -> Unit) {
             val fill by androidx.compose.animation.animateColorAsState(when {
                 selected && dark -> Color.White
@@ -310,5 +363,8 @@ internal fun DesktopBubbles(
         bubble(MindIcons.Search, if (s.langCode == "en") "Search" else "Поиск", click = search)
         NavSection.entries.forEach { item -> bubble(item.icon, item.localizedTitle(s), item == active) { select(item) } }
         if (pair != null) bubble(MindIcons.Scan, s.pairDevice, click = pair)
+        if (narration != null) {
+            bubble(MindIcons.Spark, if (s.langCode == "en") "Book narration" else "Озвучка книг", click = narration)
+        }
     }
 }

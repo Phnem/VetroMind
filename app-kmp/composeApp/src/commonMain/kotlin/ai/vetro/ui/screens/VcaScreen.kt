@@ -1,6 +1,14 @@
 package ai.vetro.ui.screens
 
-import ai.vetro.model.PairingQrPayload
+import ai.vetro.ui.design.isNext
+import ai.vetro.ui.components.Orb
+import ai.vetro.ui.design.orNext
+import ai.vetro.ui.design.Icon
+import ai.vetro.ui.design.RoundedCornerShape
+import ai.vetro.ui.design.Text
+import ai.vetro.ui.design.padding
+import ai.vetro.ui.design.spacedBy
+import ai.vetro.model.VcaCloudCode
 import ai.vetro.model.VcaJob
 import ai.vetro.net.VetroHostClient
 import ai.vetro.ui.components.MindIcons
@@ -22,15 +30,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -52,8 +56,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 /**
- * "Vetro Collection audiobook": the QR a phone scans, and the books it then asked this PC to narrate. The daemon
- * does the work and keeps doing it when this screen is closed.
+ * "Vetro Collection audiobook": the QR Vetro Collection scans, and the books it then asked this PC to narrate. The
+ * daemon does the work and keeps doing it when this window is closed.
  */
 @Composable
 internal fun VcaScreen(client: VetroHostClient, en: Boolean, onClose: () -> Unit) {
@@ -61,20 +65,16 @@ internal fun VcaScreen(client: VetroHostClient, en: Boolean, onClose: () -> Unit
     val backdrop = rememberVetroBackdrop()
     val scope = rememberCoroutineScope()
 
-    var qr by remember { mutableStateOf<PairingQrPayload?>(null) }
+    var code by remember { mutableStateOf<VcaCloudCode?>(null) }
     var jobs by remember { mutableStateOf<List<VcaJob>>(emptyList()) }
-    var connected by remember { mutableStateOf(false) }
     var problem by remember { mutableStateOf<String?>(null) }
-    var addPhone by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         while (true) {
             try {
                 jobs = client.vcaJobs()
-                connected = client.listPairedClients().any { !it.revoked && "vca" in it.scopes }
-                // A code lives five minutes; a fresh one is made only while it is being shown.
-                val expired = (qr?.expiresAtMs ?: 0L) <= System.currentTimeMillis()
-                if ((!connected || addPhone) && expired) qr = client.createPairingQr()
+                // The daemon hands out the same code while it waits, and a new one once a phone has scanned it.
+                code = client.vcaCloudCode()
                 problem = null
             } catch (cancel: CancellationException) {
                 throw cancel
@@ -96,48 +96,31 @@ internal fun VcaScreen(client: VetroHostClient, en: Boolean, onClose: () -> Unit
                     .vetroFrostedGlass(backdrop, shape, GlassSurfaceKind.Thick, colors.isDark)
                     .verticalScroll(rememberScrollState())
                     .padding(26.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = spacedBy(14.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
             ) {
                 Row(
                     Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalArrangement = spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Box(
-                        Modifier.size(38.dp).clip(CircleShape).background(colors.accent),
+                        Modifier.size(38.dp).clip(CircleShape).background(colors.accent.orNext { active }),
                         contentAlignment = Alignment.Center,
-                    ) { Icon(MindIcons.Spark, null, tint = colors.textOnAccent, modifier = Modifier.size(20.dp)) }
-                    Column(Modifier.weight(1f)) {
-                        Text("Vetro Collection audiobook", color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 18.sp)
-                        Text(
-                            when {
-                                connected && en -> "Phone connected"
-                                connected -> "Телефон подключён"
-                                en -> "Waiting for the phone"
-                                else -> "Жду телефон"
-                            },
-                            color = if (connected) colors.onSuccess else colors.textMuted, fontSize = 12.sp,
-                        )
-                    }
-                }
-
-                if (!connected || addPhone) {
+                    ) { Icon(MindIcons.Spark, null, tint = colors.textOnAccent.orNext { ink }, modifier = Modifier.size(20.dp)) }
                     Text(
-                        if (en) "In Vetro Collection open a book, tap Narrate, choose On my PC and point the camera at this code."
-                        else "В Vetro Collection откройте книгу, нажмите «Озвучить», выберите «На своём ПК» и наведите камеру на этот код.",
-                        color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
-                    )
-                    qr?.let { QrCodeCanvas(content = it.qrUri, size = 260.dp) }
-                }
-
-                if (connected && jobs.isEmpty()) {
-                    Text(
-                        if (en) "Choose a book on the phone: it will appear here."
-                        else "Выберите книгу на телефоне, она появится здесь.",
-                        color = colors.textSecondary, fontSize = 13.sp,
+                        "Vetro Collection audiobook",
+                        Modifier.weight(1f),
+                        color = colors.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 18.sp,
                     )
                 }
+
+                Text(
+                    if (en) "Scan this code in Vetro Collection: open a book, tap Narrate and choose On my PC."
+                    else "Отсканируйте этот код в Vetro Collection: откройте книгу, нажмите «Озвучить» и выберите «На своём ПК».",
+                    color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp, textAlign = TextAlign.Center,
+                )
+                code?.let { QrCodeCanvas(content = it.qr, size = 260.dp) }
 
                 jobs.asReversed().forEach { job ->
                     JobRow(job, en) {
@@ -149,19 +132,9 @@ internal fun VcaScreen(client: VetroHostClient, en: Boolean, onClose: () -> Unit
                     }
                 }
 
-                problem?.let { Text(it, color = colors.danger, fontSize = 12.sp, lineHeight = 17.sp) }
+                problem?.let { Text(it, color = colors.danger.orNext { ink }, fontSize = 12.sp, lineHeight = 17.sp) }
 
-                if (connected && !addPhone) {
-                    VetroSecondaryButton(
-                        if (en) "Connect another phone" else "Подключить другой телефон",
-                        {
-                            addPhone = true
-                            qr = null
-                        },
-                        Modifier.fillMaxWidth(), height = 42.dp,
-                    )
-                }
-                VetroPrimaryButton(if (en) "Close" else "Закрыть", onClose, Modifier.fillMaxWidth())
+                VetroPrimaryButton(if (en) "Close" else "Закрыть", onClose, Modifier.fillMaxWidth(), lead = false)
             }
         }
     }
@@ -176,7 +149,7 @@ private fun JobRow(job: VcaJob, en: Boolean, onDelete: () -> Unit) {
             .clip(RoundedCornerShape(16.dp))
             .background(colors.fillHover)
             .padding(14.dp),
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
+        horizontalArrangement = spacedBy(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val downloading = job.stage == "downloading_model" && job.downloadTotal > 0
@@ -187,7 +160,7 @@ private fun JobRow(job: VcaJob, en: Boolean, onDelete: () -> Unit) {
             else -> 0f
         }.coerceIn(0f, 1f)
         val track = colors.textMuted.copy(alpha = 0.25f)
-        val fill = if (job.stage == "done") colors.onSuccess else colors.accent
+        val fill = if (job.stage == "done") colors.onSuccess else colors.accent.orNext { main[80] }
         Box(Modifier.size(64.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val stroke = Stroke(5.dp.toPx(), cap = StrokeCap.Round)
@@ -195,7 +168,8 @@ private fun JobRow(job: VcaJob, en: Boolean, onDelete: () -> Unit) {
                 if (fraction > 0f) drawArc(fill, -90f, fraction * 360f, false, style = stroke)
             }
             val minutes = job.etaSeconds?.let { ((it + 59) / 60).toInt() }
-            Text(
+            if (isNext && job.stage == "done") Icon(MindIcons.Check, null, Modifier.size(24.dp), tint = colors.textPrimary)
+            else Text(
                 when {
                     job.stage == "done" -> "✓"
                     job.stage == "failed" -> "!"
@@ -206,17 +180,19 @@ private fun JobRow(job: VcaJob, en: Boolean, onDelete: () -> Unit) {
                 color = colors.textPrimary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold,
             )
         }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = spacedBy(3.dp)) {
             Text(job.title, color = colors.textPrimary, fontSize = 14.sp, fontWeight = FontWeight.Medium)
             Text(
                 stageText(job, en),
-                color = if (job.stage == "failed") colors.danger else colors.textSecondary,
+                color = if (job.stage == "failed") colors.danger.orNext { ink } else colors.textSecondary,
                 fontSize = 12.sp, lineHeight = 17.sp,
             )
             val engine = listOfNotNull(job.model, job.device).joinToString(" · ")
             if (engine.isNotEmpty()) Text(engine, color = colors.textMuted, fontSize = 11.sp)
         }
-        VetroSecondaryButton(if (en) "Remove" else "Убрать", onDelete)
+        val remove = if (en) "Remove" else "Убрать"
+        // A narrow window has no room for a word beside the title of a book.
+        if (isNext) Orb(MindIcons.Close, remove, onClick = onDelete) else VetroSecondaryButton(remove, onDelete)
     }
 }
 
