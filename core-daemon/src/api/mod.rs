@@ -2712,6 +2712,10 @@ async fn complete_pairing(
     telegram: Option<axum::Extension<crate::telegram::TgDevice>>,
     Json(body): Json<CompletePairingBody>,
 ) -> Response {
+    // Checked before the code is used up: through Telegram a device gets its access only under a key of its own.
+    if telegram.is_some() && !vetro_tunnel::tg::usable_public(&body.public_key_b64) {
+        return err_resp(StatusCode::BAD_REQUEST, "Ключ устройства не подходит для связи через Telegram");
+    }
     if !st.pairing.consume_token(&body.one_time_token) {
         return err_resp(
             StatusCode::UNAUTHORIZED,
@@ -2741,6 +2745,13 @@ async fn complete_pairing(
             if let Some(axum::Extension(device)) = telegram {
                 crate::telegram::bind(&st, device.0, &client.id);
                 rekeyed = crate::telegram::rekey(&st, device.0, &client.public_key_b64);
+                if rekeyed.is_none() {
+                    // Never the plain token here: this answer is readable to whoever saw the connection code.
+                    if let Err(e) = st.db.revoke_paired_client(&client.id) {
+                        tracing::error!("telegram: a device without a key was not revoked: {e:#}");
+                    }
+                    return err_resp(StatusCode::INTERNAL_SERVER_ERROR, "Не удалось создать ключ связи. Покажите новый код");
+                }
             }
             // The token is shown exactly once, in this response.
             let mut out = serde_json::to_value(&client).unwrap_or_default();

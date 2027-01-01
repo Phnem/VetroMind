@@ -409,6 +409,11 @@ pub fn new_exchange() -> ([u8; 32], String) {
     (secret, B64.encode(public.as_bytes()))
 }
 
+/// Whether [`exchange_key`] can work with this public key.
+pub fn usable_public(their_public: &str) -> bool {
+    exchange_key(&[0; 32], new_exchange().0, their_public).is_ok()
+}
+
 /// The key both sides move to. Whoever saw the connection code knows `code_psk` but neither secret.
 pub fn exchange_key(code_psk: &[u8; 32], secret: [u8; 32], their_public: &str) -> Result<[u8; 32]> {
     let public: [u8; 32] = B64.decode(their_public)?.try_into().map_err(|_| anyhow!("a public key is 32 bytes"))?;
@@ -450,8 +455,19 @@ pub fn readable(psk: &[u8; 32], packet: &[u8]) -> bool {
     open(&cipher(psk, false), packet, now_ms()).is_ok()
 }
 
+/// Session and number of the newest packet taken under a key. They only grow.
+pub type Mark = (u64, u64);
+
 /// The host end for one client device. Returns where to put that device's packets, and the streams it opens.
-pub fn host_link(psk: &[u8; 32], wire: mpsc::Sender<Vec<u8>>) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<DuplexStream>) {
+///
+/// Telegram may hand out a packet again after the host restarts, and so may whoever holds the device's bot. `seen` is
+/// the newest packet taken under this key before; `record` keeps each new mark, before the packet has any effect.
+pub fn host_link(
+    psk: &[u8; 32],
+    wire: mpsc::Sender<Vec<u8>>,
+    mut seen: Option<Mark>,
+    mut record: impl FnMut(Mark) + Send + 'static,
+) -> (mpsc::Sender<Vec<u8>>, mpsc::Receiver<DuplexStream>) {
     let mut mux = mux(psk, true, 0, wire);
     let aead = cipher(psk, false);
     let (inbound, mut packets) = mpsc::channel::<Vec<u8>>(64);
@@ -460,6 +476,12 @@ pub fn host_link(psk: &[u8; 32], wire: mpsc::Sender<Vec<u8>>) -> (mpsc::Sender<V
         while let Some(packet) = packets.recv().await {
             match open(&aead, &packet, now_ms()) {
                 Ok(packet) => {
+                    let mark = (packet.session, packet.seq);
+                    if seen.is_some_and(|seen| mark <= seen) {
+                        continue;
+                    }
+                    seen = Some(mark);
+                    record(mark);
                     for stream in mux.receive(packet) {
                         if accept.send(stream).await.is_err() {
                             return;
@@ -640,6 +662,8 @@ mod tests {
         assert_eq!(open_text(&client, &sealed).unwrap(), "access");
         assert!(open_text(&KEY, &sealed).is_err(), "the old key reads nothing");
         assert!(exchange_key(&KEY, client_secret, &encode_key(&[0; 32])).is_err());
+        assert!(usable_public(&host_public));
+        assert!(!usable_public(&encode_key(&[0; 32])) && !usable_public("") && !usable_public("AAAA"));
     }
 
     /// Two links joined back to back; the host echoes every stream. `sent` counts the client's packets.
@@ -647,7 +671,7 @@ mod tests {
         let (client_wire, mut from_client) = mpsc::channel::<Vec<u8>>(1);
         let (host_wire, mut from_host) = mpsc::channel::<Vec<u8>>(1);
         let (to_client, client_inbound) = mpsc::channel(64);
-        let (to_host, mut streams) = host_link(&KEY, host_wire);
+        let (to_host, mut streams) = host_link(&KEY, host_wire, None, |_| {});
         let sent = Arc::new(Mutex::new(0));
         let count = sent.clone();
         tokio::spawn(async move {
@@ -726,6 +750,32 @@ mod tests {
         assert!(host.receive(packet(1, 2)).is_empty(), "replay");
         let _third = host.receive(packet(3, 3));
         assert_eq!(host.streams.keys().copied().collect::<Vec<_>>(), [3], "the gap dropped stream 1");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_packet_from_before_the_restart_opens_nothing() {
+        let packet = |session, seq| {
+            seal(&cipher(&KEY, false), session, seq, &[Frame { kind: OPEN, stream: 1, data: Vec::new() }])
+        };
+        let marks = Arc::new(Mutex::new(Vec::new()));
+        let link = |seen| {
+            let marks = marks.clone();
+            host_link(&KEY, mpsc::channel(8).0, seen, move |mark| marks.lock().unwrap().push(mark))
+        };
+        let (inbound, mut streams) = link(None);
+        inbound.send(packet(100, 7)).await.unwrap();
+        assert!(streams.recv().await.is_some());
+        let last = *marks.lock().unwrap().last().unwrap();
+        assert_eq!(last, (100, 7));
+
+        let (inbound, mut streams) = link(Some(last));
+        for (session, seq) in [(100, 7), (100, 6), (99, 50)] {
+            inbound.send(packet(session, seq)).await.unwrap();
+        }
+        assert!(tokio::time::timeout(Duration::from_secs(5), streams.recv()).await.is_err(), "replay");
+        inbound.send(packet(100, 8)).await.unwrap();
+        assert!(streams.recv().await.is_some(), "the same run of the client goes on");
+        assert_eq!(*marks.lock().unwrap(), [(100, 7), (100, 8)]);
     }
 
     #[test]

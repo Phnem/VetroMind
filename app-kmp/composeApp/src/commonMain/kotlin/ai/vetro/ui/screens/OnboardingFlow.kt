@@ -761,6 +761,8 @@ private fun ConnectHeroStep(
                     token = record.accessToken.orEmpty()
                     probe.close()
                     val hostPublic = record.tgPublicKey
+                    // Through Telegram the access comes only under a new key; without one the code would stay as good as it.
+                    check(hostPublic != null || parsed.lanUrl != TUNNEL_ONLY_ADDRESS) { "the host gave no key of its own" }
                     if (hostPublic != null) {
                         // From here on the link uses a key the connection code does not reveal.
                         val finished = Json.parseToJsonElement(

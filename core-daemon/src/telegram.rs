@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 use vetro_tunnel::tg::{
-    encode_key, exchange_key, host_link, new_exchange, readable, sender_is, spawn_sender, Bot, PairingCode, TgRoute,
+    encode_key, exchange_key, host_link, new_exchange, readable, sender_is, spawn_sender, Bot, Mark, PairingCode, TgRoute,
 };
 use vetro_tunnel::TunnelConfig;
 
@@ -65,6 +65,48 @@ pub struct Hub {
     /// Username suggested for the bot being created, and when.
     pending: Mutex<Option<(String, Instant)>>,
     error: Mutex<String>,
+}
+
+/// The newest packet taken under each key, kept across restarts so that an old one is not obeyed twice.
+mod marks {
+    use super::*;
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+
+    /// Packets expire after minutes, so a mark nobody has touched for a day guards nothing.
+    const KEEP_MS: i64 = 24 * 60 * 60 * 1000;
+    static FILE: Mutex<()> = Mutex::new(());
+
+    #[derive(Serialize, Deserialize)]
+    struct Entry {
+        mark: Mark,
+        at_ms: i64,
+    }
+
+    fn name(psk: &[u8; 32]) -> String {
+        hex::encode(Sha256::digest(psk))
+    }
+
+    fn read(data: &Path) -> HashMap<String, Entry> {
+        std::fs::read(data.join("telegram_seen.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn last(data: &Path, psk: &[u8; 32]) -> Option<Mark> {
+        let _lock = FILE.lock().unwrap();
+        read(data).get(&name(psk)).map(|e| e.mark)
+    }
+
+    pub fn record(data: &Path, psk: &[u8; 32], mark: Mark) -> Result<()> {
+        let _lock = FILE.lock().unwrap();
+        let now = chrono::Utc::now().timestamp_millis();
+        let mut all = read(data);
+        all.retain(|_, e| now - e.at_ms < KEEP_MS);
+        all.insert(name(psk), Entry { mark, at_ms: now });
+        let tmp = data.join("telegram_seen.tmp");
+        std::fs::write(&tmp, serde_json::to_vec(&all)?)?;
+        std::fs::rename(&tmp, data.join("telegram_seen.json"))?;
+        Ok(())
+    }
 }
 
 fn load<T: DeserializeOwned>(state: &AppState, key: &str) -> Option<T> {
@@ -150,7 +192,12 @@ fn attach(state: &Arc<AppState>, host: &Host, slot: usize, device: &Device) {
 
 fn open_link(state: &Arc<AppState>, host: &Host, slot: usize, device: &Device, psk: &[u8; 32]) -> mpsc::Sender<Vec<u8>> {
     let wire = spawn_sender(Bot::new(host.token.clone()), device.username.clone());
-    let (inbound, mut streams) = host_link(psk, wire);
+    let (data, key) = (state.paths.data_dir.clone(), *psk);
+    let (inbound, mut streams) = host_link(psk, wire, marks::last(&data, psk), move |mark| {
+        if let Err(e) = marks::record(&data, &key, mark) {
+            tracing::warn!("telegram: the last packet was not written down: {e:#}");
+        }
+    });
     let serving = state.clone();
     tokio::spawn(async move {
         while let Some(stream) = streams.recv().await {
@@ -398,6 +445,18 @@ async fn new_code(State(st): State<Arc<AppState>>, ConnectInfo(addr): ConnectInf
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marks_survive_a_restart_and_belong_to_one_key() {
+        let data = tempfile::tempdir().unwrap();
+        let (one, two) = ([1u8; 32], [2u8; 32]);
+        assert_eq!(marks::last(data.path(), &one), None);
+        marks::record(data.path(), &one, (5, 9)).unwrap();
+        marks::record(data.path(), &two, (6, 1)).unwrap();
+        marks::record(data.path(), &one, (5, 10)).unwrap();
+        assert_eq!(marks::last(data.path(), &one), Some((5, 10)));
+        assert_eq!(marks::last(data.path(), &two), Some((6, 1)));
+    }
 
     #[test]
     fn only_the_owner_adds_devices_and_only_while_adding() {

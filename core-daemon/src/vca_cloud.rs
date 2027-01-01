@@ -39,6 +39,21 @@ const BOOK_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// The relay forgets a channel after this.
 const LIFETIME_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 const TICK: Duration = Duration::from_secs(3);
+/// The same book as over HTTP, sealed: nonce and tag on top.
+const BOOK_LIMIT: usize = vca::BODY_LIMIT + 12 + 16;
+const LISTING_LIMIT: usize = 1024 * 1024;
+
+/// The body of an answer, or `None` as soon as it turns out longer than `limit`, whatever its headers say.
+async fn read_up_to(mut answer: reqwest::Response, limit: usize) -> Result<Option<Vec<u8>>> {
+    let mut body = Vec::new();
+    while let Some(chunk) = answer.chunk().await? {
+        if body.len() + chunk.len() > limit {
+            return Ok(None);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(Some(body))
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Session {
@@ -203,12 +218,14 @@ impl Channel<'_> {
         if answer.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        Ok(Some(answer.error_for_status()?.json::<Listing>().await?.objects))
+        let body = read_up_to(answer.error_for_status()?, LISTING_LIMIT).await?.ok_or_else(|| anyhow!("the listing is too long"))?;
+        Ok(Some(serde_json::from_slice::<Listing>(&body)?.objects))
     }
 
-    async fn get(&self, name: &str) -> Result<Vec<u8>> {
-        let blob = self.request(reqwest::Method::GET, name).send().await?.error_for_status()?.bytes().await?;
-        self.keys.open(name, &blob)
+    /// `None` when the object is longer than `limit`.
+    async fn get(&self, name: &str, limit: usize) -> Result<Option<Vec<u8>>> {
+        let answer = self.request(reqwest::Method::GET, name).send().await?.error_for_status()?;
+        read_up_to(answer, limit).await?.map(|blob| self.keys.open(name, &blob)).transpose()
     }
 
     async fn put(&self, name: &str, plain: &[u8]) -> Result<()> {
@@ -259,10 +276,16 @@ async fn tick(data: &Path, http: &reqwest::Client, base: &str, id: &str, sent: &
     }
 
     let Some(job_id) = session.job_id.clone() else {
-        if !listing.contains_key("book") {
+        let Some(size) = listing.get("book") else {
             return Ok(if age < BOOK_WAIT_MS { Tick::Wait } else { finish(data, id, &session) });
-        }
-        let plain = channel.get("book").await?;
+        };
+        let plain = if *size > BOOK_LIMIT as u64 { None } else { channel.get("book", BOOK_LIMIT).await? };
+        let Some(plain) = plain else {
+            // Over first, so that it is not fetched again whatever happens to the answer.
+            let over = finish(data, id, &session);
+            let _ = channel.put("status", &refusal("Книга слишком большая")).await;
+            return Ok(over);
+        };
         let made = serde_json::from_slice::<Book>(&plain)
             .map_err(|_| "Телефон прислал непонятную книгу".to_string())
             .and_then(|book| vca::create(data, &book).map_err(|(_, message)| message));
@@ -411,6 +434,32 @@ mod tests {
         let blob = hex::decode("070707070707070707070707ee6928e9c0a52a39244c0de3332bab799486d8ce56").unwrap();
         assert_eq!(keys.open("book", &blob).unwrap(), b"hello");
         assert!(keys.open("status", &blob).is_err());
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_read_only_up_to_its_limit() {
+        vetro_tunnel::install_crypto_provider();
+        let objects: Objects = Arc::new(Mutex::new(Some(BTreeMap::from([("book".to_string(), vec![7u8; 100_000])]))));
+        let url = format!("{}/v1/channels/x/book", fake_relay(objects).await);
+        let get = || async { reqwest::get(&url).await.unwrap() };
+        assert_eq!(read_up_to(get().await, 100_000).await.unwrap().unwrap().len(), 100_000);
+        assert!(read_up_to(get().await, 99_999).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn a_book_that_is_too_big_ends_the_session() {
+        vetro_tunnel::install_crypto_provider();
+        let data = tempfile::tempdir().unwrap();
+        let data = data.path();
+        let objects: Objects = Arc::new(Mutex::new(Some(BTreeMap::from([("book".to_string(), vec![7u8; BOOK_LIMIT + 1])]))));
+        let base = fake_relay(objects.clone()).await;
+        let (id, _, _) = current_code(data, 1_000, "PC").unwrap();
+        let keys = Keys::of(&sessions(data)[0].1.secret).unwrap();
+        let over = tick(data, &reqwest::Client::new(), &base, &id, &mut Vec::new(), 2_000).await.unwrap();
+        assert_eq!(over, Tick::Over);
+        assert!(!path(data, &id).exists());
+        let status = objects.lock().unwrap().as_ref().unwrap()["status"].clone();
+        assert!(String::from_utf8(keys.open("status", &status).unwrap()).unwrap().contains("failed"));
     }
 
     #[tokio::test]

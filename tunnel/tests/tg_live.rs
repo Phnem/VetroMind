@@ -24,7 +24,7 @@ async fn streams_travel_between_two_bots() {
     let (host_name, client_name) = (username(&host).await, username(&Bot::new(client_token.clone())).await);
     let psk = [42u8; 32];
 
-    let (to_host, mut streams) = host_link(&psk, spawn_sender(host.clone(), client_name.clone()));
+    let (to_host, mut streams) = host_link(&psk, spawn_sender(host.clone(), client_name.clone()), None, |_| {});
     tokio::spawn(async move {
         let mut offset = 0;
         loop {

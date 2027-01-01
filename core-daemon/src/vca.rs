@@ -33,7 +33,7 @@ pub const SCOPE: &str = "vca";
 const MAX_CHUNK_CHARS: usize = 600;
 const MAX_CHAPTERS: usize = 400;
 const MAX_BOOK_CHARS: usize = 4_000_000;
-const BODY_LIMIT: usize = 32 * 1024 * 1024;
+pub(crate) const BODY_LIMIT: usize = 32 * 1024 * 1024;
 const SAMPLE_RATE: u32 = 24_000;
 const OPUS_BITRATE: i32 = 32_000;
 /// Silence between two chunks of a chapter.
