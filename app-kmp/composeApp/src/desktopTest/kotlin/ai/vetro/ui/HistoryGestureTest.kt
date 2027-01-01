@@ -89,6 +89,23 @@ class HistoryGestureTest {
             swipeRight()
             assertEquals(NavSection.Chat, section)
             assertTrue(history)
+            // A slow pull, with the finger at rest before it lifts: a quarter of the screen is enough, a touch is not.
+            fun pull(from: Float, to: Float) {
+                event(PointerEventType.Press, from)
+                for (i in 1..30) event(PointerEventType.Move, from + (to - from) * i / 30)
+                repeat(12) { event(PointerEventType.Move, to) }
+                event(PointerEventType.Release, to)
+                frames(68)
+            }
+            pull(230f, 140f)
+            assertFalse(history)
+            pull(230f, 190f)
+            assertEquals(NavSection.Chat, section)
+            pull(230f, 140f)
+            assertEquals(NavSection.System, section)
+            pull(140f, 230f)
+            assertEquals(NavSection.Chat, section)
+            assertFalse(history)
         } finally { scene.close() }
     }
 

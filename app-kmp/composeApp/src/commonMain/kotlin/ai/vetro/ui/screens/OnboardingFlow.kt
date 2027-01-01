@@ -31,6 +31,7 @@ import ai.vetro.ui.components.rememberOnboardingHeroBitmap
 import ai.vetro.ui.i18n.EnStrings
 import ai.vetro.ui.i18n.RuStrings
 import ai.vetro.ui.motion.MotionTokens
+import ai.vetro.ui.motion.easyPageFling
 import ai.vetro.ui.motion.vetroClickable
 import ai.vetro.hostOrigin
 import ai.vetro.hostFailureHint
@@ -517,6 +518,7 @@ private fun LanguageSwipeStep(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             HorizontalPager(
                 state = pagerState,
+                flingBehavior = easyPageFling(pagerState),
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
             ) { page ->
                 val (_, codeLabel, fullName) = options[page]
@@ -629,6 +631,7 @@ private fun ThemeSwipeStep(
             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
             HorizontalPager(
                 state = pagerState,
+                flingBehavior = easyPageFling(pagerState),
                 modifier = Modifier.widthIn(max = 520.dp).fillMaxWidth(),
             ) { page ->
                 val darkCard = page == 0

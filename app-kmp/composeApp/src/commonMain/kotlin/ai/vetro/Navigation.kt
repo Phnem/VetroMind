@@ -5,7 +5,6 @@ import ai.vetro.ui.design.NextMenuPart
 import ai.vetro.ui.design.NextRail
 import ai.vetro.ui.design.RailItem
 import ai.vetro.ui.design.isNext
-import androidx.compose.foundation.pager.PagerDefaults
 import kotlin.math.roundToInt
 import ai.vetro.ui.design.Icon
 import ai.vetro.ui.design.Text
@@ -180,8 +179,7 @@ internal fun SectionPager(
             // While Back takes a page away, Chat has to be there under it, however far it is.
             beyondViewportPageCount = if (peeling) PhoneSections.size else 1,
             overscrollEffect = if (next) rememberOverscrollEffect() else null,
-            flingBehavior = if (next) PagerDefaults.flingBehavior(pager, snapAnimationSpec = MotionTokens.push())
-                else PagerDefaults.flingBehavior(pager),
+            flingBehavior = if (next) easyPageFling(pager, MotionTokens.push()) else easyPageFling(pager),
         ) { index ->
             Box(Modifier.fillMaxSize()
                 // History lies on top of Chat although its index is lower.
