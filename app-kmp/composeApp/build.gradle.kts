@@ -20,6 +20,8 @@ kotlin {
     jvm("desktop") {
         compilerOptions {
             jvmTarget.set(JvmTarget.JVM_17)
+            // Plain classes instead of ones that Java makes on the first call: WarmClasses can load them ahead.
+            freeCompilerArgs.addAll("-Xlambdas=class", "-Xsam-conversions=class", "-Xstring-concat=inline")
         }
     }
 
@@ -72,8 +74,8 @@ android {
         applicationId = "ai.vetro.mind"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "1.2.1-Alpha"
+        versionCode = 28
+        versionName = "1.2.2-Alpha"
     }
 
     compileOptions {
@@ -134,7 +136,7 @@ compose.desktop {
                 menuGroup = "Vetro Mind"
                 shortcut = true
                 upgradeUuid = "9f6a4b1e-3c7d-4a82-9e15-0b4f2d8c7a21"
-                msiPackageVersion = "1.2.1"
+                msiPackageVersion = "1.2.2"
             }
             linux {
                 iconFile.set(project.file("icons/vetro-mind.png"))
@@ -151,7 +153,7 @@ compose.desktop {
                         <string>Vetro Mind records dictation and sends it to your connected PC to prepare a draft.</string>
                     """.trimIndent()
                 }
-                dmgPackageVersion = "1.2.1"
+                dmgPackageVersion = "1.2.2"
             }
         }
     }

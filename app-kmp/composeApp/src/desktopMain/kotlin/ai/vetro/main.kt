@@ -65,6 +65,7 @@ private suspend fun hostIsIdle(client: VetroHostClient, ownsHost: Boolean): Bool
 fun main(args: Array<String>) {
     // A newer version already in place: this program only passes the start on to it.
     if (SilentInstall.current.handOff(args.toList())) return
+    WarmClasses.start()
     runApp(startHidden = "--hidden" in args)
 }
 

@@ -36,6 +36,43 @@ class DesktopTour {
     private val missing = mutableListOf<String>()
     private var mouse = Point(680, 420)
 
+    /** How long the window did not answer during a step, and what its thread was busy with (`VETRO_TOUR_TIMES=1`). */
+    private inner class Stalls : Thread("stalls") {
+        private val stops = mutableListOf<Long>()
+        private val stacks = mutableListOf<Array<StackTraceElement>>()
+
+        init { isDaemon = true }
+
+        override fun run() {
+            var ui: Thread? = null
+            EventQueue.invokeAndWait { ui = currentThread() }
+            while (true) {
+                val asked = System.nanoTime()
+                val answered = java.util.concurrent.CountDownLatch(1)
+                EventQueue.invokeLater { answered.countDown() }
+                val seen = mutableListOf<Array<StackTraceElement>>()
+                while (!answered.await(3, java.util.concurrent.TimeUnit.MILLISECONDS)) seen += ui!!.stackTrace
+                val took = (System.nanoTime() - asked) / 1_000_000
+                if (took >= 25) synchronized(stops) { stops += took; stacks += seen }
+                sleep(2)
+            }
+        }
+
+        fun report(step: String) = synchronized(stops) {
+            println("STALL ${stops.maxOrNull() ?: 0} ms longest, ${stops.sum()} ms in ${stops.size}: $step")
+            val all = stacks.size.coerceAtLeast(1)
+            fun top(title: String, count: Int, names: (Array<StackTraceElement>) -> Collection<String>) =
+                stacks.flatMap { names(it).toSet() }.groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(count)
+                    .forEach { println("STALL   $title ${it.value * 100 / all}% ${it.key}") }
+            if ((stops.maxOrNull() ?: 0) >= 50) {
+                top("leaf", 6) { s -> listOfNotNull(s.firstOrNull()?.let { "${it.className}.${it.methodName}" }) }
+                top("ours", 12) { s -> s.filter { it.className.startsWith("ai.vetro") && "DesktopTour" !in it.className }.map { "${it.className}.${it.methodName}:${it.lineNumber}" } }
+                top("load", 1) { s -> if (s.any { it.className.endsWith("ClassLoader") || it.methodName == "linkCallSite" }) listOf("class loading") else emptyList() }
+            }
+            stops.clear(); stacks.clear()
+        }
+    }
+
     private fun tell(text: String) {
         val bytes = text.toByteArray()
         socket.send(DatagramPacket(bytes, bytes.size, InetAddress.getLoopbackAddress(), film!!))
@@ -138,6 +175,7 @@ class DesktopTour {
         val until = System.currentTimeMillis() + 40_000
         while (Window.getWindows().none { it is ComposeWindow && it.isShowing }) { check(System.currentTimeMillis() < until); Thread.sleep(100) }
         tell("window ${ProcessHandle.current().pid()}")
+        val stalls = if (System.getenv("VETRO_TOUR_TIMES") == "1") Stalls().apply { start() } else null
         // Steps are lines of a plain file, so the walk can be changed without building.
         File(System.getenv("VETRO_TOUR_STEPS")).readLines().map { it.substringBefore("//").trim() }.filter { it.isNotEmpty() }.forEach { step ->
             val (verb, rest) = (step.split(' ', limit = 2) + "").let { it[0] to it[1] }
@@ -151,6 +189,7 @@ class DesktopTour {
                 "shot" -> shot(rest)
                 else -> error("Unknown step: $step")
             }
+            stalls?.report(step)
         }
         tell("end")
         assertEquals(emptyList(), missing, "Not found on the screen")

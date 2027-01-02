@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 /// Same as AppMeta.VERSION in the app.
-pub const APP_VERSION: &str = "1.2.1-Alpha";
+pub const APP_VERSION: &str = "1.2.2-Alpha";
 
 /// How the host names itself when it fetches for someone. Its own API refuses this name, so a page or a file
 /// asked for at the host's address never passes for a program on this computer.

@@ -4,12 +4,12 @@
 $ErrorActionPreference = 'Stop'
 # VETRO_BUILD: another build folder, for when an app started from the usual one keeps its files busy.
 $build = if ($env:VETRO_BUILD) { $env:VETRO_BUILD } else { Join-Path $PSScriptRoot 'app-kmp\composeApp\build' }
-$out = Join-Path $PSScriptRoot 'app-kmp\build\release-121'
+$out = Join-Path $PSScriptRoot 'app-kmp\build\release-122'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
-$base = Join-Path $out 'Vetro-Mind-1.2.1-Alpha'
+$base = Join-Path $out 'Vetro-Mind-1.2.2-Alpha'
 $msi = "$base-windows.msi"
 $exe = "$base-windows-setup.exe"
-Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-1.2.1.msi" -Destination $msi -Force
+Copy-Item -LiteralPath "$build\compose\binaries\main\msi\Vetro Mind-1.2.2.msi" -Destination $msi -Force
 Copy-Item -LiteralPath "$build\outputs\apk\release\composeApp-release.apk" -Destination "$base-android-signed.apk" -Force
 
 # Use the WiX ExitDialog already present in the jpackage MSI. This also serves the in-app updater.
@@ -47,7 +47,7 @@ if ($LASTEXITCODE) { throw 'Setup compiler failed' }
 # What an installed app takes for a silent update: the program folder itself, and a signature the app checks
 # against the key built into it. The private key is not in the repository.
 # A hotfix is tagged ".N": apps before the first one do not read "_Hotfix" and would pass the release over.
-$tag = 'v1.2.1-Alpha'
+$tag = 'v1.2.2-Alpha'
 $key = if ($env:VETRO_UPDATE_KEY) { $env:VETRO_UPDATE_KEY } else { Join-Path $PSScriptRoot 'app-kmp\update-signing.key' }
 if (-not (Test-Path -LiteralPath $key)) { throw "Missing update signing key: $key (set VETRO_UPDATE_KEY)" }
 $app = "$build\compose\binaries\main\app\Vetro Mind"
