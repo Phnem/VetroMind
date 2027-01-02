@@ -886,6 +886,13 @@ pub fn encode_opus(pcm: &[i16]) -> Result<Vec<u8>> {
 
 /// The other way round, for the PC app: its sound system plays WAV only.
 pub fn decode_opus(file: &[u8]) -> Result<Vec<i16>> {
+    decode_within(file, MAX_DECODED)
+}
+
+/// Half an hour, more than any show lasts. A small file can unpack into gigabytes of silence.
+const MAX_DECODED: usize = SAMPLE_RATE as usize * 30 * 60;
+
+fn decode_within(file: &[u8], limit: usize) -> Result<Vec<i16>> {
     struct Decoder(*mut unsafe_libopus::OpusDecoder);
     impl Drop for Decoder {
         fn drop(&mut self) {
@@ -918,6 +925,9 @@ pub fn decode_opus(file: &[u8]) -> Result<Vec<i16>> {
         };
         if samples < 0 {
             bail!("opus_decode: {samples}");
+        }
+        if pcm.len() + samples as usize > limit {
+            bail!("Запись слишком длинная");
         }
         pcm.extend_from_slice(&frame[..samples as usize]);
     }
@@ -1054,6 +1064,7 @@ mod tests {
         assert!(same / all > 0.9, "aligned with the original: {}", same / all);
         assert_eq!(wav_samples(&wav_file(&pcm)).unwrap(), pcm);
         assert!(decode_opus(b"nonsense").is_err());
+        assert!(decode_within(&encode_opus(&pcm).unwrap(), pcm.len() / 2).is_err(), "a recording over the limit");
     }
 
     /// The request a phone would make through the tunnel: a remote peer, so only its token speaks for it.
