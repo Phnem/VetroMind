@@ -170,7 +170,8 @@ internal fun ChatHistoryPage(
         Column(Modifier.fillMaxSize().padding(horizontal = if (next) 8.dp else 16.dp)) {
             Row(aside.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = spacedBy(6.dp)) {
-                Text(if (en) "Chat history" else "История чатов", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
+                // The narrow drawer of the new design has no room for the long title beside its buttons.
+                Text(if (desktop && next) strings.navChat else if (en) "Chat history" else "История чатов", color = c.textPrimary, fontWeight = FontWeight.SemiBold, fontSize = 22.sp,
                     maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).padding(start = 6.dp))
                 if (desktop && openMcp != null) VetroSecondaryButton("MCP", openMcp, height = 42.dp)
                 VetroIconAction(MindIcons.Search, search, { if (searching) resetSearch() else searching = true },

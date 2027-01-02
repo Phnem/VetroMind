@@ -11,9 +11,13 @@ import ai.vetro.ui.design.spacedBy
 import ai.vetro.ui.i18n.vetroStrings
 import ai.vetro.ui.theme.LocalVetroColors
 import android.Manifest
+import android.content.Context
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -29,6 +33,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.ImageSearch
 import androidx.compose.material.icons.rounded.QrCodeScanner
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -63,6 +68,9 @@ import com.google.zxing.PlanarYUVLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 actual val isLiveCameraQrSupported: Boolean = true
 
@@ -106,16 +114,42 @@ actual fun QrScannerOverlay(
         }
     }
 
+    // A screenshot works where the camera cannot: the PC may be on this very screen, through a remote desktop.
+    val scope = rememberCoroutineScope()
+    var reading by remember { mutableStateOf(false) }
+    var fromPicture by remember { mutableStateOf<String?>(null) }
+    val pictures = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        invalidHint = null
+        reading = true
+        scope.launch {
+            val code = withContext(Dispatchers.Default) { decodeQrFromUri(context, uri) }
+            reading = false
+            when {
+                code == null -> invalidHint = strings.qrNotFoundInImage
+                parsePairingInput(code) == null -> invalidHint = strings.qrInvalidCode
+                else -> fromPicture = code
+            }
+        }
+    }
+    val openPicture = { if (!reading) pictures.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    // The camera page tells the code itself, once its own picture is gone.
+    if (!(isNext && hasPermission)) LaunchedEffect(fromPicture) { fromPicture?.let(onScanned) }
+    val problem = if (reading) strings.qrReadingImage else invalidHint
+
     val connectByLink = {
         if (parsePairingInput(manualUri) != null) onScanned(manualUri)
         else invalidHint = strings.qrInvalidCode
     }
 
     if (isNext) {
-        if (hasPermission) NextScanner(strings.qrScannerTitle, strings.qrScannerHint, strings.close, onScanned, onDismiss) { CameraFeed(it) }
+        if (hasPermission) NextScanner(
+            strings.qrScannerTitle, problem ?: strings.qrScannerHint, strings.close, onScanned, onDismiss,
+            strings.loadQrImageAction, openPicture, fromPicture,
+        ) { CameraFeed(it) }
         else NextLinkSheet(
             strings.qrCameraDeniedTitle, strings.qrCameraDeniedBody, strings.qrGrantPermission, Icons.Rounded.QrCodeScanner,
-            { launcher.launch(Manifest.permission.CAMERA) }, manualUri, { manualUri = it; invalidHint = null }, invalidHint, connectByLink, onDismiss,
+            { launcher.launch(Manifest.permission.CAMERA) }, manualUri, { manualUri = it; invalidHint = null }, problem, connectByLink, onDismiss, openPicture,
         )
         return
     }
@@ -155,22 +189,40 @@ actual fun QrScannerOverlay(
                 )
             }
 
-            // Bottom pill hint
+            // Bottom pill hint, and the way in for a saved picture
+            Column(
+                modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 36.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = spacedBy(14.dp),
+            ) {
             Box(
                 modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(horizontal = 24.dp, vertical = 36.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Color(0xCC14161A))
                     .border(1.dp, Color.White.copy(alpha = 0.16f), RoundedCornerShape(24.dp))
                     .padding(horizontal = 20.dp, vertical = 14.dp),
             ) {
                 Text(
-                    text = invalidHint ?: strings.qrScannerHint,
+                    text = problem ?: strings.qrScannerHint,
                     color = Color.White.copy(alpha = 0.92f),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
                 )
+            }
+            Row(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xCC14161A))
+                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                    .clickable(onClick = openPicture)
+                    .padding(horizontal = 20.dp),
+                horizontalArrangement = spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Rounded.ImageSearch, null, tint = Color.White, modifier = Modifier.size(20.dp))
+                Text(strings.loadQrImageAction, color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+            }
             }
         } else {
             // Permission denied / fallback UI
@@ -211,6 +263,11 @@ actual fun QrScannerOverlay(
                 ) {
                     Text(strings.qrGrantPermission, color = colors.textOnAccent)
                 }
+                TextButton(onClick = openPicture) {
+                    Icon(Icons.Rounded.ImageSearch, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(strings.loadQrImageAction)
+                }
                 HorizontalDivider(color = colors.separator)
                 ai.vetro.ui.components.SpringyOutlinedField(
                     value = manualUri,
@@ -220,8 +277,8 @@ actual fun QrScannerOverlay(
                     placeholder = { Text(strings.qrPasteUriFallback, fontSize = 13.sp) },
                     shape = androidx.compose.foundation.shape.CircleShape,
                 )
-                if (invalidHint != null) {
-                    Text(invalidHint!!, color = colors.danger, fontSize = 12.sp)
+                if (problem != null) {
+                    Text(problem, color = colors.danger, fontSize = 12.sp)
                 }
                 Button(
                     onClick = connectByLink,
@@ -271,6 +328,20 @@ actual fun QrScannerOverlay(
         }
     }
 }
+
+/** The code in a picked picture. A large photo is opened reduced, so it cannot use up the memory. */
+private fun decodeQrFromUri(context: Context, uri: Uri): String? = runCatching {
+    val size = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, size) }
+    val options = BitmapFactory.Options().apply {
+        inSampleSize = 1
+        while (maxOf(size.outWidth, size.outHeight) / inSampleSize > QR_PICTURE_SIDE) inSampleSize *= 2
+    }
+    val picture = context.contentResolver.openInputStream(uri).use { BitmapFactory.decodeStream(it, null, options) } ?: return null
+    val pixels = IntArray(picture.width * picture.height)
+    picture.getPixels(pixels, 0, picture.width, 0, 0, picture.width, picture.height)
+    decodeQrPixels(pixels, picture.width, picture.height).also { picture.recycle() }
+}.getOrNull()
 
 /** The live picture; [onScanned] is told the first code in it, once. */
 @Composable

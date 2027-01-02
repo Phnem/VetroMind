@@ -184,6 +184,7 @@ data class VetroStrings(
     val qrInvalidCode: String,
     val qrPickImageTitle: String,
     val qrNotFoundInImage: String,
+    val qrReadingImage: String,
 )
 
 val EnStrings = VetroStrings(
@@ -346,14 +347,15 @@ val EnStrings = VetroStrings(
     qrExpired = "Code expired — generate a new one",
     qrLanHint = "Make sure your phone is on the same Wi-Fi and LAN remote access is enabled.",
     qrScannerTitle = "Scan Host QR Code",
-    qrScannerHint = "Point your camera at the QR code shown in Vetro Mind on your PC",
+    qrScannerHint = "Point your camera at the QR code shown in Vetro Mind on your PC, or open a screenshot of it",
     qrCameraDeniedTitle = "Camera permission needed",
-    qrCameraDeniedBody = "Allow camera access to scan the host QR code, or paste the pairing URI below.",
+    qrCameraDeniedBody = "Allow camera access to scan the host QR code, open a screenshot of it, or paste the pairing URI below.",
     qrGrantPermission = "Allow Camera",
     qrPasteUriFallback = "Paste pairing URI (vetromind://…)",
     qrInvalidCode = "Not a valid Vetro Mind pairing QR code",
     qrPickImageTitle = "Select a QR code image (PNG/JPG)",
     qrNotFoundInImage = "No QR code found in the selected image",
+    qrReadingImage = "Looking for a QR code in the image…",
 )
 
 val RuStrings = VetroStrings(
@@ -399,7 +401,7 @@ val RuStrings = VetroStrings(
     roleRemoteSubtitle = "Отсканируйте QR-код на десктопном хосте или введите его LAN-адрес.",
     androidRemoteNote = "Android подключается к вашему ПК с Vetro Mind или облачным воркерам.",
     scanQrAction = "Сканировать QR-код",
-    loadQrImageAction = "Открыть фото QR",
+    loadQrImageAction = "Открыть снимок QR",
     manualAddressLabel = "Адрес хоста",
     manualAddressHint = "http://192.168.1.42:11435",
     invalidAddressError = "Введите корректный адрес http:// или https://",
@@ -516,14 +518,15 @@ val RuStrings = VetroStrings(
     qrExpired = "Срок истёк — сгенерируйте новый",
     qrLanHint = "Убедитесь, что смартфон в той же Wi-Fi сети, а LAN-доступ включён.",
     qrScannerTitle = "Сканирование QR-кода",
-    qrScannerHint = "Наведите камеру на QR-код в приложении Vetro Mind на ПК",
+    qrScannerHint = "Наведите камеру на QR-код в приложении Vetro Mind на ПК или откройте его снимок",
     qrCameraDeniedTitle = "Нужен доступ к камере",
-    qrCameraDeniedBody = "Разрешите доступ к камере для сканирования QR или вставьте ссылку сопряжения ниже.",
+    qrCameraDeniedBody = "Разрешите доступ к камере, откройте снимок QR-кода или вставьте ссылку сопряжения ниже.",
     qrGrantPermission = "Разрешить камеру",
     qrPasteUriFallback = "Вставить ссылку сопряжения (vetromind://…)",
     qrInvalidCode = "Это не QR-код сопряжения Vetro Mind",
     qrPickImageTitle = "Выберите изображение с QR-кодом (PNG/JPG)",
     qrNotFoundInImage = "На выбранном изображении QR-код не найден",
+    qrReadingImage = "Ищу QR-код на снимке…",
 )
 
 fun stringsFor(code: String): VetroStrings = when (code.lowercase()) {

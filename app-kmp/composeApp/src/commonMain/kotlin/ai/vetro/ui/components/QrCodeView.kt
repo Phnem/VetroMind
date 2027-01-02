@@ -2,6 +2,7 @@ package ai.vetro.ui.components
 
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import ai.vetro.ui.theme.VetroStack
 import ai.vetro.ui.design.ButtonRow
 import ai.vetro.ui.design.isNext
 import ai.vetro.ui.design.Icon
@@ -43,6 +44,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -159,6 +161,7 @@ fun PairingQrDialog(
     BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
+            .zIndex(VetroStack.Sheet)
             .background(colors.scrim)
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },

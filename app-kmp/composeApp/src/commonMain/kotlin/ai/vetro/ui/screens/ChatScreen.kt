@@ -148,6 +148,7 @@ internal fun ChatScreen(
     isStreaming: Boolean,
     onStopGeneration: (() -> Unit)?,
     runningModels: List<RunningModelInfo>,
+    shows: ShowDesk? = null,
     selectedModelId: String?,
     onSelectModel: (String) -> Unit,
     onCreateChat: () -> Unit,
@@ -360,6 +361,7 @@ internal fun ChatScreen(
             finally { recording = false; busyVoice = false; processing = false }
         }
     }
+    LaunchedEffect(recording) { if (recording) shows?.player?.pause() }
     suspend fun enableDictation() { if (!voiceEnabled) enableVoice() }
     fun requestVoice() {
         if (busyVoice || recording) return
@@ -849,7 +851,7 @@ internal fun ChatScreen(
                     // Without a client the pictures wait; they load by themselves when it is back.
                     ChatActions(client.takeUnless { syncing }, localHost, notify,
                         send = { text -> if (!working && !syncing) onSendMessage(text, temperature, topP, maxTokens) },
-                        retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages)
+                        retry = onRetry, answer = onAnswer, check = onCheck, quote = { draft.quote.value = it }, refresh = onRefreshMessages, shows = shows)
                 }
                 CompositionLocalProvider(LocalChatActions provides chatActions) {
                 LazyColumn(
@@ -891,7 +893,8 @@ internal fun ChatScreen(
                                         branchModel = msg.modelId?.takeIf { msg.branchCount > 1 }?.let { modelLabels[it] ?: it.substringAfterLast(':') },
                                         text = msg.content,
                                         isStreaming = false,
-                                        onSpeak = { endConversation(); speak(it) },
+                                        onSpeak = { shows?.player?.pause(); endConversation(); speak(it) },
+                                        show = { if (shows != null && !busyChat) ShowButton(shows, msg.content, msg.modelId) },
                                         onRegenerate = if (!busyChat && !switchingBranch && msg.role == "assistant") ({
                                             // A pipeline has no model to choose: it just runs again.
                                             if (activePipeline != null) onRegenerateMessage(msg.id, "", temperature, topP, maxTokens)
@@ -1644,6 +1647,7 @@ private fun VetroAssistantBubble(
     branchModel: String? = null,
     onRegenerate: (() -> Unit)? = null,
     branches: @Composable () -> Unit = {},
+    show: @Composable () -> Unit = {},
     en: Boolean = false,
     onCopiedSelection: () -> Unit = {},
     onQuoteSelection: (PendingQuote) -> Unit = {},
@@ -1688,6 +1692,7 @@ private fun VetroAssistantBubble(
                             copied = true
                         },
                     )
+                    show()
                     branches()
                     if (onRegenerate != null) {
                         VetroIconAction(

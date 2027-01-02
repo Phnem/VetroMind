@@ -296,6 +296,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::generation::routes())
         .merge(crate::sites::routes())
         .merge(crate::vca::routes())
+        .merge(crate::show::routes())
         .merge(crate::telegram::routes())
         .layer(middleware::from_fn_with_state(state.clone(), require_client))
         .with_state(state)

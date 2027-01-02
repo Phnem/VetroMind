@@ -493,6 +493,19 @@ private fun HostSession(
         hasScreen = true
     }
 
+    val shows = remember(client) {
+        ShowDesk(scope, { statusToast = it }) { end ->
+            scope.launch {
+                runCatching { client.listMessages(end.chatId) }.onSuccess { rows -> if (selectedChatId == end.chatId) messages = rows }
+                statusToast = if (strings.langCode == "en") "The conversation is ready" else "Разговор готов"
+            }
+        }
+    }
+    LaunchedEffect(shows, hostConnected) { shows.link(client.takeIf { hostConnected }) }
+    LaunchedEffect(shows, selectedChatId) { shows.player.close() }
+    DisposableEffect(shows) { onDispose { shows.player.close() } }
+    shows.offer?.let { ShowPackSheet(shows, it) { text -> statusToast = text } }
+
     val stillSyncing = if (strings.langCode == "en") "Still syncing with the PC" else "Идёт синхронизация с ПК"
 
     /** Brings the open chat up to date before the screen says that it is. */
@@ -1012,6 +1025,9 @@ private fun HostSession(
                             openSaved = { showSaved = true },
                             modifier = Modifier.align(Alignment.TopCenter).then(clearOfBars).padding(top = 66.dp).zIndex(2f),
                         )
+                        // Below the pill of the link, which may be there at the same time.
+                        ShowPill(shows, Modifier.align(Alignment.TopCenter).then(clearOfBars)
+                            .padding(top = if (cache != null && (!hostConnected || justSynced)) 112.dp else 66.dp).zIndex(2f))
                         Column(modifier = Modifier.fillMaxSize()) {
                             Column(if (strip) Modifier.statusBarsPadding() else Modifier) {
                             // Subtle connection warning strip when offline
@@ -1238,6 +1254,7 @@ private fun HostSession(
                                             activeRuns = activeRuns,
                                             drafts = drafts,
                                             runningModels = runningModels,
+                                            shows = shows,
                                             selectedModelId = selectedModelId,
                                             // Picking a model only picks it; the engine sheet is behind the gear and on start.
                                             onSelectModel = { id -> if (!isStreaming) selectedModelId = id },

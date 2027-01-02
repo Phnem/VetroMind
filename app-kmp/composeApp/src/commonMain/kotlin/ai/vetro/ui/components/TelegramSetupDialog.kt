@@ -1,6 +1,8 @@
 package ai.vetro.ui.components
 
+import ai.vetro.ui.theme.VetroStack
 import ai.vetro.ui.design.ButtonRow
+import ai.vetro.ui.design.isNext
 import ai.vetro.ui.design.RoundedCornerShape
 import ai.vetro.ui.design.Text
 import ai.vetro.ui.design.padding
@@ -24,14 +26,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalUriHandler
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+
+/** The bot token in `text`: copied alone, or with the whole answer of @BotFather around it. */
+internal fun botTokenIn(text: String?): String? =
+    Regex("""(?<![\w:-])\d{6,14}:[A-Za-z0-9_-]{35}(?![\w-])""").findAll(text.orEmpty()).map { it.value }.distinct().singleOrNull()
 
 /**
  * Everything about connecting a device, on the host: the bot the owner makes once, a bot per device confirmed in
@@ -93,6 +102,20 @@ fun TelegramSetupDialog(
             delay(2_000)
         }
     }
+    // The token is copied in Telegram: when the user comes back with it, it is already in its field.
+    val clipboard = LocalClipboardManager.current
+    val windowFocused = LocalWindowInfo.current.isWindowFocused
+    LaunchedEffect(windowFocused, status?.configured) {
+        if (windowFocused && status?.configured == false && token.isBlank()) {
+            botTokenIn(clipboard.getText()?.text)?.let { token = it; error = null }
+        }
+    }
+    fun addDevice() {
+        error = null
+        scope.launch {
+            runCatching { browser.openUri(client.telegramAddDevice()) }.onFailure { error = it.message }
+        }
+    }
     LaunchedEffect(Unit) {
         while (true) {
             nowMs = System.currentTimeMillis()
@@ -101,7 +124,7 @@ fun TelegramSetupDialog(
     }
 
     Box(
-        Modifier.fillMaxSize().background(colors.scrim)
+        Modifier.fillMaxSize().zIndex(VetroStack.Sheet).background(colors.scrim)
             .clickable(remember { MutableInteractionSource() }, indication = null, onClick = onDismiss),
         contentAlignment = Alignment.Center,
     ) {
@@ -124,9 +147,9 @@ fun TelegramSetupDialog(
             }
 
             @Composable
-            fun note(text: String) = Text(
+            fun note(text: String, list: Boolean = false) = Text(
                 text, color = colors.textSecondary, fontSize = 13.sp, lineHeight = 19.sp,
-                textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth(),
+                textAlign = if (list && isNext) TextAlign.Start else TextAlign.Center, modifier = Modifier.fillMaxWidth(),
             )
 
             val now = status
@@ -136,18 +159,21 @@ fun TelegramSetupDialog(
                 !now.configured -> {
                     note(t(
                         "Телефон и другие компьютеры связываются с этим ПК через Telegram: из любой сети и без серверов. " +
-                            "Для этого нужны ваши боты. Первого вы создаёте один раз:\n" +
+                            "Настройка нужна один раз, бота этого ПК Telegram разрешает создать только вам:\n" +
                             "1. Откройте @BotFather и отправьте /newbot.\n" +
-                            "2. Придумайте имя.\n3. Скопируйте токен и вставьте его сюда.\n" +
-                            "Остальное приложение настроит само.",
+                            "2. Придумайте имя и скопируйте токен из ответа.\n" +
+                            "3. Вернитесь сюда, токен вставится сам. Нажмите «Подключить».\n" +
+                            "Для телефона останется одно подтверждение в Telegram.",
                         "Your phone and other computers reach this PC through Telegram, from any network and with no " +
-                            "servers. That takes bots of your own. You make the first one once:\n" +
-                            "1. Open @BotFather and send /newbot.\n2. Pick a name.\n3. Copy the token and paste it here.\n" +
-                            "The app sets up the rest.",
-                    ))
+                            "servers. You set it up once; only you may create the bot of this PC:\n" +
+                            "1. Open @BotFather and send /newbot.\n" +
+                            "2. Pick a name and copy the token from the answer.\n" +
+                            "3. Come back: the token fills itself in. Press Connect.\n" +
+                            "For the phone, one confirmation in Telegram is left.",
+                    ), list = true)
                     VetroSecondaryButton(
                         text = t("Открыть @BotFather", "Open @BotFather"),
-                        onClick = { browser.openUri("https://t.me/BotFather") },
+                        onClick = { browser.openUri("https://t.me/BotFather?text=%2Fnewbot") },
                         modifier = Modifier.fillMaxWidth(),
                     )
                     SpringyOutlinedField(
@@ -167,7 +193,12 @@ fun TelegramSetupDialog(
                             error = null
                             scope.launch {
                                 runCatching { client.telegramSetHost(token); client.telegramStatus() }
-                                    .onSuccess { status = it; token = "" }
+                                    .onSuccess {
+                                        status = it
+                                        token = ""
+                                        // All that is left is one button in Telegram, so its window opens by itself.
+                                        if (it.devices.none { device -> device.free }) addDevice()
+                                    }
                                     .onFailure { error = it.message }
                                 busy = false
                             }
@@ -185,8 +216,10 @@ fun TelegramSetupDialog(
                 }
                 current != null && current.expiresAtMs > nowMs -> {
                     note(t(
-                        "Отсканируйте код телефоном. На компьютере без камеры скопируйте код и вставьте его там.",
-                        "Scan the code with your phone. On a computer without a camera, copy the code and paste it there.",
+                        "Отсканируйте код телефоном. Если этот ПК открыт на самом телефоне, сделайте снимок экрана и откройте его " +
+                            "в сканере. На компьютере без камеры скопируйте код и вставьте его там.",
+                        "Scan the code with your phone. If you see this PC on the phone itself, take a screenshot and open it in the " +
+                            "scanner. On a computer without a camera, copy the code and paste it there.",
                     ))
                     QrCodeCanvas(content = current.code, size = 280.dp)
                     val left = (current.expiresAtMs - nowMs) / 1000
@@ -212,13 +245,7 @@ fun TelegramSetupDialog(
                     ))
                     VetroPrimaryButton(
                         text = t("Добавить устройство", "Add device"),
-                        onClick = {
-                            error = null
-                            scope.launch {
-                                runCatching { browser.openUri(client.telegramAddDevice()) }
-                                    .onFailure { error = it.message }
-                            }
-                        },
+                        onClick = { addDevice() },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 }

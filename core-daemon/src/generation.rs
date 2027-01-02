@@ -29,7 +29,7 @@ use tokio::sync::watch;
 
 const BUILTIN: &str = include_str!("../generation.json");
 /// Video memory below which the chat model is stopped while the picture is made.
-const SHARED_VRAM_MB: u64 = 24_000;
+pub(crate) const SHARED_VRAM_MB: u64 = 24_000;
 
 // ---------- recipes ----------
 
@@ -283,7 +283,7 @@ pub fn plan(cat: &Catalog, fam: &Family, req: &Request, vram_mb: u64) -> Result<
 
 // ---------- model choice ----------
 
-fn vram_mb(st: &AppState) -> u64 {
+pub(crate) fn vram_mb(st: &AppState) -> u64 {
     st.hardware.read().unwrap().gpus.iter().map(|g| g.vram_total_mb).max().unwrap_or(0)
 }
 
@@ -687,14 +687,18 @@ pub fn fence(state: &GenState) -> String {
     format!("```vetro-gen\n{body}\n```")
 }
 
-/// `content` without the `vetro-gen` blocks that point at `path`. None when nothing was removed.
+/// `content` without the `vetro-gen` and `vetro-show` blocks that point at `path`. None when nothing was removed.
 pub fn strip_fence(content: &str, path: &str) -> Option<String> {
-    const OPEN: &str = "```vetro-gen\n";
+    let pictures = strip_fence_of("```vetro-gen\n", content, path);
+    strip_fence_of("```vetro-show\n", pictures.as_deref().unwrap_or(content), path).or(pictures)
+}
+
+fn strip_fence_of(open: &str, content: &str, path: &str) -> Option<String> {
     let mut out = String::with_capacity(content.len());
     let mut rest = content;
     let mut removed = false;
-    while let Some(start) = rest.find(OPEN) {
-        let body_at = start + OPEN.len();
+    while let Some(start) = rest.find(open) {
+        let body_at = start + open.len();
         let Some(len) = rest[body_at..].find("\n```") else { break };
         let body = &rest[body_at..body_at + len];
         let end = body_at + len + 4;
@@ -714,7 +718,7 @@ pub fn strip_fence(content: &str, path: &str) -> Option<String> {
     removed.then(|| out.trim().to_string())
 }
 
-fn valid_generated(path: &str) -> bool {
+pub(crate) fn valid_generated(path: &str) -> bool {
     path.strip_prefix("generated/").is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')) && !name.contains(".."))
 }
 

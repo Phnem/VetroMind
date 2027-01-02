@@ -162,7 +162,7 @@ internal object MoreGallery {
         page("telegram-phone", pace = 12) { TelegramSetupDialog(client(), rememberVetroBackdrop(), {}, {}) {} },
         // A bright sheet of paper is the worst a camera can show below light words.
         GalleryCase("more-scanner-phone", PhoneWidth, 844, design = VetroDesign.Next) {
-            NextScanner("Сканирование QR-кода", "Наведите камеру на QR-код в приложении Vetro Mind на ПК", "Закрыть", {}, {}) {
+            NextScanner("Сканирование QR-кода", "Наведите камеру на QR-код в приложении Vetro Mind на ПК или откройте его снимок", "Закрыть", {}, {}, "Открыть снимок QR", {}, null) {
                 Box(Modifier.fillMaxSize().background(Color(0xFFF4F1EA)))
             }
         },

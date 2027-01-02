@@ -166,7 +166,7 @@ internal fun NextRail(groups: List<List<RailItem>>, backdrop: VetroBackdropState
     val current by rememberUpdatedState(items.indexOfFirst { it.active })
     val pill = rememberFollower(MotionTokens.glide()) { current.coerceAtLeast(0).toFloat() }
     Column(modifier.layout { measurable, limits ->
-        val w = (64.dp.toPx() + (240 - 64).dp.toPx() * spread.value).roundToInt().coerceAtLeast(0)
+        val w = (64.dp.toPx() + (256 - 64).dp.toPx() * spread.value).roundToInt().coerceAtLeast(0)
         val body = measurable.measure(Constraints(w, w, 0, limits.maxHeight))
         layout(w, body.height) { body.place(0, 0) }
     }.hoverable(hover).vetroFrostedGlass(backdrop, RoundedCornerShape(32.dp), GlassSurfaceKind.Dock, tones.isDark)

@@ -452,6 +452,11 @@ impl BackendManager {
         self.unload_where(|id, _| id != keep).await
     }
 
+    /// The same for one model.
+    pub async fn unload_only(&self, model_id: &str) -> Vec<String> {
+        self.unload_where(|id, _| id == model_id).await
+    }
+
     pub async fn holds_memory(&self) -> bool {
         self.active.lock().await.values().any(|p| p.remote.is_none())
     }

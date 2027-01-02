@@ -6,6 +6,7 @@ import ai.vetro.ui.design.padding
 import ai.vetro.ui.design.spacedBy
 import ai.vetro.model.FilesBlock
 import ai.vetro.model.GenBlock
+import ai.vetro.model.ShowBlock
 import ai.vetro.model.SpaceFile
 import ai.vetro.model.StepsSummary
 import ai.vetro.ui.theme.LocalVetroColors
@@ -51,6 +52,8 @@ sealed interface RenderedBlock {
     data class Suggest(val options: List<String>) : RenderedBlock
     /** A photo or a video the assistant made. */
     data class GenMedia(val gen: GenBlock) : RenderedBlock
+    /** The answer read aloud by two hosts. */
+    data class Show(val show: ShowBlock) : RenderedBlock
 }
 
 internal data class ListBlock(val items: List<ListItem>) : RenderedBlock
@@ -212,6 +215,7 @@ private fun fenced(info: String, body: String, closed: Boolean): RenderedBlock? 
         "vetro-steps" -> read { StepsBlock(blockJson.decodeFromString<StepsSummary>(body)) }
         "vetro-files" -> read { blockJson.decodeFromString<FilesBlock>(body) }?.let { FilesListBlock(it.chat, it.files) }
         "vetro-gen" -> read { blockJson.decodeFromString<GenBlock>(body) }?.takeIf { it.path.isNotBlank() }?.let { RenderedBlock.GenMedia(it) }
+        "vetro-show" -> read { blockJson.decodeFromString<ShowBlock>(body) }?.takeIf { it.path.isNotBlank() }?.let { RenderedBlock.Show(it) }
         "vetro-error" -> read { RenderedBlock.Error(blockJson.parseToJsonElement(body).jsonObject["message"]!!.jsonPrimitive.content) }
         "a2ui", "vetro-a2ui" -> RenderedBlock.A2UiSurface(body)
         "vetro-file" -> read {
@@ -355,6 +359,7 @@ private fun Block(block: RenderedBlock, streaming: Boolean) {
         is RenderedBlock.Suggest -> if (message.last && !streaming) SuggestChips(block.options)
         is RenderedBlock.CodeBlock -> VetroCodeBlockCard(block.infoLang, block.code, block.closed)
         is RenderedBlock.GenMedia -> GenMediaCard(block.gen.shot())
+        is RenderedBlock.Show -> ShowCard(block.show)
         is RenderedBlock.FileArtifact -> VetroFileArtifactCard(block)
         is RenderedBlock.A2UiSurface -> VetroA2UiSurfaceCard(block.rawJson)
     }

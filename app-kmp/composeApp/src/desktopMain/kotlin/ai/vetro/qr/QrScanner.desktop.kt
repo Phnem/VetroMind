@@ -25,12 +25,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.BinaryBitmap
-import com.google.zxing.DecodeHintType
-import com.google.zxing.MultiFormatReader
-import com.google.zxing.RGBLuminanceSource
-import com.google.zxing.common.HybridBinarizer
 import java.awt.FileDialog
 import java.awt.Frame
 import java.io.File
@@ -63,17 +57,7 @@ internal fun decodeQrFromFile(file: File): String? = runCatching {
     val h = image.height
     val pixels = IntArray(w * h)
     image.getRGB(0, 0, w, h, pixels, 0, w)
-    val source = RGBLuminanceSource(w, h, pixels)
-    val bitmap = BinaryBitmap(HybridBinarizer(source))
-    val reader = MultiFormatReader().apply {
-        setHints(
-            mapOf(
-                DecodeHintType.POSSIBLE_FORMATS to listOf(BarcodeFormat.QR_CODE),
-                DecodeHintType.TRY_HARDER to true,
-            )
-        )
-    }
-    reader.decode(bitmap)?.text
+    decodeQrPixels(pixels, w, h)
 }.getOrNull()
 
 @Composable

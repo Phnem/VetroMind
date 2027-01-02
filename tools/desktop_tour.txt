@@ -1,0 +1,57 @@
+// One step a line: click, point, wheel, key, type of wait, window size, picture. "#1" is the second of that name.
+wait 3000
+shot 01-connect
+click Закрыть
+shot 02-start
+click ДИАЛОГИ
+shot 03-chats
+click План запуска приложения
+wait 600
+shot 04-chat
+wheel 6
+point Библиотека
+shot 05-rail
+click Библиотека
+wait 2500
+wheel 6
+shot 06-library
+wheel -6
+click Пайплайны
+point Проверить DAG
+wait 700
+shot 07-pipelines
+click Система
+wait 1200
+point Задания моделей
+wait 700
+shot 08-system
+click Cloud GPU
+wait 800
+point Colab
+wait 700
+shot 09-cloud
+click Настройки
+point Хост и память
+wait 700
+shot 10-settings
+click Оформление и язык
+shot 11-look
+click Светлая
+wait 600
+shot 12-light
+click Чаты
+wait 800
+point Меню чата
+wait 700
+shot 13-light-chat
+click Поиск
+shot 14-search
+key ESCAPE
+click Настройки
+click Тёмная
+wait 600
+click Чаты
+size 820 760
+point Меню чата
+wait 700
+shot 15-narrow

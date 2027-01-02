@@ -37,6 +37,7 @@ mod tool_binaries;
 mod trust;
 mod updater;
 mod voice;
+mod show;
 mod vca;
 mod vca_cloud;
 mod runtime_updates;

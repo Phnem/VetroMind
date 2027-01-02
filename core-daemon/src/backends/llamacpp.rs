@@ -101,6 +101,23 @@ pub fn spawn_llama_server(
     extra_args: &[String],
     log: &Path,
 ) -> Result<Child> {
+    spawn_llama_server_in(None, bin, model_path, port, gpu_layers, ctx_size, threads, slot_save_path, extra_args, log)
+}
+
+/// The same with a working folder, for arguments that only take relative names.
+#[allow(clippy::too_many_arguments)]
+pub fn spawn_llama_server_in(
+    dir: Option<&Path>,
+    bin: &Path,
+    model_path: &str,
+    port: u16,
+    gpu_layers: i32,
+    ctx_size: u32,
+    threads: u32,
+    slot_save_path: Option<&Path>,
+    extra_args: &[String],
+    log: &Path,
+) -> Result<Child> {
     let ngl = if gpu_layers < 0 {
         "999".to_string()
     } else {
@@ -118,6 +135,9 @@ pub fn spawn_llama_server(
     );
 
     let mut command = TokioCommand::new(bin);
+    if let Some(dir) = dir {
+        command.current_dir(dir);
+    }
     #[cfg(windows)]
     command.creation_flags(0x08000000);
     let mut args = vec![

@@ -48,7 +48,7 @@ private val codeTypes = setOf("py", "rs", "kt", "kts", "java", "js", "mjs", "ts"
 
 internal fun mimeFor(path: String): String = when (path.substringAfterLast('.', "").lowercase()) {
     "html", "htm" -> "text/html"; "png" -> "image/png"; "jpg", "jpeg" -> "image/jpeg"; "gif" -> "image/gif"; "webp" -> "image/webp"; "bmp" -> "image/bmp"
-    "svg" -> "image/svg+xml"; "mp3" -> "audio/mpeg"; "wav" -> "audio/wav"; "ogg", "oga" -> "audio/ogg"; "m4a" -> "audio/mp4"; "flac" -> "audio/flac"
+    "svg" -> "image/svg+xml"; "mp3" -> "audio/mpeg"; "wav" -> "audio/wav"; "ogg", "oga", "opus" -> "audio/ogg"; "m4a" -> "audio/mp4"; "flac" -> "audio/flac"
     "mp4", "m4v" -> "video/mp4"; "webm" -> "video/webm"; "mov" -> "video/quicktime"; "mkv" -> "video/x-matroska"; "pdf" -> "application/pdf"; "csv" -> "text/csv"
     "zip" -> "application/zip"; "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

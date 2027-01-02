@@ -18,6 +18,8 @@ internal class ChatActions(
     val quote: (ai.vetro.PendingQuote) -> Unit = {},
     /** A picture or video of the chat was deleted: the saved messages are read again. */
     val refresh: () -> Unit = {},
+    /** Conversations of two hosts: the one being made and the one that sounds. */
+    val shows: ShowDesk? = null,
 )
 
 /** The message a block sits in. [space] is the folder of its chat on the host. */

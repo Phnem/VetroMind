@@ -34,7 +34,7 @@ const MAX_CHUNK_CHARS: usize = 600;
 const MAX_CHAPTERS: usize = 400;
 const MAX_BOOK_CHARS: usize = 4_000_000;
 pub(crate) const BODY_LIMIT: usize = 32 * 1024 * 1024;
-const SAMPLE_RATE: u32 = 24_000;
+pub(crate) const SAMPLE_RATE: u32 = 24_000;
 const OPUS_BITRATE: i32 = 32_000;
 /// Silence between two chunks of a chapter.
 const PAUSE_SAMPLES: usize = SAMPLE_RATE as usize * 2 / 5;
@@ -42,35 +42,35 @@ const PAUSE_SAMPLES: usize = SAMPLE_RATE as usize * 2 / 5;
 const MAX_FRAMES: u32 = 1024;
 const SEED: u64 = 42;
 
-const MODEL_REPO: &str = "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/ca27d74bc954b73dadab5b71ca265d87fc861a7c";
+pub(crate) const MODEL_REPO: &str = "https://huggingface.co/ggml-org/Qwen3-TTS-12Hz-1.7B-Base-GGUF/resolve/ca27d74bc954b73dadab5b71ca265d87fc861a7c";
 
-struct ModelFile {
-    name: &'static str,
-    size: u64,
-    sha256: &'static str,
+pub(crate) struct ModelFile {
+    pub name: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
 }
 
-const BF16: ModelFile = ModelFile {
+pub(crate) const BF16: ModelFile = ModelFile {
     name: "Qwen3-TTS-12Hz-1.7B-Base-bf16.gguf",
     size: 3_472_593_760,
     sha256: "0322c634ad5d3282524bc45bff030ab3f6f2a32ba14d5e7dace7eed75ecede46",
 };
-const Q8: ModelFile = ModelFile {
+pub(crate) const Q8: ModelFile = ModelFile {
     name: "Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
     size: 1_847_874_400,
     sha256: "ac7931aeb2e7aad1a6ed6602d353a5679c9d096b18ce8204ac730a8408d572e1",
 };
-const Q4: ModelFile = ModelFile {
+pub(crate) const Q4: ModelFile = ModelFile {
     name: "Qwen3-TTS-12Hz-1.7B-Base-Q4_K_M.gguf",
     size: 1_035_965_280,
     sha256: "8d18c94acb2addd042f97da63c98be144eafa76d0d9495177eab65130cf85129",
 };
-const MMPROJ_BF16: ModelFile = ModelFile {
+pub(crate) const MMPROJ_BF16: ModelFile = ModelFile {
     name: "mmproj-Qwen3-TTS-12Hz-1.7B-Base-bf16.gguf",
     size: 669_081_472,
     sha256: "b9503e95e44705739cf82c15ce909b040b96a31ad79d02cf4dc5e1484399265d",
 };
-const MMPROJ_Q8: ModelFile = ModelFile {
+pub(crate) const MMPROJ_Q8: ModelFile = ModelFile {
     name: "mmproj-Qwen3-TTS-12Hz-1.7B-Base-Q8_0.gguf",
     size: 446_422_912,
     sha256: "6fd65188839bcd6ecc91b277ad471e22a0edfada4699a0fe82f1165c18cfcce2",
@@ -183,6 +183,8 @@ impl From<Job> for JobView {
 // ---- Storage ----
 
 /// Serialises every write of `job.json`: the worker and the HTTP handlers both touch it.
+/// Books and two-host shows speak through the same card, one at a time.
+pub(crate) static VOICE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static STORE: Mutex<()> = Mutex::new(());
 static WORKER: AtomicBool = AtomicBool::new(false);
 /// Jobs deleted while they were being narrated.
@@ -466,7 +468,7 @@ fn next_job(data: &Path) -> Option<Job> {
 }
 
 /// Paths given in the environment replace the download. For development on models that are already on disk.
-fn local_override(name: &str) -> Option<PathBuf> {
+pub(crate) fn local_override(name: &str) -> Option<PathBuf> {
     std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_file())
 }
 
@@ -507,9 +509,9 @@ async fn fetch(
     Ok(done.blob_path)
 }
 
-struct Server {
+pub(crate) struct Server {
     // Dropping the child stops llama-server: it is spawned with kill_on_drop.
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
     url: String,
     log: PathBuf,
 }
@@ -518,6 +520,7 @@ async fn narrate(state: &Arc<AppState>, job: &Job, cancel: Arc<AtomicBool>) -> R
     let data = state.paths.data_dir.clone();
     let dir = job_dir(&data, &job.id).context("bad job id")?;
     let book: Book = serde_json::from_slice(&std::fs::read(dir.join("book.json"))?)?;
+    let _voice = VOICE.lock().await;
     let server = start_server(state, &job.id, cancel.clone()).await?;
     update(&data, &job.id, |j| j.stage = if j.spent_chars == 0 { Stage::Measuring } else { Stage::Narrating })?;
 
@@ -618,26 +621,48 @@ async fn start_server(state: &Arc<AppState>, id: &str, cancel: Arc<AtomicBool>) 
         j.device = Some(device);
     })?;
 
-    let bin = match local_override("VETRO_VCA_SERVER") {
-        Some(bin) => bin,
-        None => {
-            let variant = if tier.gpu { install::Variant::Gpu } else { install::Variant::Cpu };
-            install::ensure_installed(&state.http, &state.paths.engines_dir, variant, |_| {}).await?
-        }
-    };
+    let bin = engine(state, tier.gpu).await?;
     if cancel.load(Ordering::Relaxed) {
         bail!("отменено");
     }
+    launch(state, &bin, &model, &mmproj, tier.gpu, None, "llama-vca.log").await
+}
 
+/// The speech server, downloaded on first use.
+pub(crate) async fn engine(state: &Arc<AppState>, gpu: bool) -> Result<PathBuf> {
+    if let Some(bin) = local_override("VETRO_VCA_SERVER") {
+        return Ok(bin);
+    }
+    let variant = if gpu { install::Variant::Gpu } else { install::Variant::Cpu };
+    install::ensure_installed(&state.http, &state.paths.engines_dir, variant, |_| {}).await
+}
+
+/// Starts the speech model. An adapter is a file name inside a folder: the engine reads `D:\...:0.8` as three
+/// parts, so the server runs in that folder and gets the bare name. Adapters must be given here: the engine
+/// accepts a change of scale later, but speech does not follow it.
+pub(crate) async fn launch(
+    state: &Arc<AppState>,
+    bin: &Path,
+    model: &Path,
+    mmproj: &Path,
+    gpu: bool,
+    adapter: Option<(&Path, String)>,
+    log_name: &str,
+) -> Result<Server> {
     let port = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?.port();
-    let log = data.join("logs").join("llama-vca.log");
+    let log = state.paths.data_dir.join("logs").join(log_name);
     let threads = std::thread::available_parallelism().map(|n| n.get() as u32).unwrap_or(4).min(8);
-    let extra = ["-mm".to_string(), mmproj.to_string_lossy().into_owned(), "-np".to_string(), "1".to_string()];
-    let mut child = llamacpp::spawn_llama_server(
-        &bin,
+    let mut extra = vec!["-mm".to_string(), mmproj.to_string_lossy().into_owned(), "-np".to_string(), "1".to_string()];
+    let dir = adapter.map(|(dir, scaled)| {
+        extra.extend(["--lora-scaled".to_string(), scaled]);
+        dir
+    });
+    let mut child = llamacpp::spawn_llama_server_in(
+        dir,
+        bin,
         &model.to_string_lossy(),
         port,
-        if tier.gpu { -1 } else { 0 },
+        if gpu { -1 } else { 0 },
         4096,
         threads,
         None,
@@ -648,12 +673,19 @@ async fn start_server(state: &Arc<AppState>, id: &str, cancel: Arc<AtomicBool>) 
     if let Err(e) = llamacpp::wait_until_ready(&state.http, &url, &mut child, 300).await {
         bail!("{e:#} {}", llamacpp::failure_reason(&log));
     }
-    Ok(Server { _child: child, url, log })
+    Ok(Server { child, url, log })
 }
 
-struct Voice {
-    wav_b64: String,
-    text: &'static str,
+impl Server {
+    /// Waits until the process is really gone: the video memory is needed for the next one.
+    pub(crate) async fn stop(mut self) {
+        let _ = self.child.kill().await;
+    }
+}
+
+pub(crate) struct Voice {
+    pub wav_b64: String,
+    pub text: String,
 }
 
 fn voice_text(language: &str) -> &'static str {
@@ -680,7 +712,7 @@ async fn voice_clip(state: &Arc<AppState>, server: &Server, dir: &Path, language
             wav
         }
     };
-    Ok(Voice { wav_b64: base64::engine::general_purpose::STANDARD.encode(wav), text })
+    Ok(Voice { wav_b64: base64::engine::general_purpose::STANDARD.encode(wav), text: text.to_string() })
 }
 
 async fn request(state: &Arc<AppState>, server: &Server, body: &serde_json::Value) -> Result<Vec<u8>> {
@@ -707,7 +739,7 @@ fn plausible(samples: usize, chars: usize) -> bool {
     seconds <= 6.0 + chars as f64 * 0.2 && seconds >= chars as f64 * 0.03
 }
 
-async fn narrate_chunk(
+pub(crate) async fn narrate_chunk(
     state: &Arc<AppState>,
     server: &Server,
     text: &str,
@@ -852,6 +884,65 @@ pub fn encode_opus(pcm: &[i16]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// The other way round, for the PC app: its sound system plays WAV only.
+pub fn decode_opus(file: &[u8]) -> Result<Vec<i16>> {
+    struct Decoder(*mut unsafe_libopus::OpusDecoder);
+    impl Drop for Decoder {
+        fn drop(&mut self) {
+            // SAFETY: created by opus_decoder_create below and destroyed only here.
+            unsafe { unsafe_libopus::opus_decoder_destroy(self.0) }
+        }
+    }
+    let mut reader = ogg::reading::PacketReader::new(std::io::Cursor::new(file));
+    let head = reader.read_packet_expected()?;
+    if head.data.len() < 19 || !head.data.starts_with(b"OpusHead") || head.data[9] != 1 {
+        bail!("Это не запись Vetro Mind");
+    }
+    let skip = u16::from_le_bytes([head.data[10], head.data[11]]) as usize / 2;
+    reader.read_packet_expected()?;
+    let mut status = 0;
+    // SAFETY: valid rate and channel count; the result is checked.
+    let decoder = Decoder(unsafe { unsafe_libopus::opus_decoder_create(SAMPLE_RATE as i32, 1, &mut status) });
+    if decoder.0.is_null() || status != 0 {
+        bail!("opus_decoder_create: {status}");
+    }
+    let mut pcm = Vec::new();
+    let mut end = 0usize;
+    // 120 ms, the longest packet Opus allows.
+    let mut frame = [0i16; SAMPLE_RATE as usize * 12 / 100];
+    while let Some(packet) = reader.read_packet()? {
+        end = packet.absgp_page() as usize / 2;
+        // SAFETY: the buffers outlive the call and their sizes are passed along.
+        let samples = unsafe {
+            unsafe_libopus::opus_decode(decoder.0, packet.data.as_ptr(), packet.data.len() as i32, frame.as_mut_ptr(), frame.len() as i32, 0)
+        };
+        if samples < 0 {
+            bail!("opus_decode: {samples}");
+        }
+        pcm.extend_from_slice(&frame[..samples as usize]);
+    }
+    // The last granule position says where the padding starts.
+    pcm.truncate(end.max(skip));
+    Ok(pcm.split_off(skip.min(pcm.len())))
+}
+
+pub(crate) fn wav_file(pcm: &[i16]) -> Vec<u8> {
+    let bytes = pcm.len() as u32 * 2;
+    let mut out = Vec::with_capacity(44 + bytes as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + bytes).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&[1, 0, 1, 0]);
+    out.extend_from_slice(&SAMPLE_RATE.to_le_bytes());
+    out.extend_from_slice(&(SAMPLE_RATE * 2).to_le_bytes());
+    out.extend_from_slice(&[2, 0, 16, 0]);
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&bytes.to_le_bytes());
+    out.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -948,6 +1039,21 @@ mod tests {
             unsafe_libopus::opus_decoder_destroy(decoder);
             assert_eq!(samples, 480);
         }
+    }
+
+    #[test]
+    fn opus_comes_back_as_the_same_sound() {
+        let pcm: Vec<i16> = (0..SAMPLE_RATE * 2).map(|i| ((i as f32 * 0.06).sin() * 8000.0) as i16).collect();
+        let back = decode_opus(&encode_opus(&pcm).unwrap()).unwrap();
+        assert_eq!(back.len(), pcm.len());
+        let (mut same, mut all) = (0f64, 0f64);
+        for (a, b) in pcm.iter().zip(&back).skip(2400) {
+            same += f64::from(*a) * f64::from(*b);
+            all += f64::from(*a) * f64::from(*a);
+        }
+        assert!(same / all > 0.9, "aligned with the original: {}", same / all);
+        assert_eq!(wav_samples(&wav_file(&pcm)).unwrap(), pcm);
+        assert!(decode_opus(b"nonsense").is_err());
     }
 
     /// The request a phone would make through the tunnel: a remote peer, so only its token speaks for it.

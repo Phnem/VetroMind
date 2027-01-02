@@ -95,6 +95,44 @@ data class GenBlock(
     val name get() = path.substringAfterLast('/')
 }
 
+/** An answer read aloud by two voices, as the saved message remembers it (the `vetro-show` block). */
+@Serializable
+data class ShowBlock(val chat: String = "", val path: String = "", val ms: Long = 0, val lang: String = "ru")
+
+/** A conversation of two hosts being made. */
+@Serializable
+data class ShowState(
+    val id: String = "",
+    @SerialName("chat_id") val chatId: String = "",
+    @SerialName("message_id") val messageId: String = "",
+    /** script | voice | pack | done */
+    val stage: String = "script",
+    val progress: Float = 0f,
+    val line: Int = 0,
+    val lines: Int = 0,
+    /** run | done | error | cancelled */
+    val status: String = "run",
+    val error: String? = null,
+    val path: String? = null,
+) {
+    val active get() = status == "run"
+}
+
+/** The voices of one language on the host. */
+@Serializable
+data class ShowPack(
+    val lang: String,
+    /** missing | downloading | ready | failed */
+    val status: String,
+    val quant: String = "",
+    /** The speech model is there, only the voices are missing. */
+    @SerialName("base_ready") val baseReady: Boolean = false,
+    @SerialName("downloaded_bytes") val downloaded: Long = 0,
+    @SerialName("total_bytes") val total: Long = 0,
+    @SerialName("speed_bps") val speed: Long = 0,
+    val error: String? = null,
+)
+
 @Serializable
 data class AgentRunBrief(
     val id: String,

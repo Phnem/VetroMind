@@ -342,6 +342,36 @@ class VetroHostClient(
         client.delete("$baseUrl/api/v1/chats/$chatId/generated?path=" + path.encodeURLParameter()).checked()
     }
 
+    // ---- An answer as a conversation of two hosts ----
+    private val showUrl = "$baseUrl/api/v1/show"
+
+    /** The conversation being made, or the last one; null when there was none since the host started. */
+    suspend fun show(): ai.vetro.model.ShowState? =
+        client.get(showUrl).checked().bodyAsText().takeIf { it != "null" }?.let { json.decodeFromString<ai.vetro.model.ShowState>(it) }
+
+    suspend fun startShow(chatId: String, messageId: String, lang: String): ai.vetro.model.ShowState = client.post(showUrl) {
+        contentType(ContentType.Application.Json)
+        setBody(mapOf("chat_id" to chatId, "message_id" to messageId, "lang" to lang))
+    }.checked().body()
+
+    suspend fun stopShow(id: String) {
+        client.post("$showUrl/$id/cancel").checked()
+    }
+
+    suspend fun showPack(lang: String): ai.vetro.model.ShowPack = client.get("$showUrl/pack") { parameter("lang", lang) }.checked().body()
+    suspend fun startShowPack(lang: String): ai.vetro.model.ShowPack = client.post("$showUrl/pack") { parameter("lang", lang) }.checked().body()
+
+    suspend fun cancelShowPack(lang: String) {
+        client.post("$showUrl/pack/cancel") { parameter("lang", lang) }.checked()
+    }
+
+    /** The recording as WAV, for a player that knows no Opus. */
+    suspend fun showAudio(chatId: String, path: String): ByteArray = client.get("$showUrl/audio") {
+        parameter("chat", chatId)
+        parameter("path", path)
+        timeout { requestTimeoutMillis = 60_000 }
+    }.checked().body()
+
     // ---- Files and pages the assistant made ----
     class Fetched(val status: Int, val mime: String, val policy: String, val bytes: ByteArray)
 
