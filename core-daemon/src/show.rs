@@ -31,7 +31,7 @@ const REPO: &str = "https://huggingface.co/Vetrocml/qwen3-tts-1.7b-dialogue-adap
 const GAP_SAMPLES: usize = SAMPLE_RATE as usize * 26 / 100;
 const MAX_LINES: usize = 36;
 const MAX_LINE_CHARS: usize = 420;
-/// Bytes of a recording the host will unpack for the PC's player; a real one is about 0.4 MB a minute.
+/// Bytes of a recording the host will unpack for the PC's player; a real one is about 0.25 MB a minute.
 const MAX_RECORDING: u64 = 32 << 20;
 /// Left to the desktop and the other programs when a quant is chosen.
 const DESKTOP_MB: u64 = 1000;
